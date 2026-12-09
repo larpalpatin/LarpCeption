@@ -70,33 +70,50 @@ const INDEX_CHUNK_RECORDS: usize = 910;
 const FILE_SHARE_READ: u32 = 1;
 const FILE_SHARE_WRITE: u32 = 2;
 
+/// Cache-line-isolated wrapper to prevent false sharing between read-mostly
+/// state flags, the hot `PENDING` byte counter, and worker/writer counters.
+#[repr(align(64))]
+struct Aligned<T>(T);
+
+impl<T> std::ops::Deref for Aligned<T> {
+    type Target = T;
+
+    #[inline]
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
 /// Not opened yet, being read, serving, or failed to open (nothing served
-/// or stored).
+/// or stored). Read-mostly flags isolated from frequently mutated counters.
 const OFF: u8 = 0;
 const LOADING: u8 = 1;
 const READY: u8 = 2;
 const FAILED: u8 = 3;
-static STATE: AtomicU8 = AtomicU8::new(OFF);
+static STATE: Aligned<AtomicU8> = Aligned(AtomicU8::new(OFF));
 /// Cleared when a write fails or the cap is reached: nothing more is stored.
 static WRITING: AtomicBool = AtomicBool::new(true);
 static FULL: AtomicBool = AtomicBool::new(false);
-static PENDING: AtomicU64 = AtomicU64::new(0);
+/// Hot cross-thread queue depth shared between dstorage workers and writer.
+static PENDING: Aligned<AtomicU64> = Aligned(AtomicU64::new(0));
 
-// Counts since the last report (the last two are the store's size).
-static HITS: AtomicU64 = AtomicU64::new(0);
+// Worker-updated counts since the last report, on their own cache line(s).
+static HITS: Aligned<AtomicU64> = Aligned(AtomicU64::new(0));
 static HIT_BYTES: AtomicU64 = AtomicU64::new(0);
 static MISSES: AtomicU64 = AtomicU64::new(0);
 static BAD: AtomicU64 = AtomicU64::new(0);
 static MEMORY: AtomicU64 = AtomicU64::new(0);
 static UNREADY: AtomicU64 = AtomicU64::new(0);
 static UNKNOWN_FILE: AtomicU64 = AtomicU64::new(0);
-static STORED: AtomicU64 = AtomicU64::new(0);
-static STORED_BYTES: AtomicU64 = AtomicU64::new(0);
-static DUPLICATES: AtomicU64 = AtomicU64::new(0);
 static DROPPED: AtomicU64 = AtomicU64::new(0);
 static OVER_CAP: AtomicU64 = AtomicU64::new(0);
 static CHECKED: AtomicU64 = AtomicU64::new(0);
 static DIFFERENT: AtomicU64 = AtomicU64::new(0);
+
+// Writer-thread-only counts and store size, isolated from worker counters.
+static STORED: Aligned<AtomicU64> = Aligned(AtomicU64::new(0));
+static STORED_BYTES: AtomicU64 = AtomicU64::new(0);
+static DUPLICATES: AtomicU64 = AtomicU64::new(0);
 static ENTRIES: AtomicU64 = AtomicU64::new(0);
 static DATA_END: AtomicU64 = AtomicU64::new(0);
 

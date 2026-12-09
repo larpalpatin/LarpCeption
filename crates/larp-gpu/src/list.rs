@@ -500,7 +500,8 @@ fn cut(this: This, wait: ValueWait) {
 /// slot is named by the first frame's waits; a write into a slot no wait
 /// has named yet counts when its flight has run, later than its place,
 /// never earlier.
-static WAITED: std::sync::Mutex<Option<std::collections::HashSet<u64>>> = std::sync::Mutex::new(None);
+static HAS_WAITED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static WAITED: std::sync::RwLock<Option<crate::host::FastSet<u64>>> = std::sync::RwLock::new(None);
 
 /// Notes the memory `wait` reads ([`WAITED`]).
 fn waited_at(wait: &ValueWait) {
@@ -508,17 +509,21 @@ fn waited_at(wait: &ValueWait) {
     if address == 0 {
         return;
     }
-    let mut waited = WAITED.lock().unwrap_or_else(|e| e.into_inner());
+    let mut waited = WAITED.write().unwrap_or_else(|e| e.into_inner());
     let words = waited.get_or_insert_with(Default::default);
     for word in (address as u64 & !7..address as u64 + bytes as u64).step_by(8) {
         words.insert(word);
     }
+    HAS_WAITED.store(true, std::sync::atomic::Ordering::Release);
 }
 
 /// Whether a value wait has named any of the `bytes` at `address`
 /// ([`WAITED`]).
 fn waited(address: u64, bytes: usize) -> bool {
-    let waited = WAITED.lock().unwrap_or_else(|e| e.into_inner());
+    if !HAS_WAITED.load(std::sync::atomic::Ordering::Acquire) {
+        return false;
+    }
+    let waited = WAITED.read().unwrap_or_else(|e| e.into_inner());
     let Some(words) = waited.as_ref() else {
         return false;
     };
@@ -909,6 +914,11 @@ extern "system" fn list_type(this: This) -> u32 {
 extern "system" fn close(this: This) -> HRESULT {
     let _zone = larp_tracy::zone!("list: close");
     if let Some(host) = host_list(this) {
+        // SAFETY: the title passes one of our lists.
+        unsafe { &(*this.cast::<List>()).state }
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .flush_counts();
         crate::descriptor::host::clear_list_memo(std::ptr::from_ref(host) as usize);
         host.close();
     }
@@ -1662,11 +1672,8 @@ extern "system" fn resolve(
         )
     {
         use windows::Win32::Foundation::RECT;
-        use windows::Win32::Graphics::Direct3D12::{
-            D3D12_RESOLVE_MODE_AVERAGE, ID3D12GraphicsCommandList1,
-        };
+        use windows::Win32::Graphics::Direct3D12::D3D12_RESOLVE_MODE_AVERAGE;
         use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
-        use windows::core::Interface;
         const RESOLVE_DEST: u32 = 0x1000;
         const RESOLVE_SOURCE: u32 = 0x2000;
         if unlike(dst, src) {
@@ -1684,7 +1691,7 @@ extern "system" fn resolve(
             if (a.Width, a.Height) == (b.Width, b.Height) {
                 list.list
                     .ResolveSubresource(to, dst_sub, from, src_sub, format);
-            } else if let Ok(list1) = list.list.cast::<ID3D12GraphicsCommandList1>() {
+            } else {
                 // The console clips a larger source to the destination.
                 let rect = RECT {
                     left: 0,
@@ -1692,7 +1699,7 @@ extern "system" fn resolve(
                     right: a.Width.min(b.Width) as i32,
                     bottom: a.Height.min(b.Height) as i32,
                 };
-                list1.ResolveSubresourceRegion(
+                list.list7.ResolveSubresourceRegion(
                     to,
                     dst_sub,
                     0,
@@ -1728,8 +1735,8 @@ extern "system" fn clear_rtv(
     else {
         return;
     };
-    let (Some(texture), Some(host)) = (
-        crate::resource::host_resource(record.resource),
+    let (Some((texture, bounds)), Some(host)) = (
+        crate::resource::host_resource_with_bounds(record.resource),
         crate::host::host(),
     ) else {
         return;
@@ -1754,7 +1761,7 @@ extern "system" fn clear_rtv(
     #[cfg(feature = "diagnostics")]
     crate::passrec::clear(list, record.resource as usize, || format!("colour to {color:?}, {count} rectangles"));
     const RENDER_TARGET: u32 = 0x4;
-    let rtv = host.rtv(0, Some(texture), record.desc().as_ref());
+    let rtv = host.rtv_with_bounds(0, Some(texture), Some(bounds), record.desc().as_ref());
     // SAFETY: an open list, a fresh view of a live texture.
     unsafe {
         uses(list, record.resource, RENDER_TARGET);

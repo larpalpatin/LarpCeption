@@ -85,6 +85,9 @@ struct Slot {
     arg: AtomicU64,
     /// Milliseconds since the process's clock began, as [`COARSE`] had it.
     since: AtomicU64,
+    /// Coarse timestamp when this thread last took the shared journal read lock,
+    /// kept in its private cache line to avoid bouncing [`TAKER`] across readers.
+    journal_at: AtomicU64,
     /// Notes made ([`doing`]) and locks taken ([`took`]) by the thread
     /// (diagnostics; only the thread itself counts, with a plain store).
     #[cfg(feature = "diagnostics")]
@@ -97,6 +100,7 @@ static SLOT: [Slot; SLOTS] = [const {
         what: AtomicU32::new(0),
         arg: AtomicU64::new(0),
         since: AtomicU64::new(0),
+        journal_at: AtomicU64::new(0),
         #[cfg(feature = "diagnostics")]
         counts: [const { AtomicU64::new(0) }; 2],
     }
@@ -216,11 +220,14 @@ pub(crate) fn notes() -> [u64; 2] {
     })
 }
 
-/// The thread that last took a lock of [`crate::watch`] (0 the guards', 1
-/// the journal's), and when ([`COARSE`]).
-pub(crate) static TAKER: [[AtomicU64; 2]; 2] = [const { [const { AtomicU64::new(0) }; 2] }; 2];
+/// Cache-line-isolated record of the thread that last took an exclusive lock
+/// of [`crate::watch`] (0 the guards', 1 the journal's) and when ([`COARSE`]).
+#[repr(align(64))]
+pub(crate) struct Taker([AtomicU64; 2]);
 
-/// This thread took lock `which` of [`TAKER`]. Stored only where it
+pub(crate) static TAKER: [Taker; 2] = [const { Taker([const { AtomicU64::new(0) }; 2]) }; 2];
+
+/// This thread took exclusive lock `which` of [`TAKER`]. Stored only where it
 /// changes: a thread that takes the lock again and again within the same
 /// tenth of a second reads the line and leaves it shared.
 pub(crate) fn took(which: usize) {
@@ -229,12 +236,31 @@ pub(crate) fn took(which: usize) {
         s.counts[1].store(s.counts[1].load(Relaxed) + 1, Relaxed);
     }
     let (thread, at) = (u64::from(thread_id()), coarse());
-    if TAKER[which][0].load(Relaxed) != thread {
-        TAKER[which][0].store(thread, Relaxed);
+    let entry = &TAKER[which].0;
+    if entry[0].load(Relaxed) != thread {
+        entry[0].store(thread, Relaxed);
     }
-    if TAKER[which][1].load(Relaxed) != at {
-        TAKER[which][1].store(at, Relaxed);
+    if entry[1].load(Relaxed) != at {
+        entry[1].store(at, Relaxed);
     }
+}
+
+/// This thread took the shared read lock of the journal (`which == 1`):
+/// records the coarse timestamp in its own cache-padded [`Slot`] so concurrent
+/// readers never bounce a shared [`TAKER`] cache line between cores.
+pub(crate) fn took_shared(which: usize) {
+    if let Some(s) = slot() {
+        #[cfg(feature = "diagnostics")]
+        s.counts[1].store(s.counts[1].load(Relaxed) + 1, Relaxed);
+        if which == 1 {
+            let at = coarse();
+            if s.journal_at.load(Relaxed) != at {
+                s.journal_at.store(at, Relaxed);
+            }
+            return;
+        }
+    }
+    took(which);
 }
 
 /// The seconds without a new frame after which the stall is said
@@ -385,7 +411,16 @@ pub(crate) fn say(why: &str) {
     let queues = crate::queue::held_report();
     let locks = crate::watch::locks_state();
     let taker = |w: usize| {
-        let (t, at) = (TAKER[w][0].load(Relaxed), TAKER[w][1].load(Relaxed));
+        let (mut t, mut at) = (TAKER[w].0[0].load(Relaxed), TAKER[w].0[1].load(Relaxed));
+        if w == 1 {
+            for s in &SLOT[..taken] {
+                let s_at = s.journal_at.load(Relaxed);
+                if s_at > at {
+                    at = s_at;
+                    t = u64::from(s.thread.load(Relaxed));
+                }
+            }
+        }
         format!("last taken by thread {t} \"{}\" {} ms ago", name_of(t as u32), now.saturating_sub(at))
     };
     let head = format!(

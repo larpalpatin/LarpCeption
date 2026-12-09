@@ -57,8 +57,10 @@ const TARGET_SLOTS: u32 = D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT;
 /// once. The heaps are released when the thread ends; the host device,
 /// static, outlives them.
 struct TargetViews {
-    rtvs: ID3D12DescriptorHeap,
-    dsvs: ID3D12DescriptorHeap,
+    _rtvs: ID3D12DescriptorHeap,
+    _dsvs: ID3D12DescriptorHeap,
+    rtvs_start: D3D12_CPU_DESCRIPTOR_HANDLE,
+    dsvs_start: D3D12_CPU_DESCRIPTOR_HANDLE,
 }
 
 thread_local! {
@@ -134,9 +136,23 @@ unsafe impl Sync for Host {}
 /// runs a submission: freeing there is a GPU page fault on the freed
 /// texture (a device hang).
 static RETIRED: Mutex<Vec<(u64, Retired)>> = Mutex::new(Vec::new());
+/// Cache-line-isolated wrapper to prevent false sharing between adjacent
+/// hot atomics accessed by different threads.
+#[repr(align(64))]
+struct Aligned<T>(T);
+
+impl<T> std::ops::Deref for Aligned<T> {
+    type Target = T;
+
+    #[inline]
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
 /// Submissions started and finished (waited for).
-static STARTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static FINISHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static STARTED: Aligned<std::sync::atomic::AtomicU64> = Aligned(std::sync::atomic::AtomicU64::new(0));
+static FINISHED: Aligned<std::sync::atomic::AtomicU64> = Aligned(std::sync::atomic::AtomicU64::new(0));
 
 /// Host submissions started so far, and the number up to which they have
 /// finished: what is noted at the first is read by no list the card may
@@ -2534,8 +2550,6 @@ pub(crate) struct HostList {
     /// is opened again, given back ([`HostList::release`]) or dropped. The
     /// list's is `None` once given back: it holds nothing to run then.
     leases: Mutex<[Option<crate::allocators::Lease>; 3]>,
-    /// The pipelines the list binds, for reports of slow submissions.
-    pipelines: Mutex<std::collections::BTreeSet<String>>,
     /// The work its indirect executions may still do (`indirect`): a
     /// shader-writable word, zeroed when the list is submitted, and after
     /// it what the clamp notes about mesh records. In memory the CPU maps.
@@ -4067,6 +4081,8 @@ struct Deferred {
     /// The objects of `kept`, by interface pointer: each is kept once
     /// however often the list's commands name it.
     kept_ids: FastSet<usize>,
+    /// The pipelines the list binds, for reports of slow submissions.
+    pipelines: Vec<std::sync::Arc<str>>,
     /// Host copies whose card buffer is the layer's that the list's commands
     /// read or write, each once, by pointer ([`HostList::hold_copy`]).
     copies_held: FastMap<usize, std::sync::Arc<crate::shadow::Shadow>>,
@@ -4149,6 +4165,7 @@ impl Deferred {
             upload_bytes,
             kept,
             kept_ids,
+            pipelines,
             copies_held,
             heap_held,
             held,
@@ -4177,6 +4194,7 @@ impl Deferred {
         *upload_bytes = 0;
         kept.reuse();
         kept_ids.reuse();
+        pipelines.reuse();
         copies_held.reuse();
         heap_held.reuse();
         held.reuse();
@@ -5889,7 +5907,7 @@ fn say_blocked_copy(list: &HostList, dst: usize, src: usize, len: usize, by_copy
         .filter(|&&(_, a, b)| a < src + len && src < b || a < dst + len && dst < b)
         .map(|&(o, a, b)| format!("{a:#x}..{b:#x} by {o:#x}"))
         .collect();
-    let pipelines: Vec<String> = list.pipelines.lock().unwrap_or_else(|e| e.into_inner()).iter().take(4).cloned().collect();
+    let pipelines: Vec<String> = list.pipeline_names().into_iter().take(4).collect();
     tracing::debug!(
         dst = format_args!("{dst:#x}"),
         src = format_args!("{src:#x}"),
@@ -7113,7 +7131,6 @@ impl Host {
                 prelude,
                 behind: OnceLock::new(),
                 leases: Mutex::new([lease, None, None]),
-                pipelines: Mutex::default(),
                 budget: OnceLock::new(),
                 card_budget: OnceLock::new(),
                 indirect_args: Mutex::default(),
@@ -8441,9 +8458,14 @@ impl Host {
                     })?;
                     crate::cardzones::layer(list, true, "layer: card copies brought up to date");
                     let copies = |shadow: &crate::shadow::Shadow, staging: &ID3D12Resource, ranges: &[(usize, usize)]| {
+                        let mut total_bytes = 0u64;
                         for &(a, b) in ranges {
-                            list.CopyBufferRegion(&shadow.buffer, a as u64, staging, a as u64, (b - a) as u64);
-                            crate::shadow::CARD_STATS[0].fetch_add((b - a) as u64, Ordering::Relaxed);
+                            let len = (b - a) as u64;
+                            list.CopyBufferRegion(&shadow.buffer, a as u64, staging, a as u64, len);
+                            total_bytes += len;
+                        }
+                        if total_bytes != 0 {
+                            crate::shadow::CARD_STATS[0].fetch_add(total_bytes, Ordering::Relaxed);
                         }
                         crate::shadow::CARD_STATS[1].fetch_add(ranges.len() as u64, Ordering::Relaxed);
                     };
@@ -10279,7 +10301,7 @@ impl Host {
                 // Its title barriers run, in this order: the layouts they
                 // leave are the textures' from here.
                 list.layouts_submitted();
-                lists.push(list.list.cast().ok());
+                lists.push(Some((&*list.list).clone()));
                 // Frame generation's colour without the interface: a copy this list recorded
                 // before the title's interface composite is the frame's (`crate::hudless`).
                 crate::hudless::submitted(list.take_hudless());
@@ -10558,7 +10580,7 @@ impl Host {
                             let held = if timing() { &runs[i..=i] } else { &runs[..] };
                             tracing::warn!(lists = held.len(), submission = this_submission, "host submission: not finished after 5 s; its lists follow");
                             for (n, run) in held.iter().enumerate() {
-                                let pipelines = run.pipelines.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                                let pipelines = run.pipeline_names();
                                 let notes = run.notes.lock().unwrap_or_else(|e| e.into_inner());
                                 tracing::warn!("  unfinished list {n}: {} commands, pipelines {pipelines:?}", notes.len());
                                 // (all of them: the one the card stopped in may be the
@@ -10629,7 +10651,7 @@ impl Host {
         crate::copystat::card_waited(gpu.as_micros() as u64, || {
             let pipelines: std::collections::BTreeSet<String> = runs
                 .iter()
-                .flat_map(|l| l.pipelines.lock().unwrap_or_else(|e| e.into_inner()).clone())
+                .flat_map(|l| l.pipeline_names())
                 .collect();
             let text = format!("{} lists, pipelines {pipelines:?}", runs.len());
             text.chars().take(1200).collect()
@@ -10638,7 +10660,7 @@ impl Host {
         if gpu > std::time::Duration::from_millis(250) {
             let pipelines: std::collections::BTreeSet<String> = runs
                 .iter()
-                .flat_map(|l| l.pipelines.lock().unwrap_or_else(|e| e.into_inner()).clone())
+                .flat_map(|l| l.pipeline_names())
                 .collect();
             tracing::warn!(ms = gpu.as_millis(), lists = runs.len(), ?pipelines, "host submission: slow, over 250 ms");
         }
@@ -10647,7 +10669,7 @@ impl Host {
             // Flights sent ahead were settled before this submission was
             // sent: the card stood in one of these lists.
             for (n, run) in runs.iter().enumerate() {
-                let pipelines = run.pipelines.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let pipelines = run.pipeline_names();
                 tracing::error!("the submission at the removal, list {n} of {}: pipelines {pipelines:?}", runs.len());
             }
             fail(format_args!(
@@ -10829,7 +10851,7 @@ impl Host {
                     if done > 0 {
                         text.push_str(&in_flight(history, &markers, done as usize));
                     } else if let Some(r) = run {
-                        let pipelines = r.pipelines.lock().unwrap_or_else(|e| e.into_inner());
+                        let pipelines = r.pipeline_names();
                         text.push_str(&format!(", its pipelines {pipelines:?}"));
                     }
                 }
@@ -10888,13 +10910,15 @@ impl Host {
                     }
                     .unwrap_or_else(|e| fail(format_args!("no heap for a thread's target views ({e})")))
                 };
-                TargetViews {
-                    rtvs: heap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, TARGET_SLOTS),
-                    dsvs: heap(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1),
-                }
+                let rtvs = heap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, TARGET_SLOTS);
+                let dsvs = heap(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1);
+                // SAFETY: plain one-time queries of immutable heap start handles.
+                let (rtvs_start, dsvs_start) = unsafe {
+                    (rtvs.GetCPUDescriptorHandleForHeapStart(), dsvs.GetCPUDescriptorHandleForHeapStart())
+                };
+                TargetViews { _rtvs: rtvs, _dsvs: dsvs, rtvs_start, dsvs_start }
             });
-            // SAFETY: plain queries of live heaps.
-            unsafe { (views.rtvs.GetCPUDescriptorHandleForHeapStart(), views.dsvs.GetCPUDescriptorHandleForHeapStart()) }
+            (views.rtvs_start, views.dsvs_start)
         })
     }
 
@@ -10908,6 +10932,18 @@ impl Host {
         resource: Option<&ID3D12Resource>,
         desc: Option<&D3D12_RENDER_TARGET_VIEW_DESC>,
     ) -> D3D12_CPU_DESCRIPTOR_HANDLE {
+        self.rtv_with_bounds(slot, resource, None, desc)
+    }
+
+    /// Like [`Host::rtv`], using pre-cached `(mips, depth)` bounds when
+    /// available to avoid `ID3D12Resource::GetDesc()` on every RTV bind.
+    pub(crate) fn rtv_with_bounds(
+        &self,
+        slot: u32,
+        resource: Option<&ID3D12Resource>,
+        bounds: Option<(u32, u32)>,
+        desc: Option<&D3D12_RENDER_TARGET_VIEW_DESC>,
+    ) -> D3D12_CPU_DESCRIPTOR_HANDLE {
         debug_assert!(slot < TARGET_SLOTS, "render target slot {slot}");
         // (A list binds no more targets than there are slots.)
         let slot = slot % TARGET_SLOTS;
@@ -10917,15 +10953,15 @@ impl Host {
         // view's): the host would draw into memory that is not the
         // texture's.
         let resource = match (resource, desc) {
-            (Some(texture), Some(d))
-                if !crate::descriptor::host::in_texture(
-                    texture,
-                    &crate::descriptor::host::view_words(d),
-                    2,
-                    true,
-                ) =>
-            {
-                None
+            (Some(texture), Some(d)) => {
+                let words = crate::descriptor::host::view_words(d);
+                let ok = match bounds {
+                    Some((mips, depth)) => {
+                        crate::descriptor::host::in_texture_bounds(texture, mips, depth, &words, 2, true)
+                    }
+                    None => crate::descriptor::host::in_texture(texture, &words, 2, true),
+                };
+                if ok { resource } else { None }
             }
             _ => resource,
         };
@@ -11161,7 +11197,6 @@ impl HostList {
         self.dirty.store(false, Ordering::Relaxed);
         self.twins.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.pass_state.store(false, Ordering::Relaxed);
-        self.pipelines.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.card_reads.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.repeat.store(0, Ordering::Relaxed);
         self.hudless.store(0, Ordering::Relaxed);
@@ -11447,11 +11482,11 @@ impl HostList {
         let Some(plane) = &twin.plane else { return };
         crate::query::outside(self, || {
             let [write, back] = crate::barriers::depth_written(depth);
-            crate::barriers::record_textures(&self.list, &[write]);
+            crate::barriers::record_textures7(&self.list7, &[write]);
             self.own_use(plane, PIXEL_SHADER_RESOURCE);
             record_plane_pass(&self.list, &depth.texture, &plane.texture);
             self.own_use(plane, UNORDERED_ACCESS);
-            crate::barriers::record_textures(&self.list, &[back]);
+            crate::barriers::record_textures7(&self.list7, &[back]);
         });
         self.pass_state.store(true, Ordering::Relaxed);
     }
@@ -11634,11 +11669,39 @@ impl HostList {
         self.named.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
     }
 
-    /// Notes a pipeline the list binds.
+    /// Deduplicated, sorted pipeline names recorded on this list (for fault
+    /// and slow-submission reports).
+    fn pipeline_names(&self) -> std::collections::BTreeSet<String> {
+        self.deferred().pipelines.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// Notes a synthetic/layer pipeline label the list binds.
     pub(crate) fn used_pipeline(&self, name: &str) {
-        let mut pipelines = self.pipelines.lock().unwrap_or_else(|e| e.into_inner());
-        if !pipelines.contains(name) {
-            pipelines.insert(name.to_owned());
+        let mut deferred = self.deferred();
+        if !deferred.pipelines.iter().any(|p| &**p == name) {
+            deferred.pipelines.push(std::sync::Arc::from(name));
+        }
+    }
+
+    /// Keeps `pso` and `root` alive until the list is reset and records `name`
+    /// on first bind of `pso` in this list, under a single `deferred` lock.
+    pub(crate) fn keep_pipeline(
+        &self,
+        pso: &ID3D12PipelineState,
+        root: &ID3D12RootSignature,
+        name: &std::sync::Arc<str>,
+    ) {
+        let mut deferred = self.deferred();
+        if deferred.kept_ids.insert(pso.as_raw() as usize) {
+            deferred.pipelines.push(std::sync::Arc::clone(name));
+            if let Ok(object) = pso.cast::<windows::core::IUnknown>() {
+                deferred.kept.push(object);
+            }
+        }
+        if deferred.kept_ids.insert(root.as_raw() as usize)
+            && let Ok(object) = root.cast::<windows::core::IUnknown>()
+        {
+            deferred.kept.push(object);
         }
     }
 
@@ -13217,7 +13280,7 @@ fn say_flights(flights: &[&Flight], what: &str, noted: usize, error: bool) {
         let _ = (i, noted);
         for (k, &n) in f.order.iter().enumerate() {
             let Some(list) = f.lists.get(n).map(crate::list::Detached::host) else { continue };
-            let pipelines = list.pipelines.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let pipelines = list.pipeline_names();
             #[cfg(feature = "diagnostics")]
             let notes = list.notes.lock().unwrap_or_else(|e| e.into_inner());
             #[cfg(feature = "diagnostics")]

@@ -60,6 +60,9 @@ pub(crate) struct Shadow {
     host_shape: std::sync::OnceLock<(u64, windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_FLAGS)>,
     data: *mut u8,
     gpu: u64,
+    /// Cached `buffer.GetGPUVirtualAddress()` so callers compute offsets into
+    /// `buffer` without a per-bind COM virtual call.
+    buffer_gpu: u64,
     /// Where the title buffer starts and how long it is.
     start: u64,
     len: u64,
@@ -892,10 +895,12 @@ struct Workers {
 /// The jobs of one call of [`wide`] not yet taken: the call's number and
 /// the jobs.
 struct WideBatch {
+    #[cfg(feature = "diagnostics")]
     id: u64,
     jobs: std::collections::VecDeque<Job>,
 }
 
+#[cfg(feature = "diagnostics")]
 thread_local! {
     /// This thread's calls of [`wide`] are counted apart ([`wide_behind`]).
     static WIDE_BEHIND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -904,6 +909,7 @@ thread_local! {
 /// The calling thread's calls of [`wide`] are counted apart from the
 /// submitting side's ([`WIDE_POOL`]: the thread that lands flights).
 pub(crate) fn wide_behind() {
+    #[cfg(feature = "diagnostics")]
     WIDE_BEHIND.with(|b| b.set(true));
 }
 
@@ -912,6 +918,7 @@ pub(crate) fn wide_behind() {
 /// time those callers waited for the kept threads after their own jobs;
 /// the same for calls from behind ([`wide_behind`]); jobs of another call
 /// run by a caller.
+#[cfg(feature = "diagnostics")]
 static WIDE_POOL: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
 
 /// [`WIDE_POOL`], taken.
@@ -985,10 +992,15 @@ fn wide_with(small: bool, work: Work, jobs: Vec<Job>) {
         }
         return;
     };
-    static CALLS: AtomicU64 = AtomicU64::new(0);
-    let id = CALLS.fetch_add(1, Ordering::Relaxed);
-    let behind = WIDE_BEHIND.with(|b| b.get());
-    let started = std::time::Instant::now();
+    #[cfg(feature = "diagnostics")]
+    let (id, behind, started) = {
+        static CALLS: AtomicU64 = AtomicU64::new(0);
+        (
+            CALLS.fetch_add(1, Ordering::Relaxed),
+            WIDE_BEHIND.with(|b| b.get()),
+            std::time::Instant::now(),
+        )
+    };
     let workers = workers();
     let left = Arc::new((Mutex::new(jobs.len()), std::sync::Condvar::new()));
     {
@@ -1007,7 +1019,11 @@ fn wide_with(small: bool, work: Work, jobs: Vec<Job>) {
                 }) as Job
             })
             .collect();
-        queue.push(WideBatch { id, jobs });
+        queue.push(WideBatch {
+            #[cfg(feature = "diagnostics")]
+            id,
+            jobs,
+        });
     }
     for _ in 0..wake {
         workers.more.notify_one();
@@ -1016,8 +1032,10 @@ fn wide_with(small: bool, work: Work, jobs: Vec<Job>) {
         let job = {
             let mut queue = workers.jobs.lock().unwrap_or_else(|e| e.into_inner());
             // Whatever is at the head of the line.
+            #[cfg(feature = "diagnostics")]
             let foreign = queue.iter().position(|b| !b.jobs.is_empty()).is_some_and(|i| queue[i].id != id);
             let job = next_job(&mut queue);
+            #[cfg(feature = "diagnostics")]
             if foreign && job.is_some() {
                 WIDE_POOL[6].fetch_add(1, Ordering::Relaxed);
             }
@@ -1031,6 +1049,7 @@ fn wide_with(small: bool, work: Work, jobs: Vec<Job>) {
             None => break,
         }
     }
+    #[cfg(feature = "diagnostics")]
     let ran = started.elapsed();
     let mut n = left.0.lock().unwrap_or_else(|e| e.into_inner());
     let _noted = crate::stall::doing(crate::stall::Doing::WideWait, *n as u64);
@@ -1038,10 +1057,13 @@ fn wide_with(small: bool, work: Work, jobs: Vec<Job>) {
         n = left.1.wait(n).unwrap_or_else(|e| e.into_inner());
     }
     drop(n);
-    let at = if behind { 3 } else { 0 };
-    WIDE_POOL[at].fetch_add(1, Ordering::Relaxed);
-    WIDE_POOL[at + 1].fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
-    WIDE_POOL[at + 2].fetch_add(started.elapsed().saturating_sub(ran).as_micros() as u64, Ordering::Relaxed);
+    #[cfg(feature = "diagnostics")]
+    {
+        let at = if behind { 3 } else { 0 };
+        WIDE_POOL[at].fetch_add(1, Ordering::Relaxed);
+        WIDE_POOL[at + 1].fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
+        WIDE_POOL[at + 2].fetch_add(started.elapsed().saturating_sub(ran).as_micros() as u64, Ordering::Relaxed);
+    }
 }
 
 /// [`wide`], for the host's own work on host copies (a submission's
@@ -1931,6 +1953,14 @@ impl Shadow {
         address - self.start
     }
 
+    /// Byte offset of a title address from the start of `self.buffer`
+    /// (`self.gpu(address) - self.buffer.GetGPUVirtualAddress()`), without a
+    /// COM virtual call.
+    #[inline]
+    pub(crate) fn buffer_offset(&self, address: u64) -> u64 {
+        self.gpu(address) - self.buffer_gpu
+    }
+
     /// Brings `len` bytes at `address` up to date when `list` is submitted,
     /// and keeps the copy alive until the list is reset. `ask`: who asks,
     /// and what the title declared (diagnostics, `crate::askwhy`).
@@ -2035,6 +2065,8 @@ impl Shadow {
 
     fn new(buffer: ID3D12Resource, data: *mut u8, gpu: u64, start: u64, len: u64) -> Shadow {
         let pages = (start + len).div_ceil(PAGE as u64) - start / PAGE as u64;
+        // SAFETY: a live buffer.
+        let buffer_gpu = unsafe { buffer.GetGPUVirtualAddress() };
         LIVE[0].fetch_add(1, Ordering::Relaxed);
         LIVE[1].fetch_add(len, Ordering::Relaxed);
         Shadow {
@@ -2042,6 +2074,7 @@ impl Shadow {
             host_shape: std::sync::OnceLock::new(),
             data,
             gpu,
+            buffer_gpu,
             start,
             len,
             copied: Mutex::new(vec![0; pages as usize]),
@@ -3956,8 +3989,21 @@ pub(crate) fn trim_uploads(finished: u64, now: u64) {
     }
 }
 
+#[repr(align(64))]
+struct AlignedBool(std::sync::atomic::AtomicBool);
+
+impl std::ops::Deref for AlignedBool {
+    type Target = std::sync::atomic::AtomicBool;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
 /// Whether [`OWNED_SENDS`] may hold any (asked at every submission).
-static OWNED_WAITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Isolated on its own cache line away from [`OWNED_UPLOADS`].
+static OWNED_WAITING: AlignedBool = AlignedBool(std::sync::atomic::AtomicBool::new(false));
 static OWNED_EPOCH: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static OWNED_IN_FLIGHT: [std::sync::atomic::AtomicUsize; 2] = [
     std::sync::atomic::AtomicUsize::new(0),

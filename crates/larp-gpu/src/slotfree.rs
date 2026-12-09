@@ -132,14 +132,26 @@ impl Queue {
     }
 }
 
+#[repr(align(64))]
+struct Aligned<T>(T);
+
+impl<T> std::ops::Deref for Aligned<T> {
+    type Target = T;
+
+    #[inline]
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
 static QUEUE: Mutex<Queue> = Mutex::new(Queue::new());
 /// Lock-free mirror of `!QUEUE.entries.is_empty()` so [`send`] skips locking
-/// `QUEUE` when idle.
-static HAS_WAITING: AtomicBool = AtomicBool::new(false);
+/// `QUEUE` when idle. Isolated on its own cache line away from [`FRAME`].
+static HAS_WAITING: Aligned<AtomicBool> = Aligned(AtomicBool::new(false));
 
 /// `desc_view_pool_free` as it was (`apps/larp` `hooks`), as an address;
-/// 0 until the detour is placed.
-static PUSH: AtomicUsize = AtomicUsize::new(0);
+/// 0 until the detour is placed. Write-once, isolated from hot counters.
+static PUSH: Aligned<AtomicUsize> = Aligned(AtomicUsize::new(0));
 
 const DEFERRED: usize = 0;
 const PUSHED: usize = 1;

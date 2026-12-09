@@ -737,7 +737,7 @@ fn journal_read() -> std::sync::RwLockReadGuard<'static, Journal> {
             g
         }
     };
-    crate::stall::took(1);
+    crate::stall::took_shared(1);
     g
 }
 

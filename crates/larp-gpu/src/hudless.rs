@@ -130,22 +130,32 @@ pub(crate) fn before_target_draw(list: &HostList, target: This, pipeline: &HostP
         triangle && INTERFACE_COMPOSITE.iter().all(|hash| pipeline.stages.iter().any(|s| s.shader.hash == *hash));
     if !composite {
         HUD_COUNTS[HUD_OTHERS].fetch_add(1, Ordering::Relaxed);
-        static SEEN: Mutex<Vec<usize>> = Mutex::new(Vec::new());
-        let key = std::ptr::from_ref(pipeline) as usize;
-        let mut seen = lock(&SEEN);
-        if !seen.contains(&key) && seen.len() < 24 {
-            seen.push(key);
-            let hashes: Vec<&str> = pipeline.stages.iter().map(|s| s.shader.hash.as_str()).collect();
-            tracing::info!(
-                pipeline = %pipeline.name,
-                state = %pipeline.state,
-                triangle,
-                hashes = ?hashes,
-                after_the_copy_in_its_list = list.hudless() != 0,
-                "frame generation: this pipeline draws into the texture the title presents (the scene's \
-                 composite does; an interface drawn here before the interface composite would be in the \
-                 colour without the interface)"
-            );
+        static SEEN_FULL: AtomicBool = AtomicBool::new(false);
+        if !SEEN_FULL.load(Ordering::Relaxed) {
+            static SEEN: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+            let key = std::ptr::from_ref(pipeline) as usize;
+            let mut seen = lock(&SEEN);
+            if seen.len() < 24 {
+                if !seen.contains(&key) {
+                    seen.push(key);
+                    let hashes: Vec<&str> = pipeline.stages.iter().map(|s| s.shader.hash.as_str()).collect();
+                    tracing::info!(
+                        pipeline = %pipeline.name,
+                        state = %pipeline.state,
+                        triangle,
+                        hashes = ?hashes,
+                        after_the_copy_in_its_list = list.hudless() != 0,
+                        "frame generation: this pipeline draws into the texture the title presents (the scene's \
+                         composite does; an interface drawn here before the interface composite would be in the \
+                         colour without the interface)"
+                    );
+                }
+                if seen.len() >= 24 {
+                    SEEN_FULL.store(true, Ordering::Relaxed);
+                }
+            } else {
+                SEEN_FULL.store(true, Ordering::Relaxed);
+            }
         }
         return;
     }
@@ -173,12 +183,12 @@ pub(crate) fn before_target_draw(list: &HostList, target: This, pipeline: &HostP
     // To a layout that holds the copy's read, the copy, back to the layout
     // the draw's own preparation finds it in.
     let [to, back] = crate::barriers::around(texture, crate::barriers::WHOLE, layout, crate::barriers::ACCESS_COPY_SOURCE);
-    crate::barriers::record_textures(&list.list, std::slice::from_ref(&to));
+    crate::barriers::record_textures7(&list.list7, std::slice::from_ref(&to));
     // SAFETY: an open list; the source is in a copy-source layout in it,
     // ours is a copy's destination; same size, one level, formats of one
     // family.
     unsafe { list.list.CopyResource(&copy, texture) };
-    crate::barriers::record_textures(&list.list, std::slice::from_ref(&back));
+    crate::barriers::record_textures7(&list.list7, std::slice::from_ref(&back));
     list.keep(&copy);
     // The host copy outlives the title's release of its resource until the
     // list has run.
