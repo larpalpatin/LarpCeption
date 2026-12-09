@@ -1515,6 +1515,7 @@ fn read_back(ring: &ID3D12Resource, reads: &[(u64, u64, PathBuf, Option<[u32; 5]
         }
         let into = own.as_ref().unwrap_or(&s.staging);
         s.list.reset();
+        s.list.mark_work();
         let mut at = Vec::with_capacity(end - i);
         let mut offset = 0u64;
         for r in &reads[i..end] {

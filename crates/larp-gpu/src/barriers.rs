@@ -91,19 +91,30 @@ use crate::host::HostList;
 // D3D12_BARRIER_SYNC bits.
 pub(crate) const SYNC_NONE: u32 = 0;
 pub(crate) const SYNC_ALL: u32 = 0x1;
+const SYNC_VERTEX_SHADING: u32 = 0x8;
+const SYNC_PIXEL_SHADING: u32 = 0x10;
 const SYNC_DEPTH_STENCIL: u32 = 0x20;
+const SYNC_RENDER_TARGET: u32 = 0x40;
 const SYNC_COMPUTE_SHADING: u32 = 0x80;
+const SYNC_RAYTRACING: u32 = 0x100;
 pub(crate) const SYNC_COPY: u32 = 0x200;
+const SYNC_RESOLVE: u32 = 0x400;
 pub(crate) const SYNC_EXECUTE_INDIRECT: u32 = 0x800;
 pub(crate) const SYNC_ALL_SHADING: u32 = 0x1000;
+const SYNC_CLEAR_UAV: u32 = 0x8000;
+const SYNC_SHADING_STAGES: u32 = SYNC_VERTEX_SHADING | SYNC_PIXEL_SHADING | SYNC_COMPUTE_SHADING | SYNC_RAYTRACING;
 // D3D12_BARRIER_ACCESS bits.
 pub(crate) const ACCESS_COMMON: u32 = 0;
+const ACCESS_RENDER_TARGET: u32 = 0x8;
 pub(crate) const ACCESS_UNORDERED_ACCESS: u32 = 0x10;
 const ACCESS_DEPTH_STENCIL_WRITE: u32 = 0x20;
+const ACCESS_DEPTH_STENCIL_READ: u32 = 0x40;
 pub(crate) const ACCESS_SHADER_RESOURCE: u32 = 0x80;
 pub(crate) const ACCESS_INDIRECT_ARGUMENT: u32 = 0x200;
 pub(crate) const ACCESS_COPY_DEST: u32 = 0x400;
 pub(crate) const ACCESS_COPY_SOURCE: u32 = 0x800;
+const ACCESS_RESOLVE_DEST: u32 = 0x1000;
+const ACCESS_RESOLVE_SOURCE: u32 = 0x2000;
 const ACCESS_NO_ACCESS: u32 = 0x8000_0000;
 // D3D12_BARRIER_LAYOUT values; 31 is the console's for a back buffer handed
 // to the display.
@@ -328,6 +339,24 @@ pub(crate) fn bracket(texture: &crate::resource::HostTexture, access: u32) -> (V
     (there, back)
 }
 
+/// Narrow `(sync, access)` pair matching what a texture in `layout` can hold,
+/// avoiding full-pipe `SYNC_ALL / ACCESS_COMMON` flushes for specific layouts.
+fn layout_sync_access(layout: u32) -> (u32, u32) {
+    match layout {
+        LAYOUT_UNDEFINED => (SYNC_NONE, ACCESS_NO_ACCESS),
+        LAYOUT_RENDER_TARGET => (SYNC_RENDER_TARGET, ACCESS_RENDER_TARGET),
+        LAYOUT_UNORDERED_ACCESS => (SYNC_ALL_SHADING | SYNC_CLEAR_UAV, ACCESS_UNORDERED_ACCESS),
+        LAYOUT_DEPTH_STENCIL_WRITE => (SYNC_DEPTH_STENCIL, ACCESS_DEPTH_STENCIL_WRITE | ACCESS_DEPTH_STENCIL_READ),
+        LAYOUT_DEPTH_STENCIL_READ => (SYNC_DEPTH_STENCIL, ACCESS_DEPTH_STENCIL_READ),
+        LAYOUT_SHADER_RESOURCE => (SYNC_ALL_SHADING, ACCESS_SHADER_RESOURCE),
+        LAYOUT_COPY_SOURCE => (SYNC_COPY, ACCESS_COPY_SOURCE),
+        LAYOUT_COPY_DEST => (SYNC_COPY, ACCESS_COPY_DEST),
+        LAYOUT_RESOLVE_SOURCE => (SYNC_RESOLVE, ACCESS_RESOLVE_SOURCE),
+        LAYOUT_RESOLVE_DEST => (SYNC_RESOLVE, ACCESS_RESOLVE_DEST),
+        _ => (SYNC_ALL, ACCESS_COMMON),
+    }
+}
+
 /// The two barriers that take the subresources `sub` of `texture` from
 /// `layout` to the layout of `access` ([`ACCESS_COPY_SOURCE`],
 /// [`ACCESS_COPY_DEST`] or [`ACCESS_SHADER_RESOURCE`]) and back.
@@ -339,8 +368,9 @@ pub(crate) fn around(texture: &ID3D12Resource, sub: [u32; 6], layout: u32, acces
         _ => (LAYOUT_COPY_SOURCE, SYNC_COPY),
     };
     let resource = texture.as_raw();
-    // (UNDEFINED holds no access, and is left and entered with no sync.)
-    let (sync, held) = if layout == LAYOUT_UNDEFINED { (SYNC_NONE, ACCESS_NO_ACCESS) } else { (SYNC_ALL, ACCESS_COMMON) };
+    // (UNDEFINED holds no access, and is left and entered with no sync;
+    // specific layouts use their exact stage/access instead of SYNC_ALL/COMMON.)
+    let (sync, held) = layout_sync_access(layout);
     [
         Texture { sync: [sync, used], access: [held, access], layout: [layout, to], resource, sub, flags: 0 },
         Texture { sync: [used, sync], access: [access, held], layout: [to, layout], resource, sub, flags: 0 },
@@ -754,8 +784,39 @@ impl Read {
         stats::add(stats::ANY_ACCESS, u64::from(self.any_access));
     }
 
-    /// Deduplicates identical `(sync, access)` global barriers in a single
-    /// `Barrier` call, collapsing the batch to `[FULL]` if `FULL` is present.
+    /// Whether sync mask `sup` covers every stage in `sub`.
+    #[inline]
+    fn sync_covers(sup: u32, sub: u32) -> bool {
+        if sup & SYNC_ALL != 0 {
+            return true;
+        }
+        let expanded = if sup & SYNC_ALL_SHADING != 0 { sup | SYNC_SHADING_STAGES } else { sup };
+        let sub_expanded = if sub & SYNC_ALL_SHADING != 0 { sub | SYNC_SHADING_STAGES } else { sub };
+        sub_expanded & !expanded == 0
+    }
+
+    /// Whether access mask `sup` covers every cache access in `sub`,
+    /// preserving `ACCESS_NO_ACCESS` (`0x8000_0000`) semantics.
+    #[inline]
+    fn access_covers(sup: u32, sub: u32) -> bool {
+        sub == ACCESS_NO_ACCESS
+            || sup == ACCESS_COMMON
+            || (sup != ACCESS_NO_ACCESS && sub != ACCESS_COMMON && (sub & !sup) == 0)
+    }
+
+    /// Whether global barrier `sup` strictly subsumes `sub` (synchronizing all
+    /// stages and flushing/invalidating all caches that `sub` does).
+    #[inline]
+    fn subsumes(sup: Global, sub: Global) -> bool {
+        Self::sync_covers(sup.sync[0], sub.sync[0])
+            && Self::sync_covers(sup.sync[1], sub.sync[1])
+            && Self::access_covers(sup.access[0], sub.access[0])
+            && Self::access_covers(sup.access[1], sub.access[1])
+    }
+
+    /// Deduplicates identical `(sync, access)` global barriers, merges
+    /// compatible barriers with identical `sync` pairs, and drops any barrier
+    /// strictly subsumed by a broader barrier in the same `Barrier` call.
     fn dedup_global(&mut self) {
         if self.kept.len() <= 1 {
             return;
@@ -765,15 +826,61 @@ impl Read {
             self.kept.push(FULL);
             return;
         }
+        // Pass 1: exact dedup + same-sync compatible access union.
         let mut write = 0usize;
         for read in 0..self.kept.len() {
             let g = self.kept[read];
-            if !self.kept[..write].contains(&g) {
+            let mut merged = false;
+            for prev in &mut self.kept[..write] {
+                if *prev == g {
+                    merged = true;
+                    break;
+                }
+                if prev.sync == g.sync
+                    && prev.access[0] != ACCESS_NO_ACCESS
+                    && prev.access[1] != ACCESS_NO_ACCESS
+                    && g.access[0] != ACCESS_NO_ACCESS
+                    && g.access[1] != ACCESS_NO_ACCESS
+                {
+                    let a0 = if prev.access[0] == ACCESS_COMMON || g.access[0] == ACCESS_COMMON {
+                        ACCESS_COMMON
+                    } else {
+                        prev.access[0] | g.access[0]
+                    };
+                    let a1 = if prev.access[1] == ACCESS_COMMON || g.access[1] == ACCESS_COMMON {
+                        ACCESS_COMMON
+                    } else {
+                        prev.access[1] | g.access[1]
+                    };
+                    let candidate = Global { sync: prev.sync, access: [a0, a1] };
+                    if candidate.global_takes() {
+                        *prev = candidate;
+                        merged = true;
+                        break;
+                    }
+                }
+            }
+            if !merged {
                 self.kept[write] = g;
                 write += 1;
             }
         }
         self.kept.truncate(write);
+        if self.kept.len() <= 1 {
+            return;
+        }
+        // Pass 2: drop barriers strictly subsumed by another kept barrier.
+        let mut out = 0usize;
+        let len = self.kept.len();
+        for i in 0..len {
+            let g = self.kept[i];
+            let covered = (0..len).any(|j| j != i && Self::subsumes(self.kept[j], g) && (self.kept[j] != g || j < i));
+            if !covered {
+                self.kept[out] = g;
+                out += 1;
+            }
+        }
+        self.kept.truncate(out);
     }
 
     /// One texture entry of a group, as a barrier on the texture's host
@@ -1018,6 +1125,7 @@ pub(crate) fn wait(list: &HostList, wait: Wait) {
     }
     #[cfg(feature = "diagnostics")]
     crate::passes::by(wait.site());
+    list.mark_work();
     record(&list.list7, &[wait.global()], &[]);
 }
 
@@ -1091,6 +1199,7 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
         if !(read.kept.is_empty() && read.textures.is_empty()) {
             #[cfg(feature = "diagnostics")]
             crate::passes::by(stats::SITE_TITLE);
+            list.mark_work();
             record(&list.list7, &read.kept, &read.textures);
             #[cfg(feature = "diagnostics")]
             recorded(list, stats::SITE_TITLE);
@@ -1131,6 +1240,7 @@ pub(crate) fn title_transition(list: &HostList, resource: usize, subresource: u3
 pub(crate) fn sync_wait(list: &HostList) {
     #[cfg(feature = "diagnostics")]
     crate::passes::by(stats::SITE_SYNC);
+    list.mark_work();
     record(&list.list7, &[FULL], &[]);
     #[cfg(feature = "diagnostics")]
     recorded(list, stats::SITE_SYNC);
@@ -1683,5 +1793,75 @@ mod tests {
             false,
         );
         assert_eq!(sync, SYNC_ALL);
+    }
+
+    #[test]
+    fn dedup_global_merges_subsumes_and_guards_no_access() {
+        let a = Global {
+            sync: [SYNC_COMPUTE_SHADING, SYNC_COMPUTE_SHADING],
+            access: [ACCESS_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE],
+        };
+        let b = Global {
+            sync: [SYNC_ALL_SHADING, SYNC_COMPUTE_SHADING],
+            access: [ACCESS_UNORDERED_ACCESS, ACCESS_UNORDERED_ACCESS],
+        };
+        let mut r = Read { kept: vec![a, b, a, a, b], ..Default::default() };
+        r.dedup_global();
+        assert_eq!(r.kept, vec![a, b]);
+
+        r.kept = vec![a, FULL, b];
+        r.dedup_global();
+        assert_eq!(r.kept, vec![FULL]);
+
+        // Same-sync barriers merge compatible accesses into one barrier.
+        let c = Global {
+            sync: [SYNC_COMPUTE_SHADING, SYNC_COMPUTE_SHADING],
+            access: [ACCESS_UNORDERED_ACCESS, ACCESS_INDIRECT_ARGUMENT],
+        };
+        r.kept = vec![a, c];
+        r.dedup_global();
+        assert_eq!(
+            r.kept,
+            vec![Global {
+                sync: [SYNC_COMPUTE_SHADING, SYNC_COMPUTE_SHADING],
+                access: [ACCESS_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE | ACCESS_INDIRECT_ARGUMENT],
+            }]
+        );
+
+        // Narrower shading barrier is subsumed by SYNC_ALL_SHADING.
+        let broader = Global {
+            sync: [SYNC_ALL_SHADING, SYNC_ALL_SHADING],
+            access: [ACCESS_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE],
+        };
+        r.kept = vec![a, broader];
+        r.dedup_global();
+        assert_eq!(r.kept, vec![broader]);
+
+        // ACCESS_NO_ACCESS is covered by any access, covers only itself, and never bitwise-OR merges.
+        assert!(Read::access_covers(ACCESS_SHADER_RESOURCE, ACCESS_NO_ACCESS));
+        assert!(!Read::access_covers(ACCESS_NO_ACCESS, ACCESS_SHADER_RESOURCE));
+        assert!(Read::access_covers(ACCESS_NO_ACCESS, ACCESS_NO_ACCESS));
+        let no_acc = Global {
+            sync: [SYNC_COMPUTE_SHADING, SYNC_COMPUTE_SHADING],
+            access: [ACCESS_NO_ACCESS, ACCESS_SHADER_RESOURCE],
+        };
+        r.kept = vec![no_acc, c];
+        r.dedup_global();
+        assert_eq!(r.kept, vec![no_acc, c]);
+    }
+
+    #[test]
+    fn around_uses_narrow_layout_sync_and_access() {
+        assert_eq!(layout_sync_access(LAYOUT_UNDEFINED), (SYNC_NONE, ACCESS_NO_ACCESS));
+        assert_eq!(layout_sync_access(LAYOUT_RENDER_TARGET), (SYNC_RENDER_TARGET, ACCESS_RENDER_TARGET));
+        assert_eq!(
+            layout_sync_access(LAYOUT_UNORDERED_ACCESS),
+            (SYNC_ALL_SHADING | SYNC_CLEAR_UAV, ACCESS_UNORDERED_ACCESS)
+        );
+        assert_eq!(
+            layout_sync_access(LAYOUT_DEPTH_STENCIL_WRITE),
+            (SYNC_DEPTH_STENCIL, ACCESS_DEPTH_STENCIL_WRITE | ACCESS_DEPTH_STENCIL_READ)
+        );
+        assert_eq!(layout_sync_access(LAYOUT_COMMON), (SYNC_ALL, ACCESS_COMMON));
     }
 }

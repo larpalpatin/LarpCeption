@@ -425,8 +425,9 @@ pub(crate) struct State {
     /// ([`State::note_views`]).
     #[cfg(feature = "diagnostics")]
     views: Views,
-    /// What the host list has: pipeline, root signature, heaps.
+    /// What the host list has: pipeline, depth bias, root signature, heaps.
     host_pipeline: usize,
+    host_depth_bias: Option<[f32; 3]>,
     /// Graphics, compute.
     host_roots: [usize; 2],
     /// The root arguments the host list has under those root signatures.
@@ -2765,6 +2766,7 @@ impl State {
             #[cfg(feature = "diagnostics")]
             views,
             host_pipeline,
+            host_depth_bias,
             host_roots,
             sent: _,
             host_heaps,
@@ -2838,6 +2840,7 @@ impl State {
         #[cfg(feature = "diagnostics")]
         views.reuse();
         *host_pipeline = 0;
+        *host_depth_bias = None;
         *host_roots = [0; 2];
         *host_heaps = [0; 2];
         *heap_tables = [(0, [0; 2], 0); 2];
@@ -3366,6 +3369,7 @@ impl State {
     /// pipeline (`crate::rt`): the next dispatch sets the title's again.
     pub(crate) fn host_compute_lost(&mut self) {
         self.host_pipeline = 0;
+        self.host_depth_bias = None;
         self.host_roots[1] = 0;
         self.bind_cache[1].valid = false;
     }
@@ -3400,6 +3404,7 @@ impl State {
     /// signatures and heaps are set by the next bind, the rest here.
     fn set_again(&mut self, list: &HostList) {
         self.host_pipeline = 0;
+        self.host_depth_bias = None;
         self.host_roots = [0; 2];
         self.host_heaps = [0; 2];
         self.bind_cache[0].valid = false;
@@ -3820,6 +3825,14 @@ impl State {
                 && c.table_writes == crate::tablefill::any_writes()
                 && c.frame == crate::frame::current()
             {
+                if let Some(bias) = p.depth_bias
+                    && self.host_depth_bias != Some(bias)
+                    && let Some(list9) = list.list9.as_ref()
+                {
+                    // SAFETY: the bound PSO was created with dynamic depth bias on this device.
+                    unsafe { list9.RSSetDepthBias(bias[0], bias[1], bias[2]) };
+                    self.host_depth_bias = Some(bias);
+                }
                 let cur_gen = self.consts_gen[ci];
                 if c.consts_gen != cur_gen {
                     let roots = if compute { &self.compute } else { &self.graphics };
@@ -3902,12 +3915,23 @@ impl State {
         }
         // By host object: a title pipeline released and another made at its
         // address is another host pipeline (the list keeps the old one).
-        if self.host_pipeline != p.pso.as_raw() as usize {
+        let changed_pipeline = self.host_pipeline != p.pso.as_raw() as usize;
+        if changed_pipeline {
             // SAFETY: an open list and a live pipeline.
             unsafe { l.SetPipelineState(&p.pso) };
             self.host_pipeline = p.pso.as_raw() as usize;
+            self.host_depth_bias = None;
             // The title may release the pipeline before it submits the list.
             list.keep_pipeline(&p.pso, &p.root, &p.name);
+        }
+        // Binding a PSO resets its bias; two title variants can also share the bound PSO.
+        if let Some(bias) = p.depth_bias
+            && (changed_pipeline || self.host_depth_bias != Some(bias))
+            && let Some(list9) = list.list9.as_ref()
+        {
+            // SAFETY: the bound PSO was created with dynamic depth bias on this device.
+            unsafe { list9.RSSetDepthBias(bias[0], bias[1], bias[2]) };
+            self.host_depth_bias = Some(bias);
         }
         for (stage_i, stage) in p.stages.iter().enumerate() {
             let t = stage.translated();
@@ -5105,6 +5129,7 @@ impl State {
         list.note_program(|| self.program_text("dispatch"));
         #[cfg(feature = "diagnostics")]
         let recorded = self.record_before(list, true, || format!("dispatch {x}x{y}x{z}"));
+        list.mark_work();
         if x > crate::indirect::PART && let Some((param, dword)) = p.group_base {
             // More than the host runs in one dimension: in parts.
             // SAFETY: an open list with everything set; the parameter
@@ -5935,6 +5960,7 @@ impl State {
             let cells = self.cells_before(list);
             #[cfg(feature = "diagnostics")]
             let recorded = self.record_before(list, false, || format!("mesh {x}"));
+            list.mark_work();
             // SAFETY: an open list with everything set; `list7` inherits `ID3D12GraphicsCommandList6`.
             unsafe { list.list7.DispatchMesh(x, 1, 1) };
             #[cfg(feature = "diagnostics")]
@@ -7353,6 +7379,7 @@ impl State {
             if let Some(viewport) = frontend {
                 viewports(list, &[viewport]);
             }
+            list.mark_work();
             // SAFETY: an open list with everything set.
             unsafe {
                 list.list
@@ -7661,6 +7688,7 @@ impl State {
                 self.set_hud_scissors(list, viewport);
                 viewports(list, &[viewport]);
             }
+            list.mark_work();
             // SAFETY: an open list with everything set.
             unsafe {
                 list.list
@@ -7842,6 +7870,7 @@ impl State {
             // (A clamp or a check bound its own compute pipeline and root.)
             if !unclamped || checked {
                 self.host_pipeline = 0;
+                self.host_depth_bias = None;
                 self.host_roots[1] = 0;
                 self.bind_cache[1].valid = false;
             }
@@ -7887,6 +7916,7 @@ impl State {
         let recorded = self.record_before(list, kind == DISPATCH, || {
             format!("indirect kind {kind} max {max} stride {stride} at {arguments:#x}{}", if parts.is_some() { " in parts" } else { "" })
         });
+        list.mark_work();
         // SAFETY: an open list with everything set; the scratch buffer and
         // host copies are kept alive by the list, and the signature is cached.
         unsafe {

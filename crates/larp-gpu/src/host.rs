@@ -68,6 +68,7 @@ thread_local! {
 }
 
 pub(crate) struct Host {
+    pub(crate) dynamic_depth_bias: bool,
     pub(crate) device: ID3D12Device,
     /// The host queues, by `crate::queues::GRAPHICS` and `COMPUTE`.
     queues: [ID3D12CommandQueue; 2],
@@ -121,6 +122,10 @@ pub(crate) struct Host {
     /// The adapter the device is on, for its memory budget
     /// ([`Host::video_memory`]); `None` if the system does not name it.
     adapter: Option<IDXGIAdapter3>,
+    /// Whether `copy_send_refs` batches overlapping runs into one list with a
+    /// `D3D12_BARRIER_TYPE_GLOBAL` enhanced barrier (`false` on AMD `0x1002`
+    /// by default to prevent SDMA `0x887A0006` hangs; overrideable via `LARP_COPY_ENHANCED_BARRIER`).
+    copy_enhanced_barrier: bool,
 }
 
 // SAFETY: D3D12 devices, queues, fences and descriptor heaps are
@@ -2225,7 +2230,7 @@ fn create() -> windows::core::Result<Host> {
         // PIX can also launch this process with the GPU capturer already loaded.
         let pix = native
             && (crate::pix::capturing() || GetModuleHandleW(w!("WinPixGpuCapturer.dll")).is_ok());
-        let device = create_host_device()?;
+        let (device, dynamic_depth_bias) = create_host_device()?;
         // Before anything else has a static sampler.
         crate::pipeline::samplers::prime(&device);
         crate::tdr::log();
@@ -2327,12 +2332,23 @@ fn create() -> windows::core::Result<Host> {
         // NVIDIA graphics stages add `USER_ZERO` to user-data rows to avoid stale root constants (#2811).
         larp_shader::emit::set_host_nvidia(vendor_id == Some(0x10de));
         // AMD GPUs have native -0 < +0 `v_max_f32`/`v_min_f32` and exact RTZ `legacyF32ToF16`.
-        larp_shader::emit::set_host_amd(vendor_id == Some(0x1002));
+        let is_amd = vendor_id == Some(AMD_VENDOR_ID);
+        larp_shader::emit::set_host_amd(is_amd);
+        let copy_enhanced_barrier = copy_enhanced_barrier_for_vendor(
+            vendor_id.unwrap_or(0),
+            std::env::var("LARP_COPY_ENHANCED_BARRIER").ok().as_deref(),
+        );
+        tracing::info!(
+            enabled = copy_enhanced_barrier,
+            amd = is_amd,
+            "copy queue: single-list enhanced barrier batching"
+        );
         if native {
             set_windows_identity(adapter.as_ref().and_then(|adapter| windows_pipeline_identity(adapter, pix)));
         }
-        tracing::info!("host device: D3D12 device made");
+        tracing::info!(dynamic_depth_bias, "host device: D3D12 device made");
         Ok(Host {
+            dynamic_depth_bias,
             device,
             queues: [queue, compute],
             fences: [fence, compute_fence],
@@ -2354,6 +2370,7 @@ fn create() -> windows::core::Result<Host> {
             messages,
             presenter: Mutex::new(None),
             adapter,
+            copy_enhanced_barrier,
         })
     }
 }
@@ -2362,7 +2379,7 @@ fn create() -> windows::core::Result<Host> {
 /// enhanced barriers (`#852`), so hybrid-GPU laptops do not stall on an iGPU
 /// that lacks `D3D12_OPTIONS12.EnhancedBarriersSupported`. Falls back to the
 /// default adapter if `IDXGIFactory6` enumeration yields none.
-unsafe fn create_host_device() -> windows::core::Result<ID3D12Device> {
+unsafe fn create_host_device() -> windows::core::Result<(ID3D12Device, bool)> {
     let mut last_err: Option<windows::core::Error> = None;
     if let Ok(factory) = unsafe { CreateDXGIFactory2::<IDXGIFactory6>(DXGI_CREATE_FACTORY_FLAGS(0)) } {
         let mut idx = 0u32;
@@ -2390,7 +2407,7 @@ unsafe fn create_host_device() -> windows::core::Result<ID3D12Device> {
                 .and_then(|()| candidate.ok_or_else(windows::core::Error::empty));
             match created {
                 Ok(dev) => match enhanced_barriers(&dev) {
-                    Ok(()) => {
+                    Ok(dynamic_depth_bias) => {
                         if let Some(ref d) = desc {
                             crate::mfg::set_device_adapter(d.AdapterLuid);
                         } else {
@@ -2403,7 +2420,7 @@ unsafe fn create_host_device() -> windows::core::Result<ID3D12Device> {
                             vram_mb,
                             "host device: selected high-performance adapter"
                         );
-                        return Ok(dev);
+                        return Ok((dev, dynamic_depth_bias));
                     }
                     Err(e) => {
                         tracing::info!(
@@ -2432,10 +2449,10 @@ unsafe fn create_host_device() -> windows::core::Result<ID3D12Device> {
     let mut device: Option<ID3D12Device> = None;
     unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device) }.map_err(|e| last_err.clone().unwrap_or(e))?;
     let device = device.ok_or_else(|| last_err.clone().unwrap_or_else(windows::core::Error::empty))?;
-    enhanced_barriers(&device).map_err(|e| last_err.unwrap_or(e))?;
+    let dynamic_depth_bias = enhanced_barriers(&device).map_err(|e| last_err.unwrap_or(e))?;
     // SAFETY: live D3D12 device.
     crate::mfg::set_device_adapter(unsafe { device.GetAdapterLuid() });
-    Ok(device)
+    Ok((device, dynamic_depth_bias))
 }
 
 /// What the host device must have for the layer's barriers: D3D12 enhanced
@@ -2445,7 +2462,9 @@ unsafe fn create_host_device() -> windows::core::Result<ID3D12Device> {
 /// barriers (`crate::barriers`), and a title texture's host texture is
 /// made in the layout the title names, which `ID3D12Device10` takes. The
 /// error names the missing one; a device without it is no host device.
-fn enhanced_barriers(device: &ID3D12Device) -> windows::core::Result<()> {
+/// Returns whether dynamic depth bias (`D3D12_OPTIONS16.DynamicDepthBiasSupported`
+/// + `ID3D12GraphicsCommandList9`) is supported for collapsing shadow PSO variants.
+fn enhanced_barriers(device: &ID3D12Device) -> windows::core::Result<bool> {
     let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS12::default();
     // SAFETY: writes `options` of the given size.
     let ok = unsafe {
@@ -2467,8 +2486,8 @@ fn enhanced_barriers(device: &ID3D12Device) -> windows::core::Result<()> {
              layer requires",
         )
     })?;
-    crate::allocators::closed_list(crate::allocators::DIRECT, device)?
-        .cast::<ID3D12GraphicsCommandList7>()
+    let list = crate::allocators::closed_list(crate::allocators::DIRECT, device)?;
+    list.cast::<ID3D12GraphicsCommandList7>()
         .map(drop)
         .map_err(|e| {
             windows::core::Error::new(
@@ -2476,7 +2495,15 @@ fn enhanced_barriers(device: &ID3D12Device) -> windows::core::Result<()> {
                 "the host device's command lists are no ID3D12GraphicsCommandList7 (D3D12 enhanced barriers), \
                  which the layer requires",
             )
-        })
+        })?;
+    let mut bias = D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
+    // SAFETY: the feature query writes the supplied structure of its exact size.
+    let supported = unsafe {
+        device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS16, (&raw mut bias).cast(), size_of_val(&bias) as u32)
+    };
+    Ok(supported.is_ok()
+        && bias.DynamicDepthBiasSupported.as_bool()
+        && list.cast::<ID3D12GraphicsCommandList9>().is_ok())
 }
 
 /// Places of a list's `held_lately`.
@@ -2489,6 +2516,11 @@ pub(crate) struct HostList {
     /// The same list as `ID3D12GraphicsCommandList7`, for its `Barrier`
     /// (`crate::barriers`): cast once when the list is made.
     pub(crate) list7: ID3D12GraphicsCommandList7,
+    /// The same list as `ID3D12GraphicsCommandList9`, for `RSSetDepthBias` on shared shadow PSOs.
+    pub(crate) list9: Option<ID3D12GraphicsCommandList9>,
+    /// True once any GPU work command (draw, dispatch, copy, clear, resolve,
+    /// query, RT build, or barrier) has been recorded since the list was opened.
+    has_gpu_work: std::sync::atomic::AtomicBool,
     /// Work for submission time, in recorded order.
     deferred: Mutex<Deferred>,
     /// Copies the list holds (`Deferred::copies_held`), each at the place
@@ -7113,9 +7145,15 @@ impl Host {
             #[cfg(feature = "diagnostics")]
             crate::passes::watch(&list);
             let list7 = list.cast::<ID3D12GraphicsCommandList7>()?;
+            let list9 = self
+                .dynamic_depth_bias
+                .then(|| list.cast::<ID3D12GraphicsCommandList9>().ok())
+                .flatten();
             Ok(HostList {
                 list,
                 list7,
+                list9,
+                has_gpu_work: std::sync::atomic::AtomicBool::new(false),
                 deferred: Mutex::default(),
                 held_lately: Default::default(),
                 scratch: Mutex::default(),
@@ -7615,7 +7653,13 @@ impl Host {
             }
         };
         let mut first_list: Option<Small> = None;
-        if opt && runs.len() > 1 {
+        // Enhanced GLOBAL barriers on D3D12_COMMAND_LIST_TYPE_COPY (AMD SDMA)
+        // trigger 0x887A0006 device hangs on AMD Windows drivers; order
+        // overlapping runs via separate ExecuteCommandLists submissions when
+        // `copy_enhanced_barrier` is false (default on AMD).
+        if copy_submission_path(opt, runs.len(), self.copy_enhanced_barrier)
+            == CopySubmissionPath::SingleListGlobalBarrier
+        {
             let Some((lease, list)) = self.copy_list() else {
                 fail(format_args!("no list for the copy queue"));
             };
@@ -9574,9 +9618,11 @@ impl Host {
         let mut marks = Vec::with_capacity(ends.len());
         let mut start = 0;
         for &end in ends {
-            crate::cardzones::sending(self, queue);
-            // SAFETY: closed lists and our queue.
-            unsafe { self.queues[queue].ExecuteCommandLists(&lists[start..end]) };
+            if end > start {
+                crate::cardzones::sending(self, queue);
+                // SAFETY: closed lists and our queue.
+                unsafe { self.queues[queue].ExecuteCommandLists(&lists[start..end]) };
+            }
             marks.push(self.signal(submitted, queue)?);
             crate::queues::marked(queue);
             start = end;
@@ -10293,6 +10339,9 @@ impl Host {
             // allocator may have been reset since.
             if list.released() {
                 crate::allocators::skipped();
+            } else if should_elide_untouched(own, late, list.untouched()) {
+                #[cfg(feature = "diagnostics")]
+                crate::allocators::sent_untouched();
             } else {
                 #[cfg(feature = "diagnostics")]
                 if list.untouched() {
@@ -11091,7 +11140,9 @@ impl HostList {
         self.deferred().at_close.run(true);
         // After everything else the list records.
         self.own_back();
-        crate::cardzones::close(self);
+        if !self.untouched() {
+            crate::cardzones::close(self);
+        }
         #[cfg(feature = "diagnostics")]
         if let Some((heap, back)) = self.stamps() {
             let count = (self.notes.lock().unwrap_or_else(|e| e.into_inner()).len() as u32).min(STAMPS - 1);
@@ -11194,6 +11245,7 @@ impl HostList {
         self.entries.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.away.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.has_away.store(false, Ordering::Relaxed);
+        self.has_gpu_work.store(false, Ordering::Relaxed);
         self.dirty.store(false, Ordering::Relaxed);
         self.twins.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.pass_state.store(false, Ordering::Relaxed);
@@ -11372,6 +11424,7 @@ impl HostList {
             from
         };
         let barrier = transition(&copy.texture, D3D12_RESOURCE_STATES(from as i32), D3D12_RESOURCE_STATES(to as i32));
+        self.mark_work();
         // SAFETY: an open list and a live texture.
         unsafe { self.list.ResourceBarrier(&[barrier]) };
     }
@@ -11391,6 +11444,7 @@ impl HostList {
             })
             .collect();
         if !barriers.is_empty() {
+            self.mark_work();
             // SAFETY: an open list and live textures (`away`).
             unsafe { self.list.ResourceBarrier(&barriers) };
         }
@@ -11437,6 +11491,7 @@ impl HostList {
             named.entry(std::sync::Arc::as_ptr(depth) as usize).or_insert_with(|| Named::of(depth)).write = true;
         }
         crate::cardzones::own(self, "layer: depth textures and their twins");
+        self.mark_work();
         self.own_use(&twin.colour, if colour { COPY_DEST } else { COPY_SOURCE });
         record_twin_copy(&self.list, depth, twin, sub, colour);
         self.own_use(&twin.colour, UNORDERED_ACCESS);
@@ -11645,11 +11700,21 @@ impl HostList {
         self.hudless.swap(0, Ordering::Relaxed)
     }
 
+    /// Marks that a GPU work command (draw, dispatch, copy, clear, resolve,
+    /// query, RT build, or barrier) has been recorded on this list.
+    #[inline]
+    pub(crate) fn mark_work(&self) {
+        self.has_gpu_work.store(true, Ordering::Relaxed);
+    }
+
     /// Whether nothing recorded since the list was opened does any work:
     /// no draw or dispatch (the first keeps its pipeline), no copy, clear,
     /// upload or resolve (they defer a step or name a texture), no barrier
     /// of a texture, no bottom-of-pipe write. State set on the list does not count.
     pub(crate) fn untouched(&self) -> bool {
+        if self.has_gpu_work.load(Ordering::Relaxed) {
+            return false;
+        }
         {
             let deferred = self.deferred();
             if !(deferred.copies.is_empty()
@@ -11780,6 +11845,7 @@ impl HostList {
             | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
         // SAFETY: an open list; both buffers are live and the ranges inside
         // them (checked above).
+        self.mark_work();
         unsafe {
             if *readable {
                 self.list.ResourceBarrier(&[transition(buffer, constants, D3D12_RESOURCE_STATE_COPY_DEST)]);
@@ -12198,6 +12264,7 @@ impl HostList {
         });
         // SAFETY: an open list; the buffer is the list's own and in the
         // common state at the start of every recording.
+        self.mark_work();
         unsafe {
             self.list.ResourceBarrier(&[transition(
                 card,
@@ -12225,6 +12292,7 @@ impl HostList {
         else {
             return;
         };
+        self.mark_work();
         // SAFETY: an open list; both buffers are the list's own. The
         // mapped one is promoted from common to the copy destination.
         unsafe {
@@ -14773,6 +14841,7 @@ impl Host {
                 None => &p.copy,
             };
             copy.reset();
+            copy.mark_work();
             let list = &copy.list;
             // Its card time under its own name; it goes with the
             // submission made of it below (`crate::cardzones::layer`).
@@ -14784,7 +14853,7 @@ impl Host {
                 read.extend(there);
                 unread.extend(from);
             }
-            crate::barriers::record_textures(list, &read);
+            crate::barriers::record_textures7(&copy.list7, &read);
             // The picture: the first plane, then the others over it. With
             // planes drawn, a saved frame is read from the picture.
             let drawn = !whole || !over.is_empty();
@@ -16527,5 +16596,99 @@ mod heap_held_tests {
             assert_eq!(fast.held, exact.held, "meet.held mismatch");
             assert_eq!(fast.order, exact.order, "meet.order mismatch");
         }
+    }
+}
+
+const AMD_VENDOR_ID: u32 = 0x1002;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CopySubmissionPath {
+    SingleListGlobalBarrier,
+    SeparateExecutePerRun,
+}
+
+fn copy_enhanced_barrier_for_vendor(vendor_id: u32, env: Option<&str>) -> bool {
+    if let Some(raw) = env.map(str::trim) {
+        if raw.eq_ignore_ascii_case("1")
+            || raw.eq_ignore_ascii_case("on")
+            || raw.eq_ignore_ascii_case("true")
+            || raw.eq_ignore_ascii_case("yes")
+        {
+            return true;
+        }
+        if raw.eq_ignore_ascii_case("0")
+            || raw.eq_ignore_ascii_case("off")
+            || raw.eq_ignore_ascii_case("false")
+            || raw.eq_ignore_ascii_case("no")
+        {
+            return false;
+        }
+    }
+    vendor_id != AMD_VENDOR_ID
+}
+
+fn copy_submission_path(opt: bool, run_count: usize, allow_enhanced_barrier: bool) -> CopySubmissionPath {
+    if opt && allow_enhanced_barrier && run_count > 1 {
+        CopySubmissionPath::SingleListGlobalBarrier
+    } else {
+        CopySubmissionPath::SeparateExecutePerRun
+    }
+}
+
+/// Whether a host list in `Host::submit` may be omitted from `ExecuteCommandLists`.
+/// Only late title lists (`!own && late`) that recorded zero GPU work (`untouched`)
+/// are elided; internal/present/sync lists (`own`) and immediate lists (`!late`)
+/// are always submitted.
+const fn should_elide_untouched(own: bool, late: bool, untouched: bool) -> bool {
+    !own && late && untouched
+}
+
+#[cfg(test)]
+mod copy_enhanced_barrier_tests {
+    use super::{
+        AMD_VENDOR_ID, CopySubmissionPath, copy_enhanced_barrier_for_vendor, copy_submission_path,
+        should_elide_untouched,
+    };
+
+    const NVIDIA_VENDOR_ID: u32 = 0x10de;
+    const INTEL_VENDOR_ID: u32 = 0x8086;
+
+    #[test]
+    fn vendor_defaults_skip_global_barrier_on_amd_only() {
+        assert!(!copy_enhanced_barrier_for_vendor(AMD_VENDOR_ID, None));
+        assert!(copy_enhanced_barrier_for_vendor(NVIDIA_VENDOR_ID, None));
+        assert!(copy_enhanced_barrier_for_vendor(INTEL_VENDOR_ID, None));
+        assert_eq!(
+            copy_submission_path(true, 3, copy_enhanced_barrier_for_vendor(AMD_VENDOR_ID, None)),
+            CopySubmissionPath::SeparateExecutePerRun
+        );
+        assert_eq!(
+            copy_submission_path(true, 3, copy_enhanced_barrier_for_vendor(NVIDIA_VENDOR_ID, None)),
+            CopySubmissionPath::SingleListGlobalBarrier
+        );
+    }
+
+    #[test]
+    fn env_override_controls_both_vendors() {
+        for raw in ["1", "on", " TRUE ", "Yes"] {
+            assert!(copy_enhanced_barrier_for_vendor(AMD_VENDOR_ID, Some(raw)));
+        }
+        for raw in ["0", "off", " False ", "NO"] {
+            assert!(!copy_enhanced_barrier_for_vendor(NVIDIA_VENDOR_ID, Some(raw)));
+        }
+        for raw in ["", "  ", "auto"] {
+            assert!(!copy_enhanced_barrier_for_vendor(AMD_VENDOR_ID, Some(raw)));
+            assert!(copy_enhanced_barrier_for_vendor(NVIDIA_VENDOR_ID, Some(raw)));
+        }
+    }
+
+    #[test]
+    fn only_late_title_lists_that_are_untouched_are_elided() {
+        assert!(!should_elide_untouched(true, true, true));
+        assert!(!should_elide_untouched(true, true, false));
+        assert!(!should_elide_untouched(false, false, true));
+        assert!(!should_elide_untouched(true, false, true));
+        assert!(should_elide_untouched(false, true, true));
+        assert!(!should_elide_untouched(false, true, false));
     }
 }

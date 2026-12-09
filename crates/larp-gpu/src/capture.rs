@@ -801,6 +801,7 @@ pub(crate) fn draw_bytes(
                 crate::barriers::wait(list, crate::barriers::Wait::Dump);
                 barrier = true;
             }
+            list.mark_work();
             // SAFETY: an open list; both buffers live, the ranges inside
             // them (cut above).
             unsafe { list.list.CopyBufferRegion(&bytes.buffer, slot * BYTES_SLOT, &buffer, offset, n) };
