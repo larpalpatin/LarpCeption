@@ -732,37 +732,39 @@ impl Stream {
         let (input, input_length) = (command.input, command.input_length);
         let (output, output_length) = (command.output, command.output_length);
         (result.input, result.input_length, result.output) = (input, input_length, output);
-        if input.is_null() || output.is_null() {
+        if output.is_null() || (input_length > 0 && input.is_null()) {
             result.error = E_INVALIDARG;
             return;
         }
-        // SAFETY: the title's input in its connection memory.
-        let bytes = unsafe { std::slice::from_raw_parts(input, input_length as usize) };
-        match &mut self.decoder {
-            Some(decoder) => {
-                let Some(kept) = decode_into_scratch(
-                    decoder,
-                    bytes,
-                    &mut self.pcm,
-                    command.first_frame,
-                    command.frame_count as usize,
-                ) else {
-                    result.error = BAD_PACKET;
-                    return;
-                };
-                converter.input.extend_from_slice(kept);
-            }
-            None => {
-                let chunks = bytes.as_chunks::<4>().0;
-                let count = chunks.len() / channels;
-                converter.input.reserve(count * channels);
-                if options & DEINTERLEAVED_INPUT != 0 && channels == 2 {
-                    for i in 0..count {
-                        converter.input.push(f32::from_le_bytes(chunks[i]));
-                        converter.input.push(f32::from_le_bytes(chunks[count + i]));
+        if input_length > 0 {
+            // SAFETY: the title's input in its connection memory.
+            let bytes = unsafe { std::slice::from_raw_parts(input, input_length as usize) };
+            match &mut self.decoder {
+                Some(decoder) => {
+                    let Some(kept) = decode_into_scratch(
+                        decoder,
+                        bytes,
+                        &mut self.pcm,
+                        command.first_frame,
+                        command.frame_count as usize,
+                    ) else {
+                        result.error = BAD_PACKET;
+                        return;
+                    };
+                    converter.input.extend_from_slice(kept);
+                }
+                None => {
+                    let chunks = bytes.as_chunks::<4>().0;
+                    let count = chunks.len() / channels;
+                    converter.input.reserve(count * channels);
+                    if options & DEINTERLEAVED_INPUT != 0 && channels == 2 {
+                        for i in 0..count {
+                            converter.input.push(f32::from_le_bytes(chunks[i]));
+                            converter.input.push(f32::from_le_bytes(chunks[count + i]));
+                        }
+                    } else {
+                        converter.input.extend(chunks[..count * channels].iter().map(|b| f32::from_le_bytes(*b)));
                     }
-                } else {
-                    converter.input.extend(chunks[..count * channels].iter().map(|b| f32::from_le_bytes(*b)));
                 }
             }
         }

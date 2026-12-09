@@ -644,6 +644,21 @@ fn resume_carry(context: ContextWords, channels: usize, rate: u32) -> Option<xma
     decoder.resume(&carry).then_some(decoder)
 }
 
+/// How long a starved XMA voice waits for a late title refill before flushing
+/// its overlap tail and marking `ended` (prevents low-FPS older-GPU frame-time
+/// stutter from cutting off streamed voices mid-sound). `LARP_XMA_STARVE_MS=0`
+/// restores immediate flush.
+fn starved_flush_ms() -> u128 {
+    static MS: OnceLock<u128> = OnceLock::new();
+    *MS.get_or_init(|| {
+        let default = if cfg!(test) { 0 } else { 300 };
+        std::env::var("LARP_XMA_STARVE_MS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u128>().ok())
+            .unwrap_or(default)
+    })
+}
+
 struct Voice {
     decoder: Option<xma::Decoder>,
     pcm: VecDeque<i16>,
@@ -653,6 +668,8 @@ struct Voice {
     /// Samples per channel still to drop (start or loop subframe skips).
     skip: usize,
     ended: bool,
+    /// When the voice ran out of valid input while waiting for a late refill.
+    starved_since: Option<Instant>,
     trace: Trace,
 }
 
@@ -861,6 +878,7 @@ impl Xma {
             frame_buf: Vec::with_capacity(xma::PACKET_BYTES),
             skip: words.field(1, 24, 3) as usize * xma::SUBFRAME_SAMPLES,
             ended: false,
+            starved_since: None,
             trace: Trace {
                 since: Instant::now(),
                 produced: 0,
@@ -872,7 +890,7 @@ impl Xma {
         });
         slot.state.store(SLOT_ACTIVE, Ordering::Release);
         drop(voice);
-        wake_decoder();
+        wake_decoder_slot(index);
     }
 
     fn disable(&self, index: u32) {
@@ -926,19 +944,25 @@ impl Xma {
         taken.takes += 1;
         taken.partial_takes += u32::from(blocks < size);
         drop(taken);
-        wake_decoder();
+        wake_decoder_slot(index);
     }
 
-    /// Fill enabled contexts one block per round, releasing the voice's
-    /// lock between blocks. Reuse the worker's list between passes.
+    #[cfg(test)]
     fn pump(&self, busy: &mut Vec<u32>) {
+        self.pump_partition(0, 1, busy);
+    }
+
+    /// Fill enabled contexts owned by `worker` (`index % workers == worker`)
+    /// one block per round, releasing the voice's lock between blocks.
+    fn pump_partition(&self, worker: usize, workers: usize, busy: &mut Vec<u32>) {
         if self.array == 0 {
             return;
         }
         let start = Instant::now();
+        let stride = workers.max(1);
         busy.clear();
-        busy.extend((0..self.slots.len() as u32).filter(|&i| {
-            self.slots[i as usize].state.load(Ordering::Acquire) != SLOT_INACTIVE
+        busy.extend((worker..self.slots.len()).step_by(stride).filter_map(|i| {
+            (self.slots[i].state.load(Ordering::Acquire) != SLOT_INACTIVE).then_some(i as u32)
         }));
         let mut active = 0;
         let mut first = true;
@@ -1047,14 +1071,36 @@ fn publish(context: Context, size: u32, write: u32, ring: &Mutex<Taken>) {
 /// when there is nothing left to decode.
 fn decode(context: &mut DecoderContext<'_>, voice: &mut Voice) -> bool {
     let valid = context.field(0, 20, 2);
-    if voice.ended {
-        // The title can refill either input while the context stays enabled.
-        // Flush the previous tail once and leave the ring idle until a valid
-        // buffer is published. The decoder resets its overlap when flushed.
-        if valid == 0 {
+    if valid == 0 {
+        if voice.ended {
             return false;
         }
+        let since = *voice.starved_since.get_or_insert_with(Instant::now);
+        if voice.trace.ended_ms.is_none() {
+            voice.trace.ended_ms = Some(voice.trace.since.elapsed().as_millis());
+        }
+        context.set_field(2, 26, 5, INPUT_INVALID);
+        context.set_field(2, 31, 1, 1);
+        // Hold decoder overlap state across late refills (e.g. slow frames on
+        // low-FPS/older GPUs) so voices resume seamlessly without clicking.
+        if since.elapsed().as_millis() < starved_flush_ms() {
+            return false;
+        }
+        if let Some(decoder) = &mut voice.decoder
+            && !save_carry(context.words, decoder)
+        {
+            voice.scratch.clear();
+            decoder.flush(&mut voice.scratch);
+            voice.pcm.extend(&voice.scratch);
+        }
+        voice.ended = true;
+        return !voice.pcm.is_empty();
+    }
+    if voice.starved_since.take().is_some() || voice.ended {
+        // The title refilled input while the context stayed enabled: continue
+        // seamlessly (or from a fresh decoder state if already flushed).
         voice.ended = false;
+        voice.trace.ended_ms = None;
         if context.field(2, 26, 5) == INPUT_INVALID {
             context.set_field(2, 26, 6, 0);
         }
@@ -1062,24 +1108,6 @@ fn decode(context: &mut DecoderContext<'_>, voice: &mut Voice) -> bool {
     let channels = context.channels();
     let mut current = context.field(4, 31, 1);
     if valid & (1 << current) == 0 {
-        if valid & (1 << (1 - current)) == 0 {
-            // Out of input: what the decoder carries goes to the overlap
-            // buffer for the context after this one (the decoder keeps it
-            // too, should the title refill this one); without a buffer, the
-            // overlap tail, then nothing.
-            if let Some(decoder) = &mut voice.decoder
-                && !save_carry(context.words, decoder)
-            {
-                voice.scratch.clear();
-                decoder.flush(&mut voice.scratch);
-                voice.pcm.extend(&voice.scratch);
-            }
-            voice.ended = true;
-            voice.trace.ended_ms = Some(voice.trace.since.elapsed().as_millis());
-            context.set_field(2, 26, 5, INPUT_INVALID);
-            context.set_field(2, 31, 1, 1);
-            return !voice.pcm.is_empty();
-        }
         current = 1 - current;
         context.set_field(4, 31, 1, current);
         context.set_field(2, 0, 26, 0);
@@ -1237,19 +1265,48 @@ fn voice_log(xma: &Xma) {
 /// submission's load and the audio lagged and stuttered (#1970). At the
 /// helpers' level it takes its turn again; a user of many cores who
 /// rather keeps the decoder out of the way of everything sets 0.
-fn wake_decoder() {
-    static DECODER: OnceLock<std::thread::Thread> = OnceLock::new();
-    static PARKED: AtomicBool = AtomicBool::new(false);
-    static DIRTY: AtomicBool = AtomicBool::new(false);
-    let thread = DECODER.get_or_init(|| {
+const XMA_MAX_WORKERS: usize = 2;
+
+struct WorkerWake {
+    thread: std::thread::Thread,
+    parked: AtomicBool,
+    dirty: AtomicBool,
+}
+
+impl WorkerWake {
+    fn wake(&self) {
+        self.dirty.store(true, Ordering::SeqCst);
+        if self.parked.load(Ordering::SeqCst) && self.parked.swap(false, Ordering::AcqRel) {
+            self.thread.unpark();
+        }
+    }
+}
+
+/// Starts `LARP_XMA_WORKERS` (default 2, `#2458`) parallel XMA decoder threads
+/// partitioned by `slot_index % workers` and wakes the worker owning `slot`.
+fn wake_decoder_slot(slot: u32) {
+    static WORKERS: OnceLock<Vec<std::sync::Arc<WorkerWake>>> = OnceLock::new();
+    let workers = WORKERS.get_or_init(|| {
         let priority = std::env::var("LARP_XMA_PRIORITY")
             .ok()
             .and_then(|v| v.trim().parse::<i32>().ok())
             .map_or(1, |p| p.clamp(-2, 2));
-        tracing::info!(priority, "XMA decoder: thread (LARP_XMA_PRIORITY)");
-        std::thread::Builder::new()
-            .name("larp XMA decoder".into())
-            .spawn(move || {
+        let wanted = std::env::var("LARP_XMA_WORKERS")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .map_or(XMA_MAX_WORKERS, |n| n.clamp(1, XMA_MAX_WORKERS));
+        let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(wanted));
+        let mut out: Vec<std::sync::Arc<WorkerWake>> = Vec::with_capacity(wanted);
+        for worker in 0..wanted {
+            let wake_slot = std::sync::Arc::new(OnceLock::<std::sync::Arc<WorkerWake>>::new());
+            let wake_init = wake_slot.clone();
+            let count_ref = count.clone();
+            let name = if wanted == 1 {
+                "larp XMA decoder".to_string()
+            } else {
+                format!("larp XMA decoder {worker}")
+            };
+            match std::thread::Builder::new().name(name).spawn(move || {
                 super::placement::console_float_mode();
                 #[cfg(windows)]
                 if priority != 0 {
@@ -1257,28 +1314,58 @@ fn wake_decoder() {
                     // SAFETY: this thread's own priority.
                     unsafe { SetThreadPriority(GetCurrentThread(), priority) };
                 }
+                let wake = loop {
+                    if let Some(w) = wake_init.get() {
+                        break w.clone();
+                    }
+                    std::thread::yield_now();
+                };
                 let mut busy = Vec::new();
                 loop {
-                    DIRTY.store(false, Ordering::SeqCst);
+                    wake.dirty.store(false, Ordering::SeqCst);
                     #[cfg(feature = "diagnostics")]
-                    voice_log(&xma());
-                    xma().pump(&mut busy);
-                    if DIRTY.load(Ordering::Acquire) {
+                    if worker == 0 {
+                        voice_log(&xma());
+                    }
+                    let active_workers = count_ref.load(Ordering::Acquire);
+                    xma().pump_partition(worker, active_workers, &mut busy);
+                    if wake.dirty.load(Ordering::Acquire) {
                         continue;
                     }
-                    PARKED.store(true, Ordering::SeqCst);
-                    if !DIRTY.load(Ordering::SeqCst) {
+                    wake.parked.store(true, Ordering::SeqCst);
+                    if !wake.dirty.load(Ordering::SeqCst) {
                         // A 256-byte output block lasts 2.7 ms at 48 kHz mono.
                         std::thread::park_timeout(std::time::Duration::from_millis(2));
                     }
-                    PARKED.store(false, Ordering::Release);
+                    wake.parked.store(false, Ordering::Release);
                 }
-            })
-            .map_or_else(|_| std::thread::current(), |h| h.thread().clone())
+            }) {
+                Ok(handle) => {
+                    let wake = std::sync::Arc::new(WorkerWake {
+                        thread: handle.thread().clone(),
+                        parked: AtomicBool::new(false),
+                        dirty: AtomicBool::new(false),
+                    });
+                    let _ = wake_slot.set(wake.clone());
+                    out.push(wake);
+                }
+                Err(error) => {
+                    tracing::error!(worker, %error, "XMA decoder: failed to spawn worker thread");
+                    break;
+                }
+            }
+        }
+        count.store(out.len().max(1), Ordering::Release);
+        tracing::info!(
+            workers = out.len(),
+            priority,
+            starve_ms = starved_flush_ms(),
+            "XMA decoder: started (LARP_XMA_WORKERS / LARP_XMA_PRIORITY / LARP_XMA_STARVE_MS)"
+        );
+        out
     });
-    DIRTY.store(true, Ordering::SeqCst);
-    if PARKED.load(Ordering::SeqCst) && PARKED.swap(false, Ordering::AcqRel) {
-        thread.unpark();
+    if !workers.is_empty() {
+        workers[(slot as usize) % workers.len()].wake();
     }
 }
 
@@ -1860,6 +1947,7 @@ mod tests {
             frame_buf: Vec::new(),
             skip: 0,
             ended: true,
+            starved_since: None,
             trace: Trace {
                 since: Instant::now(),
                 produced: 0,
@@ -2212,6 +2300,7 @@ mod tests {
             frame_buf: Vec::new(),
             skip: 0,
             ended: false,
+            starved_since: None,
             trace: Trace {
                 since: Instant::now(),
                 produced: 0,
@@ -2371,6 +2460,7 @@ mod tests {
             frame_buf: Vec::new(),
             skip: 0,
             ended: false,
+            starved_since: None,
             trace: Trace {
                 since: Instant::now(),
                 produced: 0,
@@ -2528,6 +2618,7 @@ mod tests {
             frame_buf: Vec::new(),
             skip: 0,
             ended: true,
+            starved_since: None,
             trace: Trace {
                 since: Instant::now(),
                 produced: 0,
