@@ -20,6 +20,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, RwLock};
 
+use crate::pagetable::{PageBits, PageU64};
+
 /// The unit tracked and copied: 64 KiB, the console's page (the kernel's
 /// 4 KiB pages fold into it). Finer units made the checks of the world's
 /// big buffers cost more than the copies they saved.
@@ -31,7 +33,7 @@ struct Journal {
     /// Numbers the askings; 0 is "never".
     asked: u64,
     /// Page number → the asking that last found it written.
-    written: BTreeMap<usize, u64>,
+    written: PageU64,
     /// Room for the kernel's answer.
     found: Vec<usize>,
     /// Page ranges asked ahead for a submission's refreshes ([`ask_ahead`])
@@ -47,7 +49,7 @@ struct Journal {
 
 static JOURNAL: RwLock<Journal> = RwLock::new(Journal {
     asked: 0,
-    written: BTreeMap::new(),
+    written: PageU64::new(),
     found: Vec::new(),
     ahead: Vec::new(),
     ahead_asked: 0,
@@ -422,8 +424,7 @@ fn ask_kernel(j: &mut Journal, first: usize, last: usize) -> bool {
 pub(crate) fn asked(start: usize, end: usize) -> Option<(u64, Vec<(usize, u64)>)> {
     let (first, last) = (start / PAGE, end.div_ceil(PAGE));
     let j = journal_read();
-    ahead_covers(&j.ahead, first, last)
-        .then(|| (j.ahead_asked, j.written.range(first..last).map(|(&p, &w)| (p, w)).collect()))
+    ahead_covers(&j.ahead, first, last).then(|| (j.ahead_asked, j.written.collect_range(first, last)))
 }
 
 /// The pages of `[start, end)` (whole pages) as last written, for pages
@@ -474,7 +475,7 @@ pub(crate) fn dirty_4k_spans(start: usize, len: usize, since: u64) -> Option<(u6
     let now = j.asked;
     let mut spans: Vec<(usize, usize)> = Vec::new();
     if since > 0 {
-        for (&p, &w) in j.written.range(first_64k..last_64k) {
+        j.written.for_each_in_range(first_64k, last_64k, |p, w| {
             if w > since {
                 let s = (p * PAGE).max(start);
                 let e = ((p + 1) * PAGE).min(end);
@@ -482,7 +483,7 @@ pub(crate) fn dirty_4k_spans(start: usize, len: usize, since: u64) -> Option<(u6
                     spans.push((s - start, e - start));
                 }
             }
-        }
+        });
     }
     let gran = (granularity as usize).max(KERNEL_PAGE);
     for i in 0..count {
@@ -522,26 +523,14 @@ pub(crate) fn writes(start: usize, end: usize) -> Option<(u64, Vec<(usize, u64)>
     {
         let j = journal_read();
         if ahead_covers(&j.ahead, first, last) {
-            return Some((
-                j.ahead_asked,
-                j.written
-                    .range(first..last)
-                    .map(|(&p, &w)| (p, w))
-                    .collect(),
-            ));
+            return Some((j.ahead_asked, j.written.collect_range(first, last)));
         }
     }
     let mut j = journal_write();
     let j = &mut *j;
     // Re-check after acquiring the write lock.
     if ahead_covers(&j.ahead, first, last) {
-        return Some((
-            j.ahead_asked,
-            j.written
-                .range(first..last)
-                .map(|(&p, &w)| (p, w))
-                .collect(),
-        ));
+        return Some((j.ahead_asked, j.written.collect_range(first, last)));
     }
     let mut count = (last - first) * PAGE / KERNEL_PAGE;
     j.found.resize(count.max(j.found.len()), 0);
@@ -604,13 +593,7 @@ pub(crate) fn writes(start: usize, end: usize) -> Option<(u64, Vec<(usize, u64)>
     for page in guarded {
         written.insert(page, now);
     }
-    Some((
-        now,
-        written
-            .range(first..last)
-            .map(|(&p, &w)| (p, w))
-            .collect(),
-    ))
+    Some((now, written.collect_range(first, last)))
 }
 
 /// Guarded blocks of view memory.
@@ -618,12 +601,12 @@ const BLOCK: usize = PAGE;
 
 struct Guards {
     /// Blocks we made read-only.
-    protected: BTreeSet<usize>,
+    protected: PageBits,
     /// Of those, the ones not written since a copy took them.
-    clean: BTreeSet<usize>,
+    clean: PageBits,
     /// Blocks already copied as zeros. While they remain wholly uncommitted,
     /// the copy can skip hundreds of MB of failing kernel reads per world frame.
-    absent: BTreeSet<usize>,
+    absent: PageBits,
     /// Other addresses of guarded blocks' bytes, made read-only with them:
     /// alias block → the guarded blocks whose bytes it shows. The title
     /// maps some physical pages twice and writes them through the other
@@ -636,7 +619,7 @@ struct Guards {
     alias_of: BTreeMap<usize, BTreeSet<usize>>,
     /// Blocks found to be view memory by a guarding,
     /// kept until the runtime maps or unmaps them ([`title_memory_remapped`]).
-    views: BTreeSet<usize>,
+    views: PageBits,
     /// When each guarded block was last made read-only, kept only with
     /// [`hot`] on: a write fault soon after makes the block hot.
     guarded_at: BTreeMap<usize, std::time::Instant>,
@@ -673,12 +656,12 @@ fn hot() -> Option<std::time::Duration> {
 }
 
 static GUARDS: Mutex<Guards> = Mutex::new(Guards {
-    protected: BTreeSet::new(),
-    clean: BTreeSet::new(),
-    absent: BTreeSet::new(),
+    protected: PageBits::new(),
+    clean: PageBits::new(),
+    absent: PageBits::new(),
     alias: BTreeMap::new(),
     alias_of: BTreeMap::new(),
-    views: BTreeSet::new(),
+    views: PageBits::new(),
     guarded_at: BTreeMap::new(),
     hot: BTreeMap::new(),
 });
@@ -730,7 +713,7 @@ pub(crate) static ALIASES: [std::sync::atomic::AtomicU64; 3] = [const { std::syn
 /// is guarded instead of watched: writes by the title's threads still fault
 /// and are noted, and the kernel's are opened by [`kernel_write_begins`].
 fn known_view(g: &Guards, block: usize) -> bool {
-    g.views.contains(&block) || g.protected.contains(&block) || g.absent.contains(&block)
+    g.views.contains(block) || g.protected.contains(block) || g.absent.contains(block)
 }
 
 fn guards() -> std::sync::MutexGuard<'static, Guards> {
@@ -832,39 +815,15 @@ pub(crate) fn locks_state() -> (bool, bool, String) {
 /// First block in `[first, last)` absent from `set`, or `last` if every block
 /// in `[first, last)` is present. Allocates nothing and stops at the first gap.
 #[inline]
-fn first_missing(set: &BTreeSet<usize>, first: usize, last: usize) -> usize {
-    if first >= last {
-        return last;
-    }
-    let mut expected = first;
-    for &b in set.range(first..last) {
-        if b != expected {
-            break;
-        }
-        expected += 1;
-    }
-    expected
+fn first_missing(set: &PageBits, first: usize, last: usize) -> usize {
+    set.first_missing(first, last)
 }
 
 /// Maximal contiguous runs `[d_start, d_end)` of blocks in `[first, last)`
 /// that are absent from `set`. Returns an empty `Vec` (zero heap allocation)
 /// when every block in `[first, last)` is present.
-fn missing_runs(set: &BTreeSet<usize>, first: usize, last: usize) -> Vec<(usize, usize)> {
-    let mut runs = Vec::new();
-    if first >= last {
-        return runs;
-    }
-    let mut expected = first;
-    for &b in set.range(first..last) {
-        if b > expected {
-            runs.push((expected, b));
-        }
-        expected = b + 1;
-    }
-    if expected < last {
-        runs.push((expected, last));
-    }
-    runs
+fn missing_runs(set: &PageBits, first: usize, last: usize) -> Vec<(usize, usize)> {
+    set.missing_runs(first, last)
 }
 
 /// For view memory: the pages of `[start, end)`'s blocks written since
@@ -880,25 +839,25 @@ fn guard(start: usize, end: usize) -> Option<Vec<usize>> {
     // of the 68 ms a frame of "guards".
     let (first, last) = (start / BLOCK, end.div_ceil(BLOCK));
     let mut g = guards();
-    let mut in_views = g.views.contains(&first);
-    if !in_views && !g.protected.contains(&first) && !g.absent.contains(&first) {
+    let mut in_views = g.views.contains(first);
+    if !in_views && !g.protected.contains(first) && !g.absent.contains(first) {
         drop(g);
         if !is_view(start, end) {
             return None;
         }
         install();
         g = guards();
-        in_views = g.views.contains(&first);
+        in_views = g.views.contains(first);
     } else if !HANDLER_INSTALLED.load(Ordering::Acquire) {
         // Never invoke AddVectoredExceptionHandler while holding GUARDS
         // (on_write acquires GUARDS inside RtlDispatchException).
         drop(g);
         install();
         g = guards();
-        in_views = g.views.contains(&first);
+        in_views = g.views.contains(first);
     }
     if !in_views {
-        g.views.extend(first..last);
+        g.views.insert_range(first, last);
     }
     Some(guard_view_locked(&mut g, first, last))
 }
@@ -908,9 +867,8 @@ fn guard_view_locked(g: &mut Guards, first: usize, last: usize) -> Vec<usize> {
     let _zone = larp_tracy::zone_fine!("guards: guard a view");
     let mut written = Vec::new();
     // Nearly all blocks queried per frame (~150,000) are clean: extract only
-    // the missing (dirty) runs in one sequential BTree leaf scan — zero heap
-    // allocation when all blocks are clean, and O(dirty runs) space & work
-    // instead of cloning every clean block when a few blocks are dirty.
+    // the missing (dirty) runs via 64-block bitwise scans — zero heap
+    // allocation when all blocks are clean.
     let dirty_runs = missing_runs(&g.clean, first, last);
     if dirty_runs.is_empty() {
         // Nothing written, mapped or new since the range was last taken.
@@ -921,7 +879,7 @@ fn guard_view_locked(g: &mut Guards, first: usize, last: usize) -> Vec<usize> {
         let mut run: Option<usize> = None;
         for block in d_start..d_end {
             let mut open = true;
-            if g.absent.contains(&block) {
+            if g.absent.contains(block) {
                 // Ordinary commits need no runtime mapping notification. Reuse
                 // this asking's query for the following blocks in the same region.
                 if block >= uncommitted_until {
@@ -929,12 +887,12 @@ fn guard_view_locked(g: &mut Guards, first: usize, last: usize) -> Vec<usize> {
                 }
                 open = block >= uncommitted_until;
                 if open {
-                    g.absent.remove(&block);
+                    g.absent.remove(block);
                 }
             }
             if open {
                 written.extend(block * BLOCK / PAGE..(block + 1) * BLOCK / PAGE);
-                if g.protected.contains(&block) {
+                if g.protected.contains(block) {
                     // Written through the runtime, still read-only.
                     g.clean.insert(block);
                     // A view of its bytes mapped since ([`views_mapped`]) is
@@ -1045,8 +1003,8 @@ fn protect(g: &mut Guards, from: usize, to: usize) {
     };
     let now = hot().map(|_| std::time::Instant::now());
     let note = |g: &mut Guards, from: usize, to: usize| {
-        g.protected.extend(from..to);
-        g.clean.extend(from..to);
+        g.protected.insert_range(from, to);
+        g.clean.insert_range(from, to);
         if let Some(now) = now {
             g.guarded_at.extend((from..to).map(|b| (b, now)));
         }
@@ -1074,22 +1032,17 @@ pub(crate) fn views_mapped(at: usize, len: usize) {
     if len == 0 {
         return;
     }
-    let mut others = Vec::new();
-    for block in at / BLOCK..at.saturating_add(len).div_ceil(BLOCK) {
-        let aliases = crate::titleviews::aliases_of_block(block * BLOCK);
-        if aliases.len() < MANY_VIEWS {
-            others.extend(aliases.into_iter().map(|a| a / BLOCK));
-        }
-    }
-    if others.is_empty() {
+    let mut g = guards();
+    if g.protected.is_empty() {
         return;
     }
-    let mut g = guards();
-    for block in others {
-        if g.protected.contains(&block) && g.clean.remove(&block) {
+    let g = &mut *g;
+    crate::titleviews::aliases_of_range(at, len, MANY_VIEWS, |a| {
+        let block = a / BLOCK;
+        if g.protected.contains(block) && g.clean.remove(block) {
             ALIASES[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
-    }
+    });
 }
 
 /// Whether every block of `[at, at + len)` is one we made read-only
@@ -1128,10 +1081,10 @@ pub(crate) fn read_only_why(at: usize, len: usize) -> u8 {
     if first_missing(&g.protected, first, last) == last {
         return 0;
     }
-    let known = |b: &usize| {
-        g.protected.contains(b) || g.absent.contains(b) || g.views.contains(b) || g.alias.contains_key(b) || g.alias_of.contains_key(b)
+    let known = |b: usize| {
+        g.protected.contains(b) || g.absent.contains(b) || g.views.contains(b) || g.alias.contains_key(&b) || g.alias_of.contains_key(&b)
     };
-    if (first..last).all(|b| known(&b)) { 2 } else { 3 }
+    if (first..last).all(known) { 2 } else { 3 }
 }
 
 /// Sets one block's protection; true if it was set.
@@ -1151,7 +1104,7 @@ fn set_block(block: usize, protection: u32) -> bool {
 fn protect_aliases(g: &mut Guards, from: usize, to: usize) {
     use windows_sys::Win32::System::Memory::PAGE_READONLY;
     for block in from..to {
-        if !g.protected.contains(&block) {
+        if !g.protected.contains(block) {
             continue;
         }
         let aliases = crate::titleviews::aliases_of_block(block * BLOCK);
@@ -1165,7 +1118,7 @@ fn protect_aliases(g: &mut Guards, from: usize, to: usize) {
         for alias in aliases {
             let a = alias / BLOCK;
             // Read-only already: guarded itself, or an alias of another.
-            let read_only = g.protected.contains(&a) || g.alias.contains_key(&a);
+            let read_only = g.protected.contains(a) || g.alias.contains_key(&a);
             if !read_only && !set_block(a, PAGE_READONLY) {
                 continue;
             }
@@ -1186,7 +1139,7 @@ fn release_aliases(g: &mut Guards, block: usize) -> usize {
         shown.remove(&block);
         if shown.is_empty() {
             g.alias.remove(&a);
-            if !g.protected.contains(&a) {
+            if !g.protected.contains(a) {
                 opened += usize::from(set_block(a, PAGE_READWRITE));
             }
         }
@@ -1223,8 +1176,8 @@ fn open(g: &mut Guards, start: usize, end: usize) -> bool {
     // Zero-allocation fast path for single-block writes (every VEH fault in
     // `on_write` and single-piece `writing`/`our_write`) when no aliases exist.
     if first + 1 == last && g.alias.is_empty() {
-        if g.protected.remove(&first) {
-            g.clean.remove(&first);
+        if g.protected.remove(first) {
+            g.clean.remove(first);
             set_block(first, windows_sys::Win32::System::Memory::PAGE_READWRITE);
             return true;
         }
@@ -1281,8 +1234,8 @@ fn open_into(g: &mut Guards, start: usize, end: usize, to_open: &mut Vec<usize>)
     // Single-block fast path (e.g. 64 KiB pieces in `opening`) when `first` is
     // not itself an alias: avoids allocating `blocks` and `shown` `Vec`s.
     if first + 1 == last && (g.alias.is_empty() || !g.alias.contains_key(&first)) {
-        if g.protected.remove(&first) {
-            g.clean.remove(&first);
+        if g.protected.remove(first) {
+            g.clean.remove(first);
             to_open.push(first);
             let _ = release_aliases(g, first);
             return true;
@@ -1290,7 +1243,8 @@ fn open_into(g: &mut Guards, start: usize, end: usize, to_open: &mut Vec<usize>)
         return false;
     }
     let range = first..last;
-    let blocks: Vec<usize> = g.protected.range(range.clone()).copied().collect();
+    let mut blocks = Vec::new();
+    g.protected.for_each_in_range(first, last, |b| blocks.push(b));
     // Aliases in the range: the guarded blocks whose bytes they show are
     // written as well.
     let shown: Vec<usize> = if g.alias.is_empty() {
@@ -1300,8 +1254,8 @@ fn open_into(g: &mut Guards, start: usize, end: usize, to_open: &mut Vec<usize>)
     };
     let mut opened = false;
     for block in blocks.into_iter().chain(shown) {
-        if g.protected.remove(&block) {
-            g.clean.remove(&block);
+        if g.protected.remove(block) {
+            g.clean.remove(block);
             // A block we made read-only.
             to_open.push(block);
             opened = true;
@@ -1426,12 +1380,25 @@ pub(crate) fn our_write<R>(at: usize, len: usize, write: impl FnOnce() -> R) -> 
     // so they are counted and uploaded again, as for [`writing`].
     crate::texevents::ours(at, len);
     let end = at.saturating_add(len);
-    let mut g = guards();
-    open(&mut g, at, end);
+    // Committed title heaps (`XMemVirtualAlloc`) are never protected by `watch`
+    // read-only guards (they use OS `MEM_WRITE_WATCH` instead). Skip acquiring
+    // the global `GUARDS` lock when writing into committed heaps (unless
+    // diagnostics `writers::observing()` is active).
     #[cfg(feature = "diagnostics")]
-    unobserve(at, end);
-    let r = write();
-    drop(g);
+    let skip_guards = crate::regions::in_committed_heap(at, len) && !crate::writers::observing();
+    #[cfg(not(feature = "diagnostics"))]
+    let skip_guards = crate::regions::in_committed_heap(at, len);
+    let r = if skip_guards {
+        write()
+    } else {
+        let mut g = guards();
+        open(&mut g, at, end);
+        #[cfg(feature = "diagnostics")]
+        unobserve(at, end);
+        let r = write();
+        drop(g);
+        r
+    };
     // In the heap fed in the card's memory: the bytes go up to it too.
     crate::heapfeed::layer_wrote(at, len);
     r
@@ -1529,6 +1496,96 @@ impl Spans {
     }
 }
 
+/// Cache-line-isolated count of active or pending remaps in [`SPANS`].
+/// Readers check this after publishing their private [`ReaderSlot`], avoiding
+/// the global [`SPANS`] mutex whenever no remap is in flight.
+#[repr(align(64))]
+struct ActiveChanges(std::sync::atomic::AtomicU32);
+
+static ACTIVE_CHANGES: ActiveChanges = ActiveChanges(std::sync::atomic::AtomicU32::new(0));
+
+/// Maximum concurrent threads using the lock-free reader fast path; any excess
+/// threads fall back cleanly to the [`SPANS`] mutex.
+const READER_SLOTS: usize = 64;
+
+/// Cache-line-isolated per-thread slot for lock-free in-place read tracking.
+#[repr(align(64))]
+struct ReaderSlot {
+    /// Non-zero while the owning thread holds a fast-path [`Reading`] guard.
+    active: std::sync::atomic::AtomicU32,
+    /// True while owned by a live thread's TLS lease; recycled on thread exit.
+    claimed: std::sync::atomic::AtomicBool,
+}
+
+static READER_SLOTS_TABLE: [ReaderSlot; READER_SLOTS] = [const {
+    ReaderSlot {
+        active: std::sync::atomic::AtomicU32::new(0),
+        claimed: std::sync::atomic::AtomicBool::new(false),
+    }
+}; READER_SLOTS];
+
+struct ReaderSlotLease(Option<usize>);
+
+impl Drop for ReaderSlotLease {
+    fn drop(&mut self) {
+        if let Some(idx) = self.0 {
+            READER_SLOTS_TABLE[idx].claimed.store(false, std::sync::atomic::Ordering::Release);
+        }
+    }
+}
+
+thread_local! {
+    static READER_LEASE: ReaderSlotLease = {
+        use std::sync::atomic::Ordering::{AcqRel, Relaxed};
+        let mut found = None;
+        for (i, slot) in READER_SLOTS_TABLE.iter().enumerate() {
+            if slot.claimed.compare_exchange(false, true, AcqRel, Relaxed).is_ok() {
+                found = Some(i);
+                break;
+            }
+        }
+        ReaderSlotLease(found)
+    };
+}
+
+/// Tries to acquire a lock-free fast-path [`Reading`] guard using this thread's
+/// cache-padded [`ReaderSlot`] and a Dekker `SeqCst` handshake with
+/// [`ACTIVE_CHANGES`]. Returns `None` if a remap is active, this thread is
+/// already inside a fast-path read (reentrant), or all slots are claimed.
+#[inline]
+fn try_fast_read() -> Option<Reading> {
+    use std::sync::atomic::Ordering::{Relaxed, SeqCst};
+    let idx = READER_LEASE.try_with(|lease| lease.0).ok().flatten()?;
+    let slot = &READER_SLOTS_TABLE[idx];
+    if slot.active.load(Relaxed) != 0 {
+        return None;
+    }
+    slot.active.store(1, SeqCst);
+    if ACTIVE_CHANGES.0.load(SeqCst) == 0 {
+        return Some(Reading {
+            inner: ReadingInner::Fast(idx),
+            _not_send: std::marker::PhantomData,
+        });
+    }
+    // A remap is in flight: release our fast-path claim and wake any remapper
+    // waiting on READER_SLOTS_TABLE before falling back to exact range checks
+    // under SPANS.
+    release_fast_slot(idx);
+    None
+}
+
+#[inline]
+fn release_fast_slot(idx: usize) {
+    use std::sync::atomic::Ordering::SeqCst;
+    READER_SLOTS_TABLE[idx].active.store(0, SeqCst);
+    if ACTIVE_CHANGES.0.load(SeqCst) != 0 {
+        let s = spans();
+        if s.waiting > 0 {
+            SPANS_LEFT.notify_all();
+        }
+    }
+}
+
 /// A read's or a change's place in [`SPANS`] (its number, and whether a
 /// change), given up when dropped.
 struct Span(u64, bool);
@@ -1538,6 +1595,7 @@ impl Drop for Span {
         let mut s = spans();
         if self.1 {
             s.changes.retain(|c| c.0 != self.0);
+            ACTIVE_CHANGES.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         } else if let Some(i) = s.reads.iter().position(|r| r.0 == self.0) {
             s.reads.swap_remove(i);
         }
@@ -1642,6 +1700,11 @@ fn install_gap() {
         if r.ExceptionCode != EXCEPTION_ACCESS_VIOLATION as NTSTATUS || r.NumberParameters < 2 {
             return EXCEPTION_CONTINUE_SEARCH;
         }
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: `ContextRecord` is valid for the faulting thread.
+        if crate::safecopy::is_in_place_rip(unsafe { (*(*info).ContextRecord).Rip }) {
+            return EXCEPTION_CONTINUE_SEARCH;
+        }
         // (The thread that makes a change touches none of its bytes.)
         if CHANGING.get() != 0 {
             return EXCEPTION_CONTINUE_SEARCH;
@@ -1718,8 +1781,12 @@ pub fn title_memory_remapping(at: usize, len: usize) -> Remapping {
         s.next += 1;
         let id = s.next;
         s.changes.push((id, at, end, false));
+        ACTIVE_CHANGES.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         while s.reads.iter().any(|r| meet(r.1, r.2, at, end))
             || s.changes.iter().any(|c| c.3 && meet(c.1, c.2, at, end))
+            || READER_SLOTS_TABLE
+                .iter()
+                .any(|r| r.active.load(std::sync::atomic::Ordering::SeqCst) != 0)
         {
             s = spans_wait(s, crate::stall::Doing::ChangeWait, at);
         }
@@ -1736,32 +1803,65 @@ pub fn title_memory_remapping(at: usize, len: usize) -> Remapping {
     }
 }
 
+enum ReadingInner {
+    Fast(usize),
+    Slow(#[allow(dead_code)] Span),
+}
+
+impl Drop for ReadingInner {
+    fn drop(&mut self) {
+        if let ReadingInner::Fast(idx) = *self {
+            release_fast_slot(idx);
+        }
+    }
+}
+
 /// What a read of title memory in place holds ([`title_memory_reading`]).
-pub struct Reading(#[allow(dead_code)] Span);
+/// Bound to the acquiring thread (`!Send` / `!Sync`) so its fast-path slot
+/// lease cannot outlive the thread.
+pub struct Reading {
+    #[allow(dead_code)]
+    inner: ReadingInner,
+    _not_send: std::marker::PhantomData<*const ()>,
+}
 
 /// For reading title memory `[at, at + len)` in place: until what it
 /// returns is dropped, the runtime changes no mapping of those bytes, so
 /// memory found mapped stays mapped. Not to be taken twice by one thread,
 /// nor held across anything that maps title memory.
+///
+/// Always uses exact-range `SPANS` tracking (never a global fast-path
+/// `ReaderSlot`) because callers such as `larp-hle` `files.rs` hold this guard
+/// across blocking kernel `ReadFile` disk I/O; holding a global `ReaderSlot`
+/// across disk I/O would stall all unrelated `XMemMapPhysicalPages` remaps.
 pub fn title_memory_reading(at: usize, len: usize) -> Reading {
     let end = at.saturating_add(len);
     let mut s = spans();
     while s.changes.iter().any(|c| meet(c.1, c.2, at, end)) {
         s = spans_wait(s, crate::stall::Doing::ReadingWait, at);
     }
-    Reading(s.read(at, end))
+    Reading {
+        inner: ReadingInner::Slow(s.read(at, end)),
+        _not_send: std::marker::PhantomData,
+    }
 }
 
 /// [`title_memory_reading`] if it can be had at once: `None` while the
 /// runtime changes a mapping of those bytes (or waits to), for a caller
 /// that has another way to read and would rather not wait.
 pub fn title_memory_reading_now(at: usize, len: usize) -> Option<Reading> {
+    if let Some(fast) = try_fast_read() {
+        return Some(fast);
+    }
     let end = at.saturating_add(len);
     let mut s = spans();
     if s.changes.iter().any(|c| meet(c.1, c.2, at, end)) {
         return None;
     }
-    Some(Reading(s.read(at, end)))
+    Some(Reading {
+        inner: ReadingInner::Slow(s.read(at, end)),
+        _not_send: std::marker::PhantomData,
+    })
 }
 
 /// The runtime mapped or unmapped title memory `[at, at + len)`: what it
@@ -1805,16 +1905,16 @@ fn unguarded(at: usize, len: usize) {
     // Single-block fast path (common for `XMemMapPhysicalPagesScatter`
     // single-page remaps): zero `Vec` allocations under `GUARDS`.
     if first + 1 == last {
-        g.absent.remove(&first);
-        g.views.remove(&first);
+        g.absent.remove(first);
+        g.views.remove(first);
         if !g.hot.is_empty() {
             g.hot.remove(&first);
         }
         if !g.guarded_at.is_empty() {
             g.guarded_at.remove(&first);
         }
-        if g.protected.remove(&first) {
-            g.clean.remove(&first);
+        if g.protected.remove(first) {
+            g.clean.remove(first);
             let _opened = release_aliases(&mut g, first);
             #[cfg(feature = "diagnostics")]
             crate::vmcalls::aliases_released(_opened);
@@ -1833,18 +1933,8 @@ fn unguarded(at: usize, len: usize) {
         }
         return;
     }
-    if !g.absent.is_empty() {
-        let absent: Vec<usize> = g.absent.range(range.clone()).copied().collect();
-        for block in absent {
-            g.absent.remove(&block);
-        }
-    }
-    if !g.views.is_empty() {
-        let views: Vec<usize> = g.views.range(range.clone()).copied().collect();
-        for block in views {
-            g.views.remove(&block);
-        }
-    }
+    g.absent.remove_range(first, last);
+    g.views.remove_range(first, last);
     if !g.hot.is_empty() || !g.guarded_at.is_empty() {
         let gone: Vec<usize> = g.hot.range(range.clone()).map(|(&b, _)| b).collect();
         for block in gone {
@@ -1856,14 +1946,20 @@ fn unguarded(at: usize, len: usize) {
         }
     }
     if !g.protected.is_empty() {
-        let blocks: Vec<usize> = g.protected.range(range.clone()).copied().collect();
-        for block in blocks {
-            g.protected.remove(&block);
-            g.clean.remove(&block);
-            // Its aliases elsewhere still show the old pages, read-only by us.
-            let _opened = release_aliases(&mut g, block);
-            #[cfg(feature = "diagnostics")]
-            crate::vmcalls::aliases_released(_opened);
+        if g.alias_of.is_empty() {
+            g.protected.remove_range(first, last);
+            g.clean.remove_range(first, last);
+        } else {
+            let mut blocks = Vec::new();
+            g.protected.for_each_in_range(first, last, |b| blocks.push(b));
+            g.protected.remove_range(first, last);
+            g.clean.remove_range(first, last);
+            for block in blocks {
+                // Its aliases elsewhere still show the old pages, read-only by us.
+                let _opened = release_aliases(&mut g, block);
+                #[cfg(feature = "diagnostics")]
+                crate::vmcalls::aliases_released(_opened);
+            }
         }
     }
     // Aliases mapped anew here are read-write and show other bytes now.
@@ -1901,6 +1997,11 @@ fn install() {
             || r.NumberParameters < 2
             || r.ExceptionInformation[0] != WRITE
         {
+            return EXCEPTION_CONTINUE_SEARCH;
+        }
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: `ContextRecord` is valid for the faulting thread.
+        if crate::safecopy::is_in_place_rip(unsafe { (*(*info).ContextRecord).Rip }) {
             return EXCEPTION_CONTINUE_SEARCH;
         }
         let at = r.ExceptionInformation[1];
@@ -1978,7 +2079,7 @@ pub(crate) fn observe(start: usize, end: usize) {
     let g = guards();
     let mut observed = OBSERVED.lock().unwrap_or_else(|e| e.into_inner());
     for block in start / BLOCK..end.div_ceil(BLOCK) {
-        if g.protected.contains(&block) || g.absent.contains(&block) || g.views.contains(&block) || observed.contains_key(&block) {
+        if g.protected.contains(block) || g.absent.contains(block) || g.views.contains(block) || observed.contains_key(&block) {
             continue;
         }
         let mut old = 0;
@@ -2220,12 +2321,12 @@ mod tests {
 
     fn empty_guards() -> Guards {
         Guards {
-            protected: BTreeSet::new(),
-            clean: BTreeSet::new(),
-            absent: BTreeSet::new(),
+            protected: PageBits::new(),
+            clean: PageBits::new(),
+            absent: PageBits::new(),
             alias: BTreeMap::new(),
             alias_of: BTreeMap::new(),
-            views: BTreeSet::new(),
+            views: PageBits::new(),
             guarded_at: BTreeMap::new(),
             hot: BTreeMap::new(),
         }
@@ -2284,10 +2385,11 @@ mod tests {
         assert!(ahead_covers(&hi, max, max));
         assert!(!ahead_covers(&hi, max - 21, max));
         assert!(!ahead_covers(&hi, max, max - 1));
-        let mut hi_set: BTreeSet<usize> = (max - 4..max).collect();
+        let mut hi_set = PageBits::new();
+        hi_set.insert_range(max - 4, max);
         assert_eq!(first_missing(&hi_set, max - 4, max), max);
         assert_eq!(missing_runs(&hi_set, max - 4, max), Vec::new());
-        hi_set.remove(&(max - 2));
+        hi_set.remove(max - 2);
         assert_eq!(first_missing(&hi_set, max - 4, max), max - 2);
         assert_eq!(missing_runs(&hi_set, max - 4, max), vec![(max - 2, max - 1)]);
         assert_eq!(first_missing(&hi_set, max, max), max);
@@ -2427,7 +2529,8 @@ mod tests {
 
     #[test]
     fn first_missing_and_missing_runs_match_reference() {
-        let full: BTreeSet<usize> = (100..200).collect();
+        let mut full = PageBits::new();
+        full.insert_range(100, 200);
         assert_eq!(first_missing(&full, 100, 200), 200);
         let runs = missing_runs(&full, 100, 200);
         assert!(runs.is_empty());
@@ -2449,7 +2552,7 @@ mod tests {
             seed
         };
         for _ in 0..500 {
-            let mut set = BTreeSet::new();
+            let mut set = PageBits::new();
             let density = (next() % 101) as usize;
             for b in 0..128usize {
                 if ((next() % 100) as usize) < density {
@@ -2458,7 +2561,7 @@ mod tests {
             }
             let first = (next() % 128) as usize;
             let last = first + (next() % (129 - first) as u64) as usize;
-            let expected_first = (first..last).find(|b| !set.contains(b)).unwrap_or(last);
+            let expected_first = (first..last).find(|&b| !set.contains(b)).unwrap_or(last);
             assert_eq!(first_missing(&set, first, last), expected_first);
 
             let runs = missing_runs(&set, first, last);
@@ -2470,7 +2573,7 @@ mod tests {
             for w in runs.windows(2) {
                 assert!(w[0].1 < w[1].0, "runs must be non-adjacent: {runs:?}");
             }
-            let expected_missing: Vec<usize> = (first..last).filter(|b| !set.contains(b)).collect();
+            let expected_missing: Vec<usize> = (first..last).filter(|&b| !set.contains(b)).collect();
             assert_eq!(expanded, expected_missing);
             if expected_missing.is_empty() {
                 assert_eq!(runs.capacity(), 0);
@@ -2487,13 +2590,13 @@ mod tests {
         assert!(to_open.is_empty());
 
         // Single-block hit (no aliases).
-        g.protected.extend([4, 5, 6]);
-        g.clean.extend([4, 5, 6]);
+        g.protected.insert_range(4, 7);
+        g.clean.insert_range(4, 7);
         assert!(open_into(&mut g, 5 * BLOCK + 128, 5 * BLOCK + 129, &mut to_open));
         assert_eq!(to_open, vec![5]);
-        assert!(!g.protected.contains(&5));
-        assert!(!g.clean.contains(&5));
-        assert!(g.protected.contains(&4) && g.protected.contains(&6));
+        assert!(!g.protected.contains(5));
+        assert!(!g.clean.contains(5));
+        assert!(g.protected.contains(4) && g.protected.contains(6));
 
         // Single-block miss (already opened).
         to_open.clear();
@@ -2512,10 +2615,93 @@ mod tests {
         assert!(open_into(&mut g, 20 * BLOCK, 20 * BLOCK + 1, &mut to_open));
         assert!(to_open.contains(&20));
         assert!(to_open.contains(&10));
-        assert!(!g.protected.contains(&10));
-        assert!(!g.protected.contains(&20));
+        assert!(!g.protected.contains(10));
+        assert!(!g.protected.contains(20));
         assert!(g.alias.is_empty());
         assert!(g.alias_of.is_empty());
+    }
+
+    #[test]
+    fn lock_free_reading_slots_enforce_strict_mutual_exclusion_with_remaps() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+
+        const BASE: usize = 0x7000_0000;
+        const LEN: usize = 0x10_0000;
+        let stop = AtomicBool::new(false);
+        let active_readers = AtomicUsize::new(0);
+        let active_remappers = AtomicUsize::new(0);
+        let violations = AtomicUsize::new(0);
+
+        // Verify reentrant nested read falls back cleanly without clobbering outer fast slot.
+        {
+            let outer = title_memory_reading_now(BASE, 4096).expect("outer fast read");
+            let inner = title_memory_reading_now(BASE + 4096, 4096).expect("nested slow read");
+            drop(inner);
+            drop(outer);
+        }
+
+        // Verify blocking `title_memory_reading` on a disjoint range does NOT block remaps on `BASE`.
+        {
+            let _disjoint_io = title_memory_reading(BASE + 0x100_0000, 4096);
+            let _remap = title_memory_remapping(BASE, LEN);
+        }
+
+        std::thread::scope(|s| {
+            for tid in 0..6usize {
+                let stop = &stop;
+                let active_readers = &active_readers;
+                let active_remappers = &active_remappers;
+                let violations = &violations;
+                s.spawn(move || {
+                    let mut i = 0usize;
+                    while !stop.load(SeqCst) {
+                        let off = ((i.wrapping_mul(4096) + tid * 8192) % (LEN - 4096)) & !4095;
+                        let guard = if i & 3 == 0 {
+                            Some(title_memory_reading(BASE + off, 4096))
+                        } else {
+                            title_memory_reading_now(BASE + off, 4096)
+                        };
+                        if let Some(_g) = guard {
+                            active_readers.fetch_add(1, SeqCst);
+                            if active_remappers.load(SeqCst) != 0 {
+                                violations.fetch_add(1, SeqCst);
+                            }
+                            std::hint::spin_loop();
+                            if active_remappers.load(SeqCst) != 0 {
+                                violations.fetch_add(1, SeqCst);
+                            }
+                            active_readers.fetch_sub(1, SeqCst);
+                        }
+                        i += 1;
+                    }
+                });
+            }
+            for _ in 0..2 {
+                let active_readers = &active_readers;
+                let active_remappers = &active_remappers;
+                let violations = &violations;
+                s.spawn(move || {
+                    for _ in 0..400 {
+                        let _remap = title_memory_remapping(BASE, LEN);
+                        active_remappers.fetch_add(1, SeqCst);
+                        if active_readers.load(SeqCst) != 0 {
+                            violations.fetch_add(1, SeqCst);
+                        }
+                        std::hint::spin_loop();
+                        if active_readers.load(SeqCst) != 0 {
+                            violations.fetch_add(1, SeqCst);
+                        }
+                        active_remappers.fetch_sub(1, SeqCst);
+                    }
+                });
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            stop.store(true, SeqCst);
+        });
+
+        assert_eq!(violations.load(SeqCst), 0, "reader and overlapping remapper overlapped!");
+        assert_eq!(ACTIVE_CHANGES.0.load(SeqCst), 0);
+        assert!(READER_SLOTS_TABLE.iter().all(|r| r.active.load(SeqCst) == 0));
     }
 
     #[test]
@@ -2527,11 +2713,18 @@ mod tests {
         // 1. Clean & sparse-dirty 174 MiB view heap (2,784 x 64 KiB blocks).
         const BLOCKS: usize = 2_784;
         const ITERS_GUARD: usize = 20_000;
-        let clean_all: BTreeSet<usize> = (0..BLOCKS).collect();
-        let mut clean_sparse = clean_all.clone();
-        clean_sparse.remove(&10);
-        clean_sparse.remove(&1_392);
-        clean_sparse.remove(&2_780);
+        let clean_all_bt: BTreeSet<usize> = (0..BLOCKS).collect();
+        let mut clean_sparse_bt = clean_all_bt.clone();
+        clean_sparse_bt.remove(&10);
+        clean_sparse_bt.remove(&1_392);
+        clean_sparse_bt.remove(&2_780);
+        let mut clean_all = PageBits::new();
+        clean_all.insert_range(0, BLOCKS);
+        let mut clean_sparse = PageBits::new();
+        clean_sparse.insert_range(0, BLOCKS);
+        clean_sparse.remove(10);
+        clean_sparse.remove(1_392);
+        clean_sparse.remove(2_780);
 
         let old_guard_scan = |set: &BTreeSet<usize>| -> usize {
             let clean: Vec<usize> = set.range(0..BLOCKS).copied().collect();
@@ -2552,7 +2745,7 @@ mod tests {
         let t0 = Instant::now();
         let mut old_clean_sum = 0usize;
         for _ in 0..ITERS_GUARD {
-            old_clean_sum += old_guard_scan(black_box(&clean_all));
+            old_clean_sum += old_guard_scan(black_box(&clean_all_bt));
         }
         let old_clean_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
@@ -2569,7 +2762,7 @@ mod tests {
         let t2 = Instant::now();
         let mut old_sparse_sum = 0usize;
         for _ in 0..ITERS_GUARD {
-            old_sparse_sum += old_guard_scan(black_box(&clean_sparse));
+            old_sparse_sum += old_guard_scan(black_box(&clean_sparse_bt));
         }
         let old_sparse_ms = t2.elapsed().as_secs_f64() * 1000.0;
 

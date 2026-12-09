@@ -8833,13 +8833,16 @@ impl Host {
     /// only a landing that cannot take them from there fetches, as here.
     fn relay_card_back(&self, plans: &[&CardPlan], fetch: &mut Option<RelayFetch>) {
         let _zone = larp_tracy::zone!("relay: card copies back");
-        if inflight_fetch() {
+        let plans = if inflight_fetch() {
             let landed = self.relay_card_inflight(plans);
             inflight_tickets_landed(plans);
-            if landed {
+            if landed == plans.len() {
                 return;
             }
-        }
+            &plans[landed..]
+        } else {
+            plans
+        };
         let differs = {
             let work = CARD_WORK.lock().unwrap_or_else(|e| e.into_inner());
             work.as_ref().map(|work| (work.differs.1, (work.differs.2 / 4) as usize))
@@ -9034,21 +9037,23 @@ impl Host {
     /// right behind its own lists, so every merge here is of bytes at least
     /// as new as the CPU's side holds.
     ///
-    /// shortcut: all or nothing per landing, and a plan whose pieces overflow
-    /// the slots lands the old way for all its pieces, not only the ones
-    /// left out.
-    fn relay_card_inflight(&self, plans: &[&CardPlan]) -> bool {
+    /// Lands the longest leading prefix of `plans` whose flagged pieces fit in
+    /// the in-flight slots, returning the number of plans landed (`0..=plans.len()`).
+    /// Any remaining suffix (`plans[returned..]`) falls back to the GPU readback
+    /// path in `relay_card_back`, preserving strict chronological merge order.
+    fn relay_card_inflight(&self, plans: &[&CardPlan]) -> usize {
         let _zone = larp_tracy::zone!("relay: card copies fetched in flight");
         use std::sync::Arc;
         type Piece = (Arc<crate::shadow::Shadow>, usize, usize, usize, u64);
         let mut pieces: Vec<Piece> = Vec::new();
+        let mut landed = 0usize;
         {
             let work = CARD_WORK.lock().unwrap_or_else(|e| e.into_inner());
             let Some(work) = work.as_ref() else {
-                return false;
+                return 0;
             };
             let Some(inflight) = &work.inflight else {
-                return false;
+                return 0;
             };
             let dwords = (work.differs.2 / 4) as usize;
             // SAFETY: the mappings of the results and the tickets. The
@@ -9062,30 +9067,38 @@ impl Host {
                 )
             };
             let slots = inflight.fetched.2;
-            for plan in plans {
+            let mut tickets: FastMap<(usize, u32), u32> = FastMap::default();
+            let mut flags: Vec<(usize, u32, bool)> = Vec::new();
+            let mut seen: FastSet<(usize, usize, usize)> = FastSet::default();
+            'plans: for plan in plans {
                 if plan.ranges.is_empty() {
+                    landed += 1;
                     continue;
                 }
                 if !plan.inflight || plan.ranges.iter().any(|r| !r.compared) {
-                    return false;
+                    break;
                 }
-                // Pieces (copy, number) the compare flagged, with their ticket.
-                let mut tickets: std::collections::HashMap<(usize, u32), u32> = std::collections::HashMap::new();
-                let mut flags: Vec<(usize, u32, bool)> = Vec::new();
+                tickets.clear();
+                flags.clear();
+                seen.clear();
+                let before_pieces = pieces.len();
                 for r in &plan.ranges {
                     let copy = Arc::as_ptr(&r.shadow) as usize;
                     for p in 0..r.span.pieces {
                         let at = (r.at + p) as usize;
                         let (Some(&flag), Some(&entry)) = (differs.get(at), table.get(at)) else {
-                            return false;
+                            pieces.truncate(before_pieces);
+                            break 'plans;
                         };
                         if flag != 0 {
                             if entry == INFLIGHT_NONE {
-                                return false;
+                                pieces.truncate(before_pieces);
+                                break 'plans;
                             }
                             if !inflight_gets_slot(entry, plan.inflight_landed, slots) {
                                 INFLIGHT_STATS[2].fetch_add(1, Ordering::Relaxed);
-                                return false;
+                                pieces.truncate(before_pieces);
+                                break 'plans;
                             }
                             tickets.insert((copy, r.span.first + p), entry);
                         }
@@ -9093,7 +9106,6 @@ impl Host {
                     }
                 }
                 let fetched = flagged_pieces(&flags);
-                let mut seen = std::collections::HashSet::new();
                 for r in &plan.ranges {
                     let copy = Arc::as_ptr(&r.shadow) as usize;
                     for p in 0..r.span.pieces {
@@ -9107,10 +9119,12 @@ impl Host {
                         }
                         let from = inflight_piece_from(&r.span, p);
                         let Some(&k) = tickets.get(&(copy, piece)) else {
-                            return false;
+                            pieces.truncate(before_pieces);
+                            break 'plans;
                         };
                         if lo < from || (hi - from) as u64 > INFLIGHT_SLOT {
-                            return false;
+                            pieces.truncate(before_pieces);
+                            break 'plans;
                         }
                         let slot = inflight.fetched.1 + (k % slots) as usize * INFLIGHT_SLOT as usize;
                         // Bytes a fetch the old way brought after this flight ran.
@@ -9125,7 +9139,15 @@ impl Host {
                         }
                     }
                 }
+                landed += 1;
             }
+        }
+        if landed == 0 {
+            return 0;
+        }
+        // Batch guard opening per shadow copy before merging (matching `relay_card_back` / `card_back`).
+        for chunk in pieces.chunk_by(|a, b| Arc::ptr_eq(&a.0, &b.0)) {
+            chunk[0].0.opening(chunk.iter().map(|(_, lo, hi, _, _)| (*lo, *hi - *lo)));
         }
         // Outside the lock: no slot of these plans is written over before
         // their tickets are landed (`inflight_tickets_landed`, after this).
@@ -9138,7 +9160,7 @@ impl Host {
             written += shadow.card_merge_relay(*lo, gpu, *after, &mut title);
             bytes += (hi - lo) as u64;
         }
-        for plan in plans {
+        for plan in &plans[..landed] {
             for r in &plan.ranges {
                 crate::shadow::CARD_STATS[2].fetch_add(u64::from(r.span.pieces), Ordering::Relaxed);
             }
@@ -9147,10 +9169,10 @@ impl Host {
         INFLIGHT_STATS[0].fetch_add(pieces.len() as u64, Ordering::Relaxed);
         INFLIGHT_STATS[1].fetch_add(bytes, Ordering::Relaxed);
         // The next merge is of a later plan, or a fetch the old way sent now.
-        if let Some(last) = plans.iter().map(|p| p.sent_as).max() {
+        if let Some(last) = plans[..landed].iter().map(|p| p.sent_as).max() {
             crate::shadow::relay_fetched(last);
         }
-        true
+        landed
     }
 
     /// [`late`], on the thread that lands flights: `items` are the first

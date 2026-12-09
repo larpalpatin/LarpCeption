@@ -193,6 +193,64 @@ fn install() {
     });
 }
 
+/// Ensures the `larp_read_in_place` / `larp_read_in_place_avx2` vectored
+/// exception handler is installed. Must be called outside `watch::GUARDS`
+/// (never install a VEH while holding `GUARDS`).
+#[inline]
+pub(crate) fn ensure_installed() {
+    #[cfg(target_arch = "x86_64")]
+    install();
+}
+
+/// Whether `rip` lies inside either copy routine (`larp_read_in_place` or
+/// `larp_read_in_place_avx2`). Used by `watch`'s VEH handlers (`on_write`,
+/// `on_gap`) to pass faults directly to `safecopy::on_fault` without taking
+/// `GUARDS` or `SPANS` (preventing self-deadlock when `write_in_place` runs
+/// under `GUARDS`).
+#[inline]
+pub(crate) fn is_in_place_rip(rip: u64) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let r = rip as usize;
+        let at = std::ptr::addr_of!(larp_read_in_place_at) as usize;
+        let end = std::ptr::addr_of!(larp_read_in_place_end) as usize;
+        let avx2_at = std::ptr::addr_of!(larp_read_in_place_avx2_at) as usize;
+        let avx2_end = std::ptr::addr_of!(larp_read_in_place_avx2_end) as usize;
+        (r >= at && r < end) || (r >= avx2_at && r < avx2_end)
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let _ = rip;
+        false
+    }
+}
+
+/// Copies `len` bytes from `src` to `dst` in userspace with VEH fault recovery.
+/// Caller must have called [`ensure_installed`] outside `watch::GUARDS`, opened
+/// any write guards covering `[dst, dst + len)`, and blocked concurrent view
+/// remaps (`watch::title_memory_reading_now`). Returns `false` if any page
+/// faulted so the caller can fall back to `host::write_mapped`.
+#[inline]
+pub(crate) fn write_in_place(dst: *mut u8, src: *const u8, len: usize) -> bool {
+    if len == 0 {
+        return true;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        // SAFETY: `src` is a readable host slice of `len` bytes; `dst` is title
+        // memory whose write guards were opened and whose remaps are held off;
+        // any unexpected unmapped/read-only page faults inside
+        // `[larp_read_in_place_at, end)` or `[larp_read_in_place_avx2_at, end)`
+        // and returns `1` via `on_fault`.
+        unsafe { read_in_place(dst, src, len) == 0 }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let _ = (dst, src, len);
+        false
+    }
+}
+
 /// Since the last frame-rate line, reads of title memory that went through
 /// the kernel, by why, as (reads, bytes): 0 into title memory (a title
 /// buffer copy), 1 unused, 2 the runtime was changing the
@@ -442,5 +500,59 @@ pub(crate) fn read(src: *const u8, dst: *mut u8, len: usize) -> bool {
     {
         let _ = (src, dst, len);
         false
+    }
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+mod tests {
+    use super::*;
+
+    /// Verifies that BOTH the scalar (`< 64 B`, `larp_read_in_place`) and AVX2
+    /// (`>= 64 B`, `larp_read_in_place_avx2`) paths cleanly recover via VEH
+    /// without deadlocking when `write_in_place` faults on `PAGE_NOACCESS`
+    /// while `watch::our_write` holds `watch::GUARDS`.
+    #[test]
+    fn write_in_place_faults_cleanly_under_our_write_both_scalar_and_avx2() {
+        use windows_sys::Win32::System::Memory::{
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_NOACCESS, PAGE_READWRITE, VirtualAlloc, VirtualFree,
+        };
+        ensure_installed();
+        // SAFETY: allocates a private 64 KiB `PAGE_NOACCESS` region and frees it at end of test.
+        let noaccess = unsafe { VirtualAlloc(std::ptr::null(), 64 << 10, MEM_RESERVE | MEM_COMMIT, PAGE_NOACCESS) } as *mut u8;
+        assert!(!noaccess.is_null(), "VirtualAlloc PAGE_NOACCESS failed");
+        let rw = unsafe { VirtualAlloc(std::ptr::null(), 64 << 10, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) } as *mut u8;
+        assert!(!rw.is_null(), "VirtualAlloc PAGE_READWRITE failed");
+
+        // Trigger watch VEH installation outside our_write so both on_write and on_gap can fire.
+        let _remap = crate::watch::title_memory_remapping(noaccess as usize, 64 << 10);
+        drop(_remap);
+
+        let small_src = [0xA5u8; 32];
+        let large_src = [0x5Au8; 256];
+
+        // Writing into PAGE_NOACCESS while `our_write` holds `GUARDS` MUST return false
+        // (handled by `safecopy::on_fault`, skipped by `watch::on_write`/`on_gap`) and never deadlock.
+        let (small_ok, large_ok) = crate::watch::our_write(noaccess as usize, 64 << 10, || {
+            let a = write_in_place(noaccess, small_src.as_ptr(), small_src.len());
+            let b = write_in_place(noaccess, large_src.as_ptr(), large_src.len());
+            (a, b)
+        });
+        assert!(!small_ok, "scalar (<64B) write_in_place into PAGE_NOACCESS must fault cleanly");
+        assert!(!large_ok, "AVX2 (>=64B) write_in_place into PAGE_NOACCESS must fault cleanly");
+
+        // Writing into writable memory succeeds on both scalar and AVX2 paths.
+        let (rw_small, rw_large) = crate::watch::our_write(rw as usize, 64 << 10, || {
+            let a = write_in_place(rw, small_src.as_ptr(), small_src.len());
+            let b = write_in_place(unsafe { rw.add(64) }, large_src.as_ptr(), large_src.len());
+            (a, b)
+        });
+        assert!(rw_small);
+        assert!(rw_large);
+        unsafe {
+            assert_eq!(std::slice::from_raw_parts(rw, 32), &small_src);
+            assert_eq!(std::slice::from_raw_parts(rw.add(64), 256), &large_src);
+            VirtualFree(noaccess.cast(), 0, MEM_RELEASE);
+            VirtualFree(rw.cast(), 0, MEM_RELEASE);
+        }
     }
 }

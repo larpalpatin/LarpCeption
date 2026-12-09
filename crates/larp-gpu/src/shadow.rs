@@ -687,14 +687,44 @@ fn store_runs(start: usize, bytes: &[u8], runs: &[(usize, usize)]) -> usize {
     let (Some(&(first, _)), Some(&(last, n))) = (runs.first(), runs.last()) else {
         return 0;
     };
-    crate::watch::our_write(start + first, last + n - first, || {
-        for &(a, n) in runs {
-            crate::host::write_mapped((start + a) as *mut u8, bytes[a..a + n].as_ptr(), n);
+    let span_start = start + first;
+    let span_len = last + n - first;
+    // Install `safecopy`'s VEH backstop and hold off concurrent remaps BEFORE
+    // `watch::our_write` may acquire `GUARDS`.
+    crate::safecopy::ensure_installed();
+    let in_heap = crate::regions::in_committed_heap(span_start, span_len);
+    let _reading = (!in_heap).then(|| crate::watch::title_memory_reading_now(span_start, span_len)).flatten();
+    crate::watch::our_write(span_start, span_len, || {
+        if in_heap {
+            // Committed title heap: always PAGE_READWRITE and never remapped.
+            for &(a, n) in runs {
+                // SAFETY: `bytes[a..a + n]` is a valid slice and `[start + a, start + a + n)`
+                // lies inside a committed writable title heap.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(bytes[a..a + n].as_ptr(), (start + a) as *mut u8, n);
+                }
+            }
+        } else if _reading.is_some() {
+            // View memory whose guards `our_write` just opened while remaps are held off:
+            // write in place via VEH-protected copy (~5 ns/run instead of a kernel
+            // `NtWriteVirtualMemory` syscall per run), falling back to `write_mapped` on any
+            // unexpected unmapped/read-only page.
+            for &(a, n) in runs {
+                let dst = (start + a) as *mut u8;
+                let src = bytes[a..a + n].as_ptr();
+                if !crate::safecopy::write_in_place(dst, src, n) {
+                    crate::host::write_mapped(dst, src, n);
+                }
+            }
+        } else {
+            for &(a, n) in runs {
+                crate::host::write_mapped((start + a) as *mut u8, bytes[a..a + n].as_ptr(), n);
+            }
         }
     });
     let stored: usize = runs.iter().map(|&(_, n)| n).sum();
     #[cfg(feature = "diagnostics")]
-    for (count, v) in STORED.iter().zip([1, runs.len(), last + n - first, stored]) {
+    for (count, v) in STORED.iter().zip([1, runs.len(), span_len, stored]) {
         count.fetch_add(v as u64, Ordering::Relaxed);
     }
     stored
