@@ -229,6 +229,17 @@ pub(crate) struct Want {
 }
 
 impl Want {
+    /// Length in bytes when this request is for a dedicated buffer (`own == true`).
+    pub(crate) fn own_len(&self) -> Option<u64> {
+        self.own.then_some(self.len)
+    }
+
+    /// Returns this request with an adjusted length (e.g. rounded up with headroom).
+    pub(crate) fn with_len(mut self, len: u64) -> Self {
+        self.len = len;
+        self
+    }
+
     /// Makes it on the host, with no lock of the user's held (the host's
     /// call may wait). `None` if the host made no upload buffer.
     pub(crate) fn make(self) -> Option<Made> {
@@ -250,6 +261,13 @@ pub(crate) struct Made {
     data: *mut u8,
     own: bool,
     len: u64,
+}
+
+impl Made {
+    /// Wraps a reused dedicated upload buffer (`own: true`) from a pool.
+    pub(crate) fn own_buffer(buffer: ID3D12Resource, data: *mut u8, len: u64) -> Self {
+        Self { buffer, data, own: true, len }
+    }
 }
 
 #[cfg(test)]

@@ -80,6 +80,7 @@ groupshared uint costs[64];
 groupshared uint fits[64];
 groupshared uint largest_asked;
 groupshared uint all_asked;
+groupshared uint group_all_fit;
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
     uint eff_count = records;
@@ -119,6 +120,7 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
     if (gi == 0) {
         largest_asked = 0;
         all_asked = 0;
+        group_all_fit = 0;
     }
     if (active && rkind <= 1) {
         // Draws: vertex or index count, then instances.
@@ -181,15 +183,31 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
     if (gi == 0 && n > 0) {
         // What the records charge, from `before` on, in lane order: a
         // record that does not fit whole runs empty and takes the rest.
-        // Only the group's own records are walked.
+        // Fast path: sum the group once; if the whole group fits in the
+        // remaining budget, charge it in one CAS and skip writing `fits[]`.
+        uint total = 0;
+        for (uint i = 0; i < n; i++) {
+            uint c = costs[i];
+            if (c > BUDGET - total) {
+                total = BUDGET + 1u;
+                break;
+            }
+            total += c;
+        }
+        bool all_fit = false;
         uint before;
         InterlockedOr(budget[0], 0, before);
         while (before < BUDGET) {
             uint next = before;
-            for (uint j = 0; j < n; j++) {
-                uint c = costs[j];
-                if (c > 0 && next < BUDGET) {
-                    next = (BUDGET - next <= c) ? BUDGET : (next + c);
+            all_fit = total <= BUDGET - before;
+            if (all_fit) {
+                next = before + total;
+            } else {
+                for (uint j = 0; j < n; j++) {
+                    uint c = costs[j];
+                    if (c > 0 && next < BUDGET) {
+                        next = (BUDGET - next <= c) ? BUDGET : (next + c);
+                    }
                 }
             }
             if (next == before) break;
@@ -198,15 +216,19 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
             if (prev == before) break;
             before = prev;
         }
-        uint at = before;
-        for (uint k = 0; k < n; k++) {
-            uint c = costs[k];
-            uint fit = 1;
-            if (c > 0) {
-                fit = (at < BUDGET && BUDGET - at >= c) ? 1u : 0u;
-                at = (at >= BUDGET || BUDGET - at <= c) ? BUDGET : (at + c);
+        if (all_fit && before < BUDGET) {
+            group_all_fit = 1u;
+        } else {
+            uint at = before;
+            for (uint k = 0; k < n; k++) {
+                uint c = costs[k];
+                uint fit = 1;
+                if (c > 0) {
+                    fit = (at < BUDGET && BUDGET - at >= c) ? 1u : 0u;
+                    at = (at >= BUDGET || BUDGET - at <= c) ? BUDGET : (at + c);
+                }
+                fits[k] = fit;
             }
-            fits[k] = fit;
         }
     }
     GroupMemoryBarrierWithGroupSync();
@@ -218,7 +240,7 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
     if (!active) {
         return;
     }
-    bool over = fits[gi] == 0;
+    bool over = group_all_fit == 0u && fits[gi] == 0u;
     {
         // Diagnostics, budget words 5 and 6: the records whose counts
         // leave here other than the title wrote them (5), all (6).

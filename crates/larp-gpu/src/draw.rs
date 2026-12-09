@@ -501,6 +501,11 @@ pub(crate) struct State {
     /// the copy, the address and bytes asked): a draw that records nothing
     /// again still notes its use of each ([`crate::shadow::Shadow::used_by`]).
     input_copies: Vec<(bool, std::sync::Arc<crate::shadow::Shadow>, u64, u64)>,
+    /// Host-side vertex/index buffer views last emitted onto the active host
+    /// command list, used to avoid redundant `IASetVertexBuffers` /
+    /// `IASetIndexBuffer` calls when `input_vertex`/`input_index` invalidate
+    /// while the resolved host GPU views are unchanged.
+    host_input: HostInputViews,
     /// Draws and dispatches recorded on this list since the last flush into
     /// [`DRAWN`] / [`DISPATCHED`], avoiding a global atomic RMW per draw.
     local_drawn: u64,
@@ -511,6 +516,78 @@ pub(crate) struct State {
     /// Fast-bind cache for consecutive draws/dispatches where pipeline, heaps,
     /// descriptor tables, and root views have not changed (graphics [0], compute [1]).
     bind_cache: [BindCache; 2],
+}
+
+#[derive(Clone, Copy)]
+struct HostInputViews {
+    vertex: [D3D12_VERTEX_BUFFER_VIEW; 32],
+    vertex_count: u8,
+    index: Option<D3D12_INDEX_BUFFER_VIEW>,
+}
+
+impl Default for HostInputViews {
+    fn default() -> Self {
+        Self {
+            vertex: [D3D12_VERTEX_BUFFER_VIEW {
+                BufferLocation: 0,
+                SizeInBytes: 0,
+                StrideInBytes: 0,
+            }; 32],
+            vertex_count: 0,
+            index: None,
+        }
+    }
+}
+
+impl HostInputViews {
+    fn clear(&mut self) {
+        self.vertex_count = 0;
+        self.index = None;
+    }
+}
+
+#[inline]
+fn vertex_views_match(
+    bound: &[D3D12_VERTEX_BUFFER_VIEW],
+    bound_count: u8,
+    next: &[D3D12_VERTEX_BUFFER_VIEW],
+) -> bool {
+    if next.len() > usize::from(bound_count) || next.len() > bound.len() {
+        return false;
+    }
+    bound[..next.len()].iter().zip(next).all(|(a, b)| {
+        a.BufferLocation == b.BufferLocation
+            && a.SizeInBytes == b.SizeInBytes
+            && a.StrideInBytes == b.StrideInBytes
+    })
+}
+
+#[inline]
+fn index_view_match(bound: Option<D3D12_INDEX_BUFFER_VIEW>, next: D3D12_INDEX_BUFFER_VIEW) -> bool {
+    bound.is_some_and(|a| {
+        a.BufferLocation == next.BufferLocation
+            && a.SizeInBytes == next.SizeInBytes
+            && a.Format == next.Format
+    })
+}
+
+/// Minimal contiguous subslice `[first..end)` of `new` that differs from `old`,
+/// or `0..new.len()` if lengths differ or `old` is `None`.
+#[inline]
+fn constant_span(old: Option<&[u32]>, new: &[u32]) -> std::ops::Range<usize> {
+    let Some(old) = old.filter(|o| o.len() == new.len()) else {
+        return 0..new.len();
+    };
+    let Some(first) = old.iter().zip(new).position(|(a, b)| a != b) else {
+        return 0..0;
+    };
+    let tail = old[first + 1..]
+        .iter()
+        .rev()
+        .zip(new[first + 1..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    first..new.len() - tail
 }
 
 #[derive(Default)]
@@ -882,6 +959,7 @@ impl State {
         self.memo.clear();
         self.input_vertex = None;
         self.input_index = None;
+        self.host_input.clear();
         self.input_copies.clear();
         // The staged slots its lists named may be given back.
         self.live.end();
@@ -1674,10 +1752,13 @@ fn table_constants(
     if crate::regions::touches_owned(address as usize, size as usize) {
         crate::regions::refused(crate::regions::Refused::Constants, address as usize, size as usize);
     }
-    let (buffer, offset, _, to) = list.scratch_view(u64::from(size))?;
-    list.defer_fill(to, address as *const u8, size as usize, crate::host::StepFrom::FillTable);
+    let (buffer, offset, reused) = list.table_constants_once(address as *const u8, size as usize)?;
     #[cfg(feature = "diagnostics")]
-    drawstat::add(drawstat::CONSTANTS_FILLED, 1);
+    if !reused {
+        drawstat::add(drawstat::CONSTANTS_FILLED, 1);
+    }
+    #[cfg(not(feature = "diagnostics"))]
+    let _ = reused;
     bind_at.take()?(&buffer, offset).map(Constants::Bound)
 }
 
@@ -2677,21 +2758,30 @@ impl Sent {
     unsafe fn constants(&mut self, list: &HostList, compute: bool, param: u32, values: &[u32]) {
         use crate::tablefill::{N, add};
         let had = self.at(compute, param);
-        if had.kind == Arg::Constants as u8 && had.words == values {
+        let prev = (had.kind == Arg::Constants as u8).then_some(had.words.as_slice());
+        let span = constant_span(prev, values);
+        if span.is_empty() {
             add(N::RootConstantsSame, 1);
             return;
         }
-        had.kind = Arg::Constants as u8;
-        had.words.clear();
-        had.words.extend_from_slice(values);
+        if had.kind == Arg::Constants as u8 && had.words.len() == values.len() {
+            had.words[span.clone()].copy_from_slice(&values[span.clone()]);
+        } else {
+            had.kind = Arg::Constants as u8;
+            had.words.clear();
+            had.words.extend_from_slice(values);
+        }
         add(N::RootConstants, 1);
-        let (l, count) = (&list.list, values.len() as u32);
-        // SAFETY: the caller's.
+        let l = &list.list;
+        let count = span.len() as u32;
+        let dest_offset = span.start as u32;
+        // SAFETY: the caller's; `span` lies strictly within `values`.
         unsafe {
+            let ptr = values.as_ptr().add(span.start).cast();
             if compute {
-                l.SetComputeRoot32BitConstants(param, count, values.as_ptr().cast(), 0);
+                l.SetComputeRoot32BitConstants(param, count, ptr, dest_offset);
             } else {
-                l.SetGraphicsRoot32BitConstants(param, count, values.as_ptr().cast(), 0);
+                l.SetGraphicsRoot32BitConstants(param, count, ptr, dest_offset);
             }
         }
     }
@@ -2790,6 +2880,7 @@ impl State {
             input_vertex,
             input_index,
             input_copies,
+            host_input,
             local_drawn,
             local_dispatched,
             consts_gen,
@@ -2871,6 +2962,7 @@ impl State {
         memo.clear();
         *input_vertex = None;
         *input_index = None;
+        host_input.clear();
         input_copies.reuse();
         *consts_gen = [0; 2];
         bind_cache[0].valid = false;
@@ -3411,6 +3503,7 @@ impl State {
         self.bind_cache[1].valid = false;
         self.input_vertex = None;
         self.input_index = None;
+        self.host_input.clear();
         if self.topology_set {
             emit_topology(list, self.topology);
         }
@@ -3683,11 +3776,19 @@ impl State {
                 };
                 self.input_copies.push((false, shadow.clone(), v.address, u64::from(v.size)));
             }
-            // SAFETY: an open list; the views name live host buffers.
-            unsafe {
-                if count > 0 {
+            if count > 0
+                && !vertex_views_match(
+                    &self.host_input.vertex,
+                    self.host_input.vertex_count,
+                    &views[..count],
+                )
+            {
+                // SAFETY: an open list; the views name live host buffers.
+                unsafe {
                     l.IASetVertexBuffers(0, Some(&views[..count]));
                 }
+                self.host_input.vertex[..count].copy_from_slice(&views[..count]);
+                self.host_input.vertex_count = count as u8;
             }
             if whole {
                 self.input_vertex = Some(vertex_key);
@@ -3706,8 +3807,11 @@ impl State {
                 SizeInBytes: v.size,
                 Format: DXGI_FORMAT(v.format as i32),
             };
-            // SAFETY: an open list; the view names a live host buffer.
-            unsafe { l.IASetIndexBuffer(Some(&view)) };
+            if !index_view_match(self.host_input.index, view) {
+                // SAFETY: an open list; the view names a live host buffer.
+                unsafe { l.IASetIndexBuffer(Some(&view)) };
+                self.host_input.index = Some(view);
+            }
             self.input_copies.push((true, shadow.clone(), v.address, u64::from(v.size)));
             self.input_index = Some(index_key);
         }
@@ -7537,7 +7641,7 @@ impl State {
 
     /// Binds vertex buffers holding the rectangles of vertices `first..first
     /// + count` as triangles, made when the list is submitted.
-    fn rectangles(&self, list: &HostList, count: u32, first: u32) -> bool {
+    fn rectangles(&mut self, list: &HostList, count: u32, first: u32) -> bool {
         let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
             return false;
         };
@@ -7642,6 +7746,7 @@ impl State {
             };
             // SAFETY: an open list; the view names live scratch memory.
             unsafe { list.list.IASetVertexBuffers(slot, Some(&[view])) };
+            self.host_input.vertex_count = 0;
         }
         true
     }
@@ -8870,5 +8975,58 @@ mod tests {
         assert!(picks.contains_key(&kept), "another heap's picks must stay");
         drop(guard);
         forget_heap_at(kept);
+    }
+
+    #[test]
+    fn constant_span_finds_minimal_changed_word_range() {
+        let a = [1, 2, 3, 4, 5, 6];
+        let b = [1, 7, 3, 8, 5, 6];
+        assert_eq!(constant_span(None, &a), 0..6);
+        assert_eq!(constant_span(Some(&a[..3]), &a), 0..6);
+        assert_eq!(constant_span(Some(&a), &a), 0..0);
+        assert_eq!(constant_span(Some(&a), &b), 1..4);
+
+        let mut seed = 23u64;
+        for len in 1..=32 {
+            let mut old = vec![0u32; len];
+            for i in 0..200 {
+                let mut new = old.clone();
+                for _ in 0..i % 7 {
+                    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    new[(seed >> 32) as usize % len] = seed as u32;
+                }
+                let r = constant_span((i % 11 != 0).then_some(old.as_slice()), &new);
+                if i % 11 == 0 {
+                    assert_eq!(r, 0..len);
+                }
+                old[r.clone()].copy_from_slice(&new[r]);
+                assert_eq!(old, new);
+            }
+        }
+    }
+
+    #[test]
+    fn host_input_views_match_and_clear() {
+        let v0 = D3D12_VERTEX_BUFFER_VIEW { BufferLocation: 0x1000, SizeInBytes: 64, StrideInBytes: 16 };
+        let v1 = D3D12_VERTEX_BUFFER_VIEW { BufferLocation: 0x2000, SizeInBytes: 128, StrideInBytes: 32 };
+        let ib0 = D3D12_INDEX_BUFFER_VIEW {
+            BufferLocation: 0x3000,
+            SizeInBytes: 256,
+            Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16_UINT,
+        };
+        let mut bound = HostInputViews::default();
+        assert!(!vertex_views_match(&bound.vertex, bound.vertex_count, &[v0]));
+        assert!(!index_view_match(bound.index, ib0));
+        bound.vertex[0] = v0;
+        bound.vertex[1] = v1;
+        bound.vertex_count = 2;
+        bound.index = Some(ib0);
+        assert!(vertex_views_match(&bound.vertex, bound.vertex_count, &[v0]));
+        assert!(vertex_views_match(&bound.vertex, bound.vertex_count, &[v0, v1]));
+        assert!(!vertex_views_match(&bound.vertex, bound.vertex_count, &[v1, v0]));
+        assert!(index_view_match(bound.index, ib0));
+        bound.clear();
+        assert_eq!(bound.vertex_count, 0);
+        assert!(bound.index.is_none());
     }
 }

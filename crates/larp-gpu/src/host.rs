@@ -4126,6 +4126,11 @@ struct Deferred {
     /// Buffer ranges refreshed since the last title copy (host copy,
     /// address, bytes): refreshing them again would find the same bytes.
     refreshed: FastSet<(usize, usize, usize)>,
+    /// Table constant fills deduplicated since the last title-memory write
+    /// (`LARP_CONSTANTS_ONCE`, on by default): `(src, len) -> (buffer_raw, offset)`.
+    /// The backing scratch chunk or upload buffer is held by this `HostList`
+    /// until `HostList::clear`.
+    table_constants: FastMap<(usize, usize), (usize, u64)>,
     /// Textures the list has used ([`HostList::first_use`]).
     textures: FastSet<usize>,
     /// Bottom-of-pipe writes, done once the list has run: address, what,
@@ -4202,6 +4207,7 @@ impl Deferred {
             heap_held,
             held,
             refreshed,
+            table_constants,
             textures,
             writes,
             backs,
@@ -4231,6 +4237,7 @@ impl Deferred {
         heap_held.reuse();
         held.reuse();
         refreshed.reuse();
+        table_constants.reuse();
         textures.reuse();
         writes.reuse();
         backs.reuse();
@@ -7392,8 +7399,10 @@ impl Host {
                             retired_up.push(q.buffer);
                         }
                     } else if q.arena.is_none() {
-                        retired_bytes = retired_bytes.saturating_add(q.len as usize);
-                        retired_up.push(q.buffer);
+                        if let Some(buf) = crate::heapfeed::keep_upload(q.buffer, number) {
+                            retired_bytes = retired_bytes.saturating_add(q.len as usize);
+                            retired_up.push(buf);
+                        }
                     }
                 }
             }
@@ -11787,7 +11796,41 @@ impl HostList {
             .copies
             .push(Step::Copy(dst as usize, src as usize, len, from));
         deferred.refreshed.clear();
+        deferred.table_constants.clear();
         self.refresh_epoch.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Table constant buffer bytes at `(src, len)` backed by this list's scratch
+    /// memory (`LARP_CONSTANTS_ONCE`, on by default; `0` disables). Reuses the
+    /// same `(buffer, offset)` whenever `(src, len)` is requested again before
+    /// the list records a title-memory write (`defer_copy`/`defer`), eliminating
+    /// redundant scratch allocations and submission/close-time memcpys.
+    pub(crate) fn table_constants_once(
+        &self,
+        src: *const u8,
+        len: usize,
+    ) -> Option<(windows::core::InterfaceRef<'_, ID3D12Resource>, u64, bool)> {
+        static ONCE: OnceLock<bool> = OnceLock::new();
+        let dedup = *ONCE.get_or_init(|| {
+            !std::env::var("LARP_CONSTANTS_ONCE")
+                .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+        });
+        let key = (src as usize, len);
+        if dedup
+            && let Some(&(raw, offset)) = self.deferred().table_constants.get(&key)
+            && let Some(nn) = std::ptr::NonNull::new(raw as *mut core::ffi::c_void)
+        {
+            // SAFETY: `raw` is a live `ID3D12Resource` held in `self.scratch.chunks`
+            // or `self.deferred.uploads` until `HostList::clear` (same invariant as `scratch_view`).
+            let borrowed = unsafe { windows::core::InterfaceRef::from_raw(nn) };
+            return Some((borrowed, offset, true));
+        }
+        let (buffer, offset, _, to) = self.scratch_view(len as u64)?;
+        self.defer_fill(to, src, len, StepFrom::FillTable);
+        if dedup {
+            self.deferred().table_constants.insert(key, (buffer.as_raw() as usize, offset));
+        }
+        Some((buffer, offset, false))
     }
 
     /// `len` bytes of the host copy `shadow` from title
@@ -12660,6 +12703,7 @@ impl HostList {
         let mut deferred = self.deferred();
         deferred.copies.push(Step::Run(Box::new(work)));
         deferred.refreshed.clear();
+        deferred.table_constants.clear();
         self.refresh_epoch.fetch_add(1, Ordering::Relaxed);
     }
 

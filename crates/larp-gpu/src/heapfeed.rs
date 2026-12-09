@@ -60,6 +60,9 @@ use crate::host::{CopyClass, CopyUp};
 use crate::shadow::Shadow;
 use crate::staging::{Made, Piece, Staging, Want};
 
+mod keep;
+pub(crate) use keep::keep as keep_upload;
+
 /// What the title's announcement was (for the counts only).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
@@ -315,10 +318,6 @@ struct Feed {
     /// Generation incremented on each queue drain to invalidate thread [`Tail`]s.
     generation: u64,
     staging: Staging,
-    /// Two-slot epoch flipped on drain so `written()` copies run in parallel
-    /// outside `FEED` while `take_for_send`/`send` wait only for copies from
-    /// the drained epoch.
-    epoch: usize,
     /// The ranges the card alone writes, `[from, to)`, sorted and apart
     /// ([`cards_own`]).
     cards_own: Vec<(usize, usize)>,
@@ -341,7 +340,6 @@ static FEED: Mutex<Feed> = Mutex::new(Feed {
     chunks: Vec::new(),
     generation: 0,
     staging: Staging::new("upload memory of the fed graphics heap", uploads_made),
-    epoch: 0,
     cards_own: Vec::new(),
     #[cfg(feature = "diagnostics")]
     regions: Vec::new(),
@@ -350,6 +348,38 @@ static FEED: Mutex<Feed> = Mutex::new(Feed {
     #[cfg(feature = "diagnostics")]
     follow: Follow::new(),
 });
+
+/// Two-slot epoch flipped on drain (`SeqCst`) so ReBAR direct `written()` copies
+/// and non-ReBAR staging copies run in parallel outside `FEED` while drains wait
+/// only for copies from the drained epoch.
+static EPOCH: AtomicUsize = AtomicUsize::new(0);
+/// Generation bumped whenever [`cards_own`] updates so lock-free ReBAR writers
+/// refresh their thread-local `CARDS_HERE` snapshot only once per frame flip.
+static CARDS_GEN: AtomicU64 = AtomicU64::new(0);
+static CARDS_SNAP: Mutex<Option<Arc<[(usize, usize)]>>> = Mutex::new(None);
+
+thread_local! {
+    static CARDS_HERE: std::cell::RefCell<(u64, Arc<[(usize, usize)]>)> =
+        std::cell::RefCell::new((0, Arc::from([] as [(usize, usize); 0])));
+}
+
+/// Returns this thread's cached snapshot of [`cards_own`] without taking `FEED`.
+#[inline]
+fn cards_own_here() -> Arc<[(usize, usize)]> {
+    let generation = CARDS_GEN.load(Ordering::Acquire);
+    CARDS_HERE.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.0 != generation {
+            let snap = CARDS_SNAP
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+                .unwrap_or_else(|| Arc::from([] as [(usize, usize); 0]));
+            *slot = (generation, snap);
+        }
+        Arc::clone(&slot.1)
+    })
+}
 
 /// Non-zero when the fed graphics heap is backed by persistently mapped ReBAR
 /// `D3D12_HEAP_TYPE_GPU_UPLOAD` VRAM (`Shadow::fed_mapped`). Set once in [`fill`].
@@ -374,7 +404,9 @@ struct InFlightGuard(usize);
 impl InFlightGuard {
     #[inline]
     fn enter(slot: usize) -> Self {
-        IN_FLIGHT[slot].fetch_add(1, Ordering::AcqRel);
+        // `SeqCst` pairs with `EPOCH.fetch_xor(1, SeqCst)` and `wait_in_flight`'s
+        // `IN_FLIGHT[slot].load(SeqCst)` for the lock-free ReBAR Dekker handoff.
+        IN_FLIGHT[slot].fetch_add(1, Ordering::SeqCst);
         Self(slot)
     }
 }
@@ -397,12 +429,12 @@ impl Drop for InFlightGuard {
 /// threads on Windows and would cause priority-inversion starvation).
 #[inline]
 fn wait_in_flight(slot: usize) {
-    if IN_FLIGHT[slot].load(Ordering::Acquire) == 0 {
+    if IN_FLIGHT[slot].load(Ordering::SeqCst) == 0 {
         return;
     }
     for _ in 0..64 {
         std::hint::spin_loop();
-        if IN_FLIGHT[slot].load(Ordering::Acquire) == 0 {
+        if IN_FLIGHT[slot].load(Ordering::SeqCst) == 0 {
             return;
         }
     }
@@ -438,6 +470,7 @@ fn feed() -> std::sync::MutexGuard<'static, Feed> {
 }
 
 pub(crate) fn trim_uploads(finished: u64, now: u64) {
+    keep::sweep();
     let released = match FEED.try_lock() {
         Ok(mut feed) => feed.staging.trim(finished, now),
         Err(_) => return,
@@ -647,9 +680,8 @@ impl Feed {
         for arena in std::mem::take(&mut self.chunks) {
             self.staging.taken(Some(arena), number);
         }
-        let wait_slot = if !queued.is_empty() || direct_dirty {
-            let slot = self.epoch & 1;
-            self.epoch ^= 1;
+        let wait_slot = if !queued.is_empty() || direct_dirty || MAPPED_BASE.load(Ordering::Acquire) != 0 {
+            let slot = EPOCH.fetch_xor(1, Ordering::SeqCst) & 1;
             Some(slot)
         } else {
             None
@@ -850,12 +882,60 @@ pub fn written(address: usize, len: usize, event: Event) {
     if stop != 0 && (address >= stop || end <= start) {
         return;
     }
+    let mapped_base = MAPPED_BASE.load(Ordering::Acquire);
+    #[cfg(feature = "diagnostics")]
+    let checking = check_on();
+    #[cfg(not(feature = "diagnostics"))]
+    let checking = false;
+    // Lock-free ReBAR GPU_UPLOAD direct write fast path: skips `FEED.lock()`
+    // completely via a SeqCst Dekker epoch handoff against `take_for_send`/`send`
+    // and a thread-local `cards_own` snapshot.
+    if stop != 0 && mapped_base != 0 && !checking {
+        let from = address.max(start);
+        let to = end.min(stop);
+        if from < to {
+            let _guard = loop {
+                let slot = EPOCH.load(Ordering::Acquire) & 1;
+                let g = InFlightGuard::enter(slot);
+                if (EPOCH.load(Ordering::SeqCst) & 1) == slot {
+                    break g;
+                }
+                drop(g);
+            };
+            DIRECT_DIRTY.store(true, Ordering::Release);
+            let own = cards_own_here();
+            let mut kept = 0usize;
+            for_each_outside(from, to, &own, |a, b| {
+                let n = b - a;
+                // SAFETY: `mapped_base` covers `[start, stop)` of persistently mapped
+                // ReBAR `GPU_UPLOAD` VRAM and `start <= a < b <= stop`.
+                let dst = unsafe { (mapped_base as *mut u8).add(a - start) };
+                take(a, dst, n);
+                kept += n;
+                count(2 * event as usize, 1);
+                count(2 * event as usize + 1, n as u64);
+                true
+            });
+            if kept > 0 {
+                #[cfg(target_arch = "x86_64")]
+                unsafe {
+                    std::arch::x86_64::_mm_sfence();
+                }
+            }
+            let passed = to - from;
+            if kept < passed {
+                count(REFUSED, 1);
+                count(REFUSED + 1, (passed - kept) as u64);
+            }
+        }
+        return;
+    }
     // `LARP_INPLACE=1`: resolve placed section buffers for cache write-backs
     // and transient releases before taking `FEED` (skip when direct ReBAR
     // `GPU_UPLOAD` is active since direct VRAM writes beat copy-queue DMA).
     let mut in_place: Vec<crate::inplace::Source> = Vec::new();
     let in_place_ok = stop != 0
-        && MAPPED_BASE.load(Ordering::Acquire) == 0
+        && mapped_base == 0
         && matches!(event, Event::WriteBack | Event::TransientRelease)
         && crate::inplace::on()
         && crate::inplace::sources(address.max(start), end.min(stop) - address.max(start), &mut in_place);
@@ -923,7 +1003,7 @@ pub fn written(address: usize, len: usize, event: Event) {
                         }
                     }
                 } else {
-                    let slot = feed.epoch & 1;
+                    let slot = EPOCH.load(Ordering::Acquire) & 1;
                     let mut ranges: [(usize, usize); 8] = [(0, 0); 8];
                     let mut ranges_len = 0usize;
                     let mut ranges_spill: Vec<(usize, usize)> = Vec::new();
@@ -1038,7 +1118,7 @@ pub fn written(address: usize, len: usize, event: Event) {
         // Made for a range that came out otherwise: dropped unlocked.
         drop(made.take());
         let Some((want, a)) = wanted else { return };
-        match want.make() {
+        match keep::make(want) {
             Some(m) => made = Some(m),
             None => {
                 no_upload_memory();
@@ -1075,7 +1155,10 @@ pub fn cards_own(ranges: &[(usize, usize)]) {
             _ => joined.push((a, b)),
         }
     }
+    let snap: Arc<[(usize, usize)]> = Arc::from(joined.as_slice());
     feed().cards_own = joined;
+    *CARDS_SNAP.lock().unwrap_or_else(|e| e.into_inner()) = Some(snap);
+    CARDS_GEN.fetch_add(1, Ordering::Release);
 }
 
 /// The heap's named parts are now `named` (the title's frame heaps' buffers
@@ -2093,13 +2176,22 @@ fn lie_line(frames: f64) {
 
 /// Whether copies or direct ReBAR BAR1 writes wait for a submission ([`send`]).
 pub(crate) fn queued() -> bool {
-    QUEUED.load(Ordering::Acquire) || DIRECT_DIRTY.load(Ordering::Acquire)
+    QUEUED.load(Ordering::Acquire)
+        || DIRECT_DIRTY.load(Ordering::Acquire)
+        || (MAPPED_BASE.load(Ordering::Acquire) != 0
+            && (IN_FLIGHT[0].load(Ordering::Acquire) != 0 || IN_FLIGHT[1].load(Ordering::Acquire) != 0))
 }
 
 /// Drains queued fed-heap copies for submission `number` so `Host::submit`
 /// can batch them with disjoint `small_send` copies in one `copy_send` call.
 pub(crate) fn take_for_send(number: u64) -> Option<(Vec<Queued>, ID3D12Resource)> {
     let _drain = DRAIN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if MAPPED_BASE.load(Ordering::Acquire) != 0 && !QUEUED.load(Ordering::Acquire) {
+        DIRECT_DIRTY.store(false, Ordering::Release);
+        let slot = EPOCH.fetch_xor(1, Ordering::SeqCst) & 1;
+        wait_in_flight(slot);
+        return None;
+    }
     let (queued, buffer, wait_slot) = {
         let mut feed = feed();
         let (queued, wait_slot) = feed.take_queue(number);
@@ -2125,6 +2217,12 @@ pub(crate) fn take_for_send(number: u64) -> Option<(Vec<Queued>, ID3D12Resource)
 /// its lists are sent (`Host::behind_copies`).
 pub(crate) fn send(host: &crate::host::Host, number: u64) {
     let _drain = DRAIN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if MAPPED_BASE.load(Ordering::Acquire) != 0 && !QUEUED.load(Ordering::Acquire) {
+        DIRECT_DIRTY.store(false, Ordering::Release);
+        let slot = EPOCH.fetch_xor(1, Ordering::SeqCst) & 1;
+        wait_in_flight(slot);
+        return;
+    }
     let (queued, buffer, wait_slot) = {
         let mut feed = feed();
         let (queued, wait_slot) = feed.take_queue(number);
@@ -2153,8 +2251,8 @@ pub(crate) fn send(host: &crate::host::Host, number: u64) {
         })
         .collect();
     host.copy_send(number, &copies);
-    // A buffer of its own is kept until this submission has finished (its
-    // queue ran behind the copy); an arena's piece by its arena; in-place
+    // A buffer of its own is kept in the upload pool or retired until this
+    // submission has finished; an arena's piece by its arena; in-place
     // section buffers deduplicated once per submission.
     let mut in_place: Vec<ID3D12Resource> = Vec::new();
     for q in queued {
@@ -2164,7 +2262,9 @@ pub(crate) fn send(host: &crate::host::Host, number: u64) {
                 in_place.push(q.buffer);
             }
         } else if q.arena.is_none() {
-            crate::host::retire(q.buffer);
+            if let Some(buf) = keep::keep(q.buffer, number) {
+                crate::host::retire(buf);
+            }
         }
     }
     if !in_place.is_empty() {
