@@ -146,6 +146,26 @@ const FRAMED_MOST: usize = 1 << 15;
 /// Changes of host copies kept for those that ask what was told since a
 /// count ([`met_since`], [`changes_in`]).
 const LOG: usize = 4096;
+/// Extended change-log capacity (`VIKING_CHANGE_LOG`, default 2^18 entries =
+/// ~6 MiB) so heavy world-streaming bursts (>4,096 copy changes between two
+/// frames) do not overflow `changes_in` and force a full-heap buffer-view scan.
+fn log_most() -> usize {
+    static MOST: OnceLock<usize> = OnceLock::new();
+    *MOST.get_or_init(|| log_most_of(std::env::var("VIKING_CHANGE_LOG").ok().as_deref()))
+}
+
+fn log_most_of(asked: Option<&str>) -> usize {
+    asked.and_then(|v| v.trim().parse::<usize>().ok()).map_or(1 << 18, |n| n.clamp(LOG, 1 << 22))
+}
+
+/// Whether a change told after `stamp` met `[start, end)` in `log`, bounded to
+/// the newest [`LOG`] entries so per-view lookups stay O(LOG) even with a
+/// longer log.
+fn met_in(log: &VecDeque<(u64, u64, u64)>, stamp: u64, (start, end): (u64, u64)) -> bool {
+    let oldest = log.get(log.len().saturating_sub(LOG));
+    oldest.is_some_and(|c| c.0 > stamp + 1)
+        || log.iter().rev().take(LOG).take_while(|c| c.0 > stamp).any(|c| c.1 < end && start < c.2)
+}
 const BUFFER: u32 = 1;
 
 /// On lines of memory of its own (64 bytes each): what recording threads
@@ -600,7 +620,7 @@ pub(crate) fn changed(start: u64, end: u64) {
         // Under the lock: the log's counts are in order. (After the change
         // itself: a making that began after this count saw the change.)
         let seq = SEQ.fetch_add(1, SeqCst) + 1;
-        if log.len() == LOG {
+        if log.len() >= log_most() {
             log.pop_front();
         }
         log.push_back((seq, start, end));
@@ -734,7 +754,7 @@ pub(crate) type Answer<'a> = ((&'a Arc<crate::shadow::Shadow>, u64, u64), u64, (
 /// log no longer has them all.
 pub(crate) fn met_since(stamp: u64, (start, end): (u64, u64)) -> bool {
     let log = CHANGES.lock().unwrap_or_else(|e| e.into_inner());
-    log.front().is_some_and(|c| c.0 > stamp + 1) || log.iter().rev().take_while(|c| c.0 > stamp).any(|c| c.1 < end && start < c.2)
+    met_in(&log, stamp, (start, end))
 }
 
 /// Hashes a record's two words; and the keys of the per-list maps
@@ -1834,6 +1854,17 @@ fn make_kept(view: View, key: u64) -> Result<Arc<Kept>, Got> {
         texture,
         used: AtomicU64::new(0),
     }))
+}
+
+/// (`LARP_VIEW_SHAPES`, `super::setnames`) Whether `view`, a placed buffer
+/// view, lies in the title's graphics heap (per-frame memory, as [`carry`]
+/// makes its slot).
+pub(super) fn per_frame(view: &View) -> bool {
+    let Some((start, end)) = range(view) else { return false };
+    with_mine(|m| {
+        m.begin();
+        within(&m.heap, start, end)
+    })
 }
 
 /// At the title's making of `view`, a placed view whose record words are
