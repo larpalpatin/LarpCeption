@@ -54,7 +54,7 @@ pub fn run(
     if let Some(heartbeat) = larp_loader::watchdog_heartbeat(image.base(), &prepared.original_hash) {
         larp_hle::modules::d3d12x::feed_watchdog_at(heartbeat);
     }
-    quiet_title_watchdog(image.base(), &prepared.original_hash);
+    let original_hash = prepared.original_hash;
     // The program is mapped from the copy `load` wrote: the file's bytes
     // and their patched copy are not read again, and were held for the
     // whole run (two blocks of 114.7 MB each for the title, in
@@ -314,11 +314,16 @@ pub fn run(
     // CPUID-aware console instruction patching (auto-enabled on Intel / non-Zen CPUs lacking
     // hardware clzero/mwaitx; cleanly skipped on AMD Zen CPUs with native hardware support).
     larp_loader::patches_start(image.base());
+    // Start only after setup succeeds, immediately before title code runs.
+    // Dropped & joined before `image` is unloaded (#2248).
+    let image = Arc::new(image);
+    let _title_watchdog = quiet_title_watchdog(image.base(), &original_hash);
     // SAFETY: imports are bound; from here on we run title code.
-    let main = unsafe { Arc::new(image).spawn_main(dlls, larp_hle::modules::placement::title_thread)? };
+    let main = unsafe { image.clone().spawn_main(dlls, larp_hle::modules::placement::title_thread)? };
     let code = main
         .join()
         .map_err(|_| anyhow::anyhow!("title main thread panicked"))??;
+    drop(_title_watchdog);
     println!("title exited with {code}");
     Ok(())
 }
@@ -823,23 +828,45 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
 /// `+0x23cf683` had stood 30 s with its frames stopped first. The flag is
 /// set again every half second, as the title may clear it while it starts.
 /// Off by default: with it a real hang stays a hang instead of ending.
-fn quiet_title_watchdog(base: usize, hash: &blake3::Hash) {
+struct QuietTitleWatchdog {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for QuietTitleWatchdog {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(worker) = self.worker.take() {
+            worker.thread().unpark();
+            let _ = worker.join();
+        }
+    }
+}
+
+fn quiet_title_watchdog(base: usize, hash: &blake3::Hash) -> Option<QuietTitleWatchdog> {
     if !std::env::var("LARP_TITLE_WATCHDOG").is_ok_and(|v| v.trim() == "0") {
-        return;
+        return None;
     }
     let Some(flag) = larp_loader::watchdog_quit_flag(base, hash) else {
         eprintln!("LARP_TITLE_WATCHDOG=0: the title's watchdog is not where it is in 1.0.2.1; left alone");
-        return;
+        return None;
     };
     eprintln!("LARP_TITLE_WATCHDOG=0: the title's 30 s watchdog is told to quit");
-    let started = std::thread::Builder::new().name("larp-watchdog-off".to_owned()).spawn(move || loop {
-        // SAFETY: a byte of the image's writable data (the flag the
-        // watchdog reads), found by `watchdog_quit_flag`.
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let worker_stop = std::sync::Arc::clone(&stop);
+    let worker = std::thread::Builder::new().name("larp-watchdog-off".to_owned()).spawn(move || {
+        // SAFETY: `QuietTitleWatchdog::drop` joins this thread before the mapped image is dropped.
         let byte = unsafe { &*(flag as *const std::sync::atomic::AtomicU8) };
-        byte.fetch_or(1, std::sync::atomic::Ordering::SeqCst);
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        while !worker_stop.load(std::sync::atomic::Ordering::Acquire) {
+            byte.fetch_or(1, std::sync::atomic::Ordering::SeqCst);
+            std::thread::park_timeout(std::time::Duration::from_millis(500));
+        }
     });
-    if let Err(error) = started {
-        eprintln!("LARP_TITLE_WATCHDOG=0: the title's watchdog could not be told to quit: {error}");
+    match worker {
+        Ok(worker) => Some(QuietTitleWatchdog { stop, worker: Some(worker) }),
+        Err(error) => {
+            eprintln!("LARP_TITLE_WATCHDOG=0: the title's watchdog could not be told to quit: {error}");
+            None
+        }
     }
 }
