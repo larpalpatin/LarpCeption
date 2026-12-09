@@ -7896,7 +7896,7 @@ impl Host {
     /// lists submitted so far left it in to the copy destination layout
     /// where those do not hold a copy's write (`crate::barriers::bracket`),
     /// copies every upload in event order, and takes it back.
-    fn object_send(&self, number: u64) {
+    fn object_send(&self, number: u64, mut pre: Option<&mut Vec<Option<ID3D12CommandList>>>) {
         let _zone = larp_tracy::zone!("object_send");
         let uploads = crate::texevents::take_objects();
         if uploads.is_empty() {
@@ -7944,7 +7944,12 @@ impl Host {
                 crate::cardzones::layer_close(&list);
                 crate::submitzones::host(|| -> windows::core::Result<()> {
                     list.Close()?;
-                    self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
+                    let cmd: ID3D12CommandList = list.cast()?;
+                    if let Some(batch) = pre.as_deref_mut() {
+                        batch.push(Some(cmd));
+                    } else {
+                        self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(cmd)]);
+                    }
                     Ok(())
                 })?;
                 Ok(())
@@ -7954,7 +7959,9 @@ impl Host {
             fail(format_args!("the texture events' uploads into texture objects could not be sent ({e})"));
         }
         keep_small(number, (lease, list), Vec::new());
-        self.card_sent(crate::queues::GRAPHICS);
+        if pre.is_none() {
+            self.card_sent(crate::queues::GRAPHICS);
+        }
         // Until this submission has finished (it is counted started).
         for u in uploads {
             retire(u.buffer);
@@ -9924,9 +9931,13 @@ impl Host {
             self.order(crate::queues::GRAPHICS, submitted[crate::queues::COMPUTE], crate::queues::WHY_SETUP);
         }
         // Uploads into title texture objects at the title's events
-        // (`crate::texevents`, the video planes): on the queue ahead of
-        // every list of this submission.
-        self.object_send(this_submission);
+        // (`crate::texevents`, the video planes): batched into `lists` on the
+        // graphics queue ahead of every list of this submission.
+        let mut lists: Vec<Option<ID3D12CommandList>> = Vec::with_capacity(2 * runs.len() + 1);
+        self.object_send(
+            this_submission,
+            (queue == crate::queues::GRAPHICS).then_some(&mut lists),
+        );
         // The ranges shaders write are counted for it (with the relay).
         crate::shadow::preparing(this_submission);
         let started = std::time::Instant::now();
@@ -9934,7 +9945,6 @@ impl Host {
         let (lock, before) = ((locked - called).as_micros() as u64, (started - locked).as_micros() as u64);
         #[cfg(feature = "diagnostics")]
         crate::copystat::add(crate::copystat::C::Submissions, 1);
-        let mut lists: Vec<Option<ID3D12CommandList>> = Vec::with_capacity(2 * runs.len());
         // Where each run's lists start in `lists`.
         let mut firsts = Vec::with_capacity(runs.len());
         // Reuse the submitting thread's `Batch` capacity across submissions.
@@ -15441,6 +15451,65 @@ impl Host {
         let buffer = self.uav_buffer_from(&heap, lead, size)?;
         note_buffer("unordered access, over a heap of its own", &buffer, size);
         Some((buffer, heap))
+    }
+
+    /// Like [`Host::uav_buffer_in_heap`], backed by a `D3D12_HEAP_TYPE_GPU_UPLOAD`
+    /// (ReBAR CPU-visible VRAM) heap and persistently mapped for direct CPU writes
+    /// without staging buffers or copy-queue submissions. Returns `None` if the
+    /// adapter does not advertise `GPUUploadHeapSupported` or refuses creation/map.
+    #[track_caller]
+    pub(crate) fn uav_buffer_in_gpu_upload_heap(
+        &self,
+        pool: Pool,
+        size: u64,
+        lead: u64,
+    ) -> Option<(ID3D12Resource, ID3D12Heap, *mut u8)> {
+        let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
+        // SAFETY: plain feature support query into a struct of its size.
+        let asked = unsafe {
+            self.device.CheckFeatureSupport(
+                D3D12_FEATURE_D3D12_OPTIONS16,
+                (&raw mut options).cast(),
+                size_of_val(&options) as u32,
+            )
+        };
+        if asked.is_err() || !options.GPUUploadHeapSupported.as_bool() {
+            return None;
+        }
+        let desc = D3D12_HEAP_DESC {
+            SizeInBytes: lead.saturating_add(size).max(1),
+            Properties: D3D12_HEAP_PROPERTIES {
+                Type: D3D12_HEAP_TYPE_GPU_UPLOAD,
+                ..Default::default()
+            },
+            Alignment: 0,
+            Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
+        };
+        let mut heap: Option<ID3D12Heap> = None;
+        // SAFETY: valid heap description on live D3D12 device.
+        let made = unsafe { self.device.CreateHeap(&desc, &mut heap) };
+        let heap = match made.ok().and(heap) {
+            Some(heap) => heap,
+            None => {
+                tracing::warn!(size, "host buffers: GPU_UPLOAD heap refused for fed graphics heap; falling back to DEFAULT");
+                return None;
+            }
+        };
+        crate::hostmem::heap(pool, &heap);
+        crate::residency::set_heap(&self.device, &heap, crate::residency::Priority::Elevated);
+        let buffer = self.uav_buffer_from(&heap, lead, size)?;
+        let empty = D3D12_RANGE { Begin: 0, End: 0 };
+        let mut ptr: *mut std::ffi::c_void = std::ptr::null_mut();
+        // SAFETY: `buffer` is a valid placed buffer on a `D3D12_HEAP_TYPE_GPU_UPLOAD` heap.
+        if unsafe { buffer.Map(0, Some(&empty), Some(&mut ptr)) }.is_err() || ptr.is_null() {
+            tracing::warn!(size, "host buffers: Map failed on GPU_UPLOAD fed graphics heap; falling back to DEFAULT");
+            return None;
+        }
+        crate::made::at("card buffer (GPU_UPLOAD)", size);
+        MADE[4].fetch_add(1, Ordering::Relaxed);
+        MADE[5].fetch_add(size, Ordering::Relaxed);
+        note_buffer("unordered access, over a GPU_UPLOAD heap of its own", &buffer, size);
+        Some((buffer, heap, ptr.cast()))
     }
 
     /// A buffer as [`Host::uav_buffer`]'s of `size` bytes placed at byte

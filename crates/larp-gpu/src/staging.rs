@@ -189,6 +189,11 @@ impl Staging {
         Piece { buffer: a.buffer.clone(), offset: at, data: unsafe { a.data.add(at as usize) }, arena: Some(i) }
     }
 
+    /// Returns a cloned handle to the live upload buffer backing `arena`.
+    pub(crate) fn buffer(&self, arena: usize) -> ID3D12Resource {
+        self.arenas[arena].as_ref().expect("live arena").buffer.clone()
+    }
+
     /// A piece cut from arena `arena` (a [`Piece`]'s) is taken by
     /// submission `number`: the arena is used again once that one has
     /// finished. Nothing for a buffer of its own.
