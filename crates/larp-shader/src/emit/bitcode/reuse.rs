@@ -21,7 +21,7 @@ impl Index {
             && let V::Inst(i) = v
         {
             match &m.insts[i as usize].op {
-                Op::Bin(op @ (Bin::Add | Bin::And | Bin::Or | Bin::Shl | Bin::LShr), a, b)
+                Op::Bin(op @ (Bin::Add | Bin::And | Bin::Or | Bin::Shl | Bin::LShr), a, b, _)
                     if m.int_bits(m.type_of(v)) == Some(32) =>
                 {
                     return Self::Binary(
@@ -321,7 +321,7 @@ struct RawLoadCand {
 
 fn add_const_parts(m: &Module, v: V) -> Option<(V, u64)> {
     let V::Inst(i) = v else { return None };
-    let Op::Bin(Bin::Add, a, b) = m.insts[i as usize].op else {
+    let Op::Bin(Bin::Add, a, b, _) = m.insts[i as usize].op else {
         return None;
     };
     if let Some((32, k)) = m.int_k(b) {
@@ -335,7 +335,7 @@ fn add_const_parts(m: &Module, v: V) -> Option<(V, u64)> {
 
 fn is_biased_raw_base(m: &Module, v: V) -> bool {
     let V::Inst(i) = v else { return false };
-    let Op::Bin(Bin::Add, a, b) = m.insts[i as usize].op else {
+    let Op::Bin(Bin::Add, a, b, _) = m.insts[i as usize].op else {
         return false;
     };
     let ok = |aligned: V, bias: V| {
@@ -445,7 +445,7 @@ fn flush_raw_loads(
                             let new_id = m.insts.len() as u32;
                             m.insts.push(super::Inst {
                                 ty,
-                                op: Op::Bin(Bin::Add, base_v, k),
+                                op: Op::Bin(Bin::Add, base_v, k, 0),
                             });
                             inserts.push((target.pos, new_id));
                             V::Inst(new_id)
@@ -479,7 +479,7 @@ fn raw_base_bound(m: &Module, base: RawBase) -> u64 {
                 return 1u64 << align.min(31);
             }
             if let V::Inst(i) = v
-                && let Op::Bin(Bin::Add, a, b) = m.insts[i as usize].op
+                && let Op::Bin(Bin::Add, a, b, _) = m.insts[i as usize].op
             {
                 let headroom = |aligned: V, bias: V| {
                     let al = m.even_low_bits(aligned, 8);
@@ -595,10 +595,10 @@ fn narrow_raw_loads(m: &mut Module) {
                                         && let Some(sum) = k32.checked_add(shift_bytes)
                                     {
                                         let k_val = m.i32(sum);
-                                        Op::Bin(Bin::Add, inner, k_val)
+                                        Op::Bin(Bin::Add, inner, k_val, 0)
                                     } else {
                                         let k_val = m.i32(shift_bytes);
-                                        Op::Bin(Bin::Add, offset, k_val)
+                                        Op::Bin(Bin::Add, offset, k_val, 0)
                                     };
                                     let new_id = m.insts.len() as u32;
                                     m.insts.push(super::Inst { ty, op });
@@ -1163,7 +1163,7 @@ mod tests {
         assert_eq!(ext_comp(&m, c3), (l_const, 1));
 
         let V::Inst(dyn_off_id) = args_of(&m, l_dyn)[2] else { panic!() };
-        assert!(matches!(m.insts[dyn_off_id as usize].op, Op::Bin(Bin::Add, base, k) if base == aligned && k == k8));
+        assert!(matches!(m.insts[dyn_off_id as usize].op, Op::Bin(Bin::Add, base, k, _) if base == aligned && k == k8));
         assert_eq!(m.int_k(args_of(&m, l_dyn)[4]), Some((8, 3)));
         assert_eq!(ext_comp(&m, d2), (l_dyn, 0));
         assert_eq!(ext_comp(&m, d3), (l_dyn, 1));

@@ -2266,6 +2266,18 @@ fn create() -> windows::core::Result<Host> {
             tracing::info!(min = o1.WaveLaneCountMin, max = o1.WaveLaneCountMax, "host device: wave lanes");
             larp_shader::emit::set_host_max_wave(o1.WaveLaneCountMax);
         }
+        // Native 16-bit shader ops (SM 6.2 `half` ALU for exact f16 add/sub/mul).
+        let mut o4 = D3D12_FEATURE_DATA_D3D12_OPTIONS4::default();
+        let native16 = device
+            .CheckFeatureSupport(
+                D3D12_FEATURE_D3D12_OPTIONS4,
+                (&raw mut o4).cast(),
+                size_of_val(&o4) as u32,
+            )
+            .is_ok()
+            && o4.Native16BitShaderOpsSupported.as_bool();
+        larp_shader::emit::set_host_native_16bit(native16);
+        tracing::info!(native16, "host device: native 16-bit shader ops");
         let messages = debug
             .then(|| device.cast::<ID3D12InfoQueue>().ok())
             .flatten();
@@ -2295,10 +2307,11 @@ fn create() -> windows::core::Result<Host> {
         let adapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
             .and_then(|factory| factory.EnumAdapterByLuid::<IDXGIAdapter3>(device.GetAdapterLuid()))
             .ok();
+        let vendor_id = adapter.as_ref().and_then(|a| a.GetDesc1().ok()).map(|d| d.VendorId);
         // NVIDIA graphics stages add `USER_ZERO` to user-data rows to avoid stale root constants (#2811).
-        larp_shader::emit::set_host_nvidia(
-            adapter.as_ref().and_then(|a| a.GetDesc1().ok()).is_some_and(|d| d.VendorId == 0x10de),
-        );
+        larp_shader::emit::set_host_nvidia(vendor_id == Some(0x10de));
+        // AMD GPUs have native -0 < +0 `v_max_f32`/`v_min_f32` and exact RTZ `legacyF32ToF16`.
+        larp_shader::emit::set_host_amd(vendor_id == Some(0x1002));
         if native {
             set_windows_identity(adapter.as_ref().and_then(|adapter| windows_pipeline_identity(adapter, pix)));
         }

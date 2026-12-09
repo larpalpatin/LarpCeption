@@ -69,7 +69,7 @@ impl Set {
             let (cur, depth) = stack[sp];
             let V::Inst(id) = cur else { continue };
             match insts[id as usize].op {
-                Op::Bin(b, x, y) if b == bin && depth > 0 && sp + 2 <= stack.len() => {
+                Op::Bin(b, x, y, _) if b == bin && depth > 0 && sp + 2 <= stack.len() => {
                     stack[sp] = (y, depth - 1);
                     stack[sp + 1] = (x, depth - 1);
                     sp += 2;
@@ -150,10 +150,10 @@ fn implied_true(insts: &Insts, v: V, s: &Set, depth: u8) -> bool {
         return false;
     }
     match insts[id as usize].op {
-        Op::Bin(Bin::And, a, b) => {
+        Op::Bin(Bin::And, a, b, _) => {
             implied_true(insts, a, s, depth - 1) && implied_true(insts, b, s, depth - 1)
         }
-        Op::Bin(Bin::Or, a, b) => {
+        Op::Bin(Bin::Or, a, b, _) => {
             implied_true(insts, a, s, depth - 1) || implied_true(insts, b, s, depth - 1)
         }
         _ => false,
@@ -172,13 +172,13 @@ fn implied_false(m: &Module, v: V, d: &Facts, depth: u8) -> bool {
     }
     let inst = &m.insts[id as usize];
     match inst.op {
-        Op::Bin(Bin::And, a, b) => {
+        Op::Bin(Bin::And, a, b, _) => {
             implied_false(m, a, d, depth - 1) || implied_false(m, b, d, depth - 1)
         }
-        Op::Bin(Bin::Or, a, b) => {
+        Op::Bin(Bin::Or, a, b, _) => {
             implied_false(m, a, d, depth - 1) && implied_false(m, b, d, depth - 1)
         }
-        Op::Bin(Bin::Xor, a, b) if matches!(m.types[inst.ty.0 as usize], TypeDef::Int(1)) => {
+        Op::Bin(Bin::Xor, a, b, _) if matches!(m.types[inst.ty.0 as usize], TypeDef::Int(1)) => {
             let is_true = |x: V| match x {
                 V::Const(c) => matches!(
                     m.consts.get(c as usize),
@@ -232,7 +232,7 @@ fn arm_false(insts: &Insts, d: Facts, c: V) -> Facts {
 
 fn is_i1_and(m: &Module, i: u32) -> Option<(V, V)> {
     match m.insts[i as usize].op {
-        Op::Bin(Bin::And, a, b)
+        Op::Bin(Bin::And, a, b, _)
             if matches!(m.types[m.insts[i as usize].ty.0 as usize], TypeDef::Int(1)) =>
         {
             Some((a, b))
@@ -244,7 +244,7 @@ fn is_i1_and(m: &Module, i: u32) -> Option<(V, V)> {
 fn can_propagate(m: &Module, funcs: &[Func], effects: &[Effect], i: u32) -> bool {
     let inst = &m.insts[i as usize];
     match &inst.op {
-        Op::Bin(Bin::UDiv | Bin::SDiv | Bin::URem, _, _)
+        Op::Bin(Bin::UDiv | Bin::SDiv | Bin::URem, _, _, _)
             if matches!(m.types[inst.ty.0 as usize], TypeDef::Int(_)) =>
         {
             false
@@ -423,7 +423,7 @@ impl Module {
                         (nsecond, nfirst)
                     };
                     if (na, nb) != (a, b2) {
-                        self.insts[i as usize].op = Op::Bin(Bin::And, na, nb);
+                        self.insts[i as usize].op = Op::Bin(Bin::And, na, nb, 0);
                         changed = true;
                     }
                     continue;

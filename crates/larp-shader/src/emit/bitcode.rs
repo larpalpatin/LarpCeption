@@ -94,6 +94,8 @@ enum TypeDef {
     Int(u32),
     Float,
     Double,
+    /// A 16-bit float (native 16-bit modules only, [`Module::layout`]).
+    Half,
     /// Pointee and address space.
     Ptr(Ty, u32),
     Struct(Option<String>, Vec<Ty>),
@@ -171,6 +173,10 @@ pub(crate) enum Cast {
     FpToSi = 4,
     UiToFp = 5,
     SiToFp = 6,
+    #[allow(dead_code)]
+    FpTrunc = 7,
+    #[allow(dead_code)]
+    FpExt = 8,
     Bitcast = 11,
 }
 
@@ -211,9 +217,16 @@ pub(crate) mod pred {
     pub const SLE: u8 = 41;
 }
 
+/// LLVM 3.7 `FastMathMap` flags for floating-point `Op::Bin` (`FUNC_CODE_INST_BINOP`).
+pub(crate) mod fmf {
+    /// `AllowReciprocal` (`arcp`): permits lowering `1.0 / x` to hardware `rcp(x)`
+    /// without assuming inputs are non-NaN/non-Inf or ignoring signed zeros.
+    pub const ARCP: u8 = 1 << 4;
+}
+
 #[derive(Debug, Clone)]
 enum Op {
-    Bin(Bin, V, V),
+    Bin(Bin, V, V, u8),
     Cast(Cast, V),
     Cmp(u8, V, V),
     Select(V, V, V),
@@ -355,6 +368,9 @@ impl Module {
     pub fn double(&mut self) -> Ty {
         self.ty(TypeDef::Double)
     }
+    pub fn half(&mut self) -> Ty {
+        self.ty(TypeDef::Half)
+    }
     pub fn ptr(&mut self, to: Ty) -> Ty {
         self.ty(TypeDef::Ptr(to, 0))
     }
@@ -425,6 +441,17 @@ impl Module {
         match v {
             V::Const(i) => match self.consts[i as usize].1 {
                 Const::Int(x) => Some(x),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The IEEE 754 bit pattern of an f32 constant; `None` for anything else.
+    pub fn float_bits(&self, v: V) -> Option<u32> {
+        match v {
+            V::Const(i) => match self.consts[i as usize].1 {
+                Const::Float(bits) => Some(bits),
                 _ => None,
             },
             _ => None,
@@ -572,7 +599,11 @@ impl Module {
 
     pub fn bin(&mut self, block: usize, op: Bin, a: V, b: V) -> V {
         let ty = self.type_of(a);
-        self.push(block, ty, Op::Bin(op, a, b))
+        self.push(block, ty, Op::Bin(op, a, b, 0))
+    }
+    pub fn bin_fmf(&mut self, block: usize, op: Bin, a: V, b: V, fmf: u8) -> V {
+        let ty = self.type_of(a);
+        self.push(block, ty, Op::Bin(op, a, b, fmf))
     }
     pub fn cast(&mut self, block: usize, op: Cast, v: V, to: Ty) -> V {
         self.push(block, to, Op::Cast(op, v))
@@ -892,6 +923,16 @@ impl Module {
         (rpo, preds, idom)
     }
 
+    /// The DXIL data layout string: native 16-bit layout when `half` or `i16`
+    /// appears in the module, otherwise the minimum-precision layout.
+    fn layout(&self) -> &'static [u8] {
+        if self.types.iter().any(|t| matches!(t, TypeDef::Half | TypeDef::Int(16))) {
+            b"e-m:e-p:32:32-i1:32-i8:8-i16:16-i32:32-i64:64-f16:16-f32:32-f64:64-n8:16:32:64"
+        } else {
+            b"e-m:e-p:32:32-i1:32-i8:32-i16:32-i32:32-i64:64-f16:32-f32:32-f64:64-n8:16:32:64"
+        }
+    }
+
     pub fn write(&self) -> Vec<u8> {
         let est_words = self
             .insts
@@ -936,6 +977,7 @@ impl Module {
                 TypeDef::Void => w.record(2, &[]),
                 TypeDef::Float => w.record(3, &[]),
                 TypeDef::Double => w.record(4, &[]),
+                TypeDef::Half => w.record(10, &[]),
                 TypeDef::Int(b) => w.record(7, &[u64::from(*b)]),
                 TypeDef::Ptr(p, space) => w.record(8, &[u64::from(p.0), u64::from(*space)]),
                 TypeDef::Array(n, e) => w.record(11, &[u64::from(*n), u64::from(e.0)]),
@@ -962,11 +1004,7 @@ impl Module {
         w.exit();
 
         w.record_bytes(2, &[], b"dxil-ms-dx");
-        w.record_bytes(
-            3,
-            &[],
-            b"e-m:e-p:32:32-i1:32-i8:32-i16:32-i32:32-i64:64-f16:32-f32:32-f64:64-n8:16:32:64",
-        );
+        w.record_bytes(3, &[], self.layout());
         let first_const = (self.globals.len() + self.funcs.len()) as u64;
         for g in &self.globals {
             // [type, address space << 2 | explicit type | constant, init id
@@ -1190,7 +1228,13 @@ impl Module {
                     u64::from(inst_id - a)
                 };
                 match &inst.op {
-                    Op::Bin(op, a, b) => w.record(2, &[rel(*a), rel(*b), *op as u64]),
+                    Op::Bin(op, a, b, fmf) => {
+                        if *fmf != 0 {
+                            w.record(2, &[rel(*a), rel(*b), *op as u64, u64::from(*fmf)]);
+                        } else {
+                            w.record(2, &[rel(*a), rel(*b), *op as u64]);
+                        }
+                    }
                     Op::Cast(op, v) => w.record(3, &[rel(*v), u64::from(inst.ty.0), *op as u64]),
                     Op::Cmp(p, a, b) => w.record(28, &[rel(*a), rel(*b), u64::from(*p)]),
                     Op::Select(c, t, f) => w.record(29, &[rel(*t), rel(*f), rel(*c)]),
@@ -1260,7 +1304,7 @@ const TYPE_BLOCK: u64 = 17;
 /// Calls `f` with every value `op` reads, in operand order.
 fn for_each_operand(op: &Op, mut f: impl FnMut(V)) {
     match op {
-        Op::Bin(_, a, b) | Op::Cmp(_, a, b) | Op::Store(a, b) | Op::AtomicRmw(_, a, b) => {
+        Op::Bin(_, a, b, _) | Op::Cmp(_, a, b) | Op::Store(a, b) | Op::AtomicRmw(_, a, b) => {
             f(*a);
             f(*b);
         }
@@ -1281,7 +1325,7 @@ fn for_each_operand(op: &Op, mut f: impl FnMut(V)) {
 
 fn map_operands(op: &mut Op, mut f: impl FnMut(&mut V)) {
     match op {
-        Op::Bin(_, a, b) | Op::Cmp(_, a, b) | Op::Store(a, b) | Op::AtomicRmw(_, a, b) => {
+        Op::Bin(_, a, b, _) | Op::Cmp(_, a, b) | Op::Store(a, b) | Op::AtomicRmw(_, a, b) => {
             f(a);
             f(b);
         }

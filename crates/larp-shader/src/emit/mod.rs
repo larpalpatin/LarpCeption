@@ -106,6 +106,7 @@ pub use by_hash::{code_key, rules_for};
 pub mod sites;
 mod container;
 mod counted;
+mod f16native;
 #[cfg(any(feature = "host", all(test, windows)))]
 pub mod host;
 mod interphigh;
@@ -127,7 +128,9 @@ pub use sampler::StaticSampler;
 pub use interphigh::{
     InterpHigh, interp_high_half, interp_high_half_setting, summary as interp_high_half_summary,
 };
-pub use lower::{host_nvidia, host_uses_wave32, set_host_max_wave, set_host_nvidia};
+pub use lower::{
+    host_is_amd, host_nvidia, host_uses_wave32, set_host_amd, set_host_max_wave, set_host_nvidia,
+};
 pub use rect::rect_list_gs;
 pub use shader::{
     BYTES_IN_HEAP, CONSTANTS_IN_HEAP, CONSTANTS_REACH, MEMORY_FAULTS, MEMORY_PAGES, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SHIFT_STRUCTURE, SLOT_SHIFTS, SLOT_STRIDES,
@@ -197,6 +200,34 @@ pub fn loop_report() -> bool {
 ///
 /// Part of the translation: the shader cache keys on it (`larp-gpu`'s
 /// does).
+/// Whether the host device supports SM 6.2 native 16-bit shader ops
+/// (`D3D12_OPTIONS4::Native16BitShaderOpsSupported`).
+/// 0 = unknown (offline translator: assumed off unless set), 1 = yes, 2 = no.
+static HOST_NATIVE_16BIT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Records whether the host device supports native 16-bit shader operations.
+pub fn set_host_native_16bit(on: bool) {
+    HOST_NATIVE_16BIT.store(if on { 1 } else { 2 }, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the host device reported native 16-bit shader ops support.
+pub fn host_native_16bit() -> bool {
+    HOST_NATIVE_16BIT.load(std::sync::atomic::Ordering::Relaxed) == 1
+}
+
+/// Whether exact native SM 6.2 `half` ALU lowering (`v_add_f16`, `v_sub_f16`,
+/// `v_subrev_f16`, `v_mul_f16`, `v_pk_add_f16`, `v_pk_mul_f16`) is active.
+/// Default ON when the host device supports `Native16BitShaderOpsSupported`;
+/// set `LARP_NATIVE_F16=0` to disable.
+pub(crate) fn native_f16() -> bool {
+    static ALLOW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let allow = *ALLOW.get_or_init(|| {
+        !std::env::var("LARP_NATIVE_F16")
+            .is_ok_and(|v| matches!(v.trim(), "0" | "off" | "false" | "no"))
+    });
+    allow && host_native_16bit()
+}
+
 pub fn shader_opt() -> u32 {
     static PASSES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *PASSES.get_or_init(|| parse_shader_opt(std::env::var("LARP_SHADER_OPT").ok().as_deref()))

@@ -74,8 +74,13 @@ fn build() -> &'static [u8; 32] {
         // And whether the host runs waves of 32 (wave64 programs are made
         // for them then): known once the host is made, as it is now.
         hash.update(&[u8::from(larp_shader::emit::host_uses_wave32())]);
-        // And whether the host is NVIDIA's, whose graphics stages add `USER_ZERO` to user-data rows.
-        hash.update(&[u8::from(larp_shader::emit::host_nvidia())]);
+        // And whether the host is NVIDIA's (USER_ZERO #2811), AMD's (max/min & RTZ f16),
+        // or supports SM 6.2 native 16-bit shader ops.
+        hash.update(&[
+            u8::from(larp_shader::emit::host_nvidia()),
+            u8::from(larp_shader::emit::host_is_amd()),
+            u8::from(larp_shader::emit::host_native_16bit()),
+        ]);
         // So are the switches a translation reads: without them here a
         // run with a translator switch set is served the translations an
         // earlier run of the same executable cached with the switch unset.

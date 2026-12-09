@@ -221,6 +221,8 @@ pub const USER_ZERO: u32 = 0x10a;
 pub(crate) mod flags {
     pub const RAW_BUFFERS: u64 = 1 << 4;
     pub const DOUBLES: u64 = 1 << 2;
+    /// Native 16-bit types: LowPrecisionPresent (1<<5) and UseNativeLowPrecision (1<<23); SFI0 0x4_0000.
+    pub const NATIVE_16BIT: u64 = (1 << 5) | (1 << 23);
     /// ForceEarlyDepthStencil (no `SFI0` bit).
     pub const EARLY_DEPTH: u64 = 1 << 3;
     pub const STENCIL_REF: u64 = 1 << 11;
@@ -1184,6 +1186,9 @@ impl Shader {
         }
         if self.flags & flags::RAYTRACING_TIER_1_1 != 0 {
             features |= 0x10_0000;
+        }
+        if self.flags & flags::NATIVE_16BIT != 0 {
+            features |= 0x4_0000;
         }
         let sfi0 = features.to_le_bytes();
         let isg1 = container::signature(&self.inputs, true);

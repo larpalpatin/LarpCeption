@@ -368,7 +368,7 @@ impl Module {
             self.make(&mut pro, i32t, Op::Call(f, vec![code]))
         };
         let k32 = self.i32(32);
-        let lane_b = self.make(&mut pro, i32t, Op::Bin(Bin::Add, lane_a, k32));
+        let lane_b = self.make(&mut pro, i32t, Op::Bin(Bin::Add, lane_a, k32, 0));
         let base = match counter {
             None => self.i32(0),
             Some((lds, slot, mode)) => {
@@ -399,8 +399,8 @@ impl Module {
                 self.make(&mut pro, i32t, Op::Call(f, vec![code, old]))
             }
         };
-        let flat_a = self.make(&mut pro, i32t, Op::Bin(Bin::Add, base, lane_a));
-        let flat_b = self.make(&mut pro, i32t, Op::Bin(Bin::Add, flat_a, k32));
+        let flat_a = self.make(&mut pro, i32t, Op::Bin(Bin::Add, base, lane_a, 0));
+        let flat_b = self.make(&mut pro, i32t, Op::Bin(Bin::Add, flat_a, k32, 0));
 
         let joins = join.values().copied().collect();
         let mut p = Pairing {
@@ -743,7 +743,7 @@ impl Pairing<'_> {
                 } else {
                     let i1t = self.m.int(1);
                     let join = if code == WAVE_ANY { Bin::Or } else { Bin::And };
-                    self.m.make(out, i1t, Op::Bin(join, xa, xb))
+                    self.m.make(out, i1t, Op::Bin(join, xa, xb, 0))
                 };
                 self.m.insts[i as usize].op = with(both);
                 out.push(i);
@@ -762,7 +762,7 @@ impl Pairing<'_> {
                 let (i1t, i32t) = (self.m.int(1), self.m.int(32));
                 let (k31, k32) = (self.m.i32(31), self.m.i32(32));
                 let mut read = |p: &mut Self, lane: V| {
-                    let within = p.m.make(out, i32t, Op::Bin(Bin::And, lane, k31));
+                    let within = p.m.make(out, i32t, Op::Bin(Bin::And, lane, k31, 0));
                     let a = p.m.make(out, ty, Op::Call(f, vec![args[0], xa, within]));
                     let b = p.m.make(out, ty, Op::Call(f, vec![args[0], xb, within]));
                     let low = p.m.make(out, i1t, Op::Cmp(pred::IULT, lane, k32));
@@ -780,7 +780,7 @@ impl Pairing<'_> {
                 let b = if xa == xb { a } else { self.m.make(out, ty, with(xb)) };
                 let op = args.get(2).and_then(|&k| self.m.int_value(k)).ok_or(REDUCTION)?;
                 let both = match (code, op) {
-                    (WAVE_ACTIVE_OP, 0) => self.m.make(out, ty, Op::Bin(Bin::Add, a, b)),
+                    (WAVE_ACTIVE_OP, 0) => self.m.make(out, ty, Op::Bin(Bin::Add, a, b, 0)),
                     (WAVE_ACTIVE_OP, 2 | 3) => {
                         let float = self.m.types[ty.0 as usize] == TypeDef::Float;
                         let unsigned = args.get(3).and_then(|&k| self.m.int_value(k)) == Some(1);
@@ -797,9 +797,9 @@ impl Pairing<'_> {
                         let k = self.m.i32(binary);
                         self.m.make(out, ty, Op::Call(g, vec![k, a, b]))
                     }
-                    (WAVE_ACTIVE_BIT, 0) => self.m.make(out, ty, Op::Bin(Bin::And, a, b)),
-                    (WAVE_ACTIVE_BIT, 1) => self.m.make(out, ty, Op::Bin(Bin::Or, a, b)),
-                    (WAVE_ACTIVE_BIT, 2) => self.m.make(out, ty, Op::Bin(Bin::Xor, a, b)),
+                    (WAVE_ACTIVE_BIT, 0) => self.m.make(out, ty, Op::Bin(Bin::And, a, b, 0)),
+                    (WAVE_ACTIVE_BIT, 1) => self.m.make(out, ty, Op::Bin(Bin::Or, a, b, 0)),
+                    (WAVE_ACTIVE_BIT, 2) => self.m.make(out, ty, Op::Bin(Bin::Xor, a, b, 0)),
                     _ => return Err(REDUCTION),
                 };
                 self.map.insert(i, [both, both]);
@@ -819,7 +819,7 @@ impl Pairing<'_> {
                 let sign = args.get(3).copied().ok_or(NOT_KNOWN)?;
                 let total = self.m.make(out, ty, Op::Call(g, vec![k, xa, sum, sign]));
                 let below = self.m.make(out, ty, with(xb));
-                let second = self.m.make(out, ty, Op::Bin(Bin::Add, total, below));
+                let second = self.m.make(out, ty, Op::Bin(Bin::Add, total, below, 0));
                 self.map.insert(i, [V::Inst(i), second]);
             }
             _ => return Err(NOT_KNOWN),
