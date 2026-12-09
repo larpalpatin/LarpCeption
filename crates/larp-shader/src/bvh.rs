@@ -92,3 +92,29 @@ pub fn vertex_map(k: u32) -> u32 {
 
 /// What a triangle the ray misses returns.
 pub const MISS: [f32; 4] = [f32::INFINITY, 1.0, 0.0, 0.0];
+
+/// How far the box test pushes out the far end of a ray's span through a
+/// box, relative to its size: `2 γ₃` with `γ₃ = 3u / (1 − 3u)` and
+/// `u = 2⁻²⁴`, which bounds the rounding of the subtraction, the
+/// multiplication and the comparison the span's ends come from (Ize,
+/// "Robust BVH Ray Traversal", JCGT 2013).
+pub const FAR_SLACK: f32 = 3.576_279_5e-7;
+
+/// The box test of one box as the lowering does it (`emit/intersect.rs`
+/// `bvh_boxes`), op for op in single precision: the distance the ray
+/// enters the box at if it meets the box before `extent`, else `None`.
+pub fn box_entry(min: [f32; 3], max: [f32; 3], origin: [f32; 3], inverse: [f32; 3], extent: f32) -> Option<f32> {
+    let (mut near, mut far) = ([0.0f32; 3], [0.0f32; 3]);
+    for a in 0..3 {
+        let inverse = inverse[a].max(-f32::MAX).min(f32::MAX);
+        let low = (min[a] - origin[a]) * inverse;
+        let high = (max[a] - origin[a]) * inverse;
+        near[a] = low.min(high);
+        far[a] = low.max(high);
+    }
+    let enter = near[0].max(near[1]).max(near[2]);
+    let leave = far[0].min(far[1]).min(far[2]);
+    let leave = leave + leave.abs() * FAR_SLACK;
+    let from = enter.max(0.0);
+    (leave >= from && enter < extent && !min[0].is_nan()).then_some(enter)
+}

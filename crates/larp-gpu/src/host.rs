@@ -6,6 +6,8 @@
 //! in the timing run every submission is waited for, so CPU and GPU never
 //! overlap there.
 
+mod cardwait;
+
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -2333,6 +2335,8 @@ fn create() -> windows::core::Result<Host> {
         let vendor_id = adapter.as_ref().and_then(|a| a.GetDesc1().ok()).map(|d| d.VendorId);
         // NVIDIA graphics stages add `USER_ZERO` to user-data rows to avoid stale root constants (#2811).
         larp_shader::emit::set_host_nvidia(vendor_id == Some(0x10de));
+        // Native Windows NVIDIA: tiled shadow shaders default to lane pairs (`LARP_TILED_SHADOWS`).
+        larp_shader::emit::set_host_nvidia_windows(vendor_id == Some(0x10de) && native);
         // AMD GPUs have native -0 < +0 `v_max_f32`/`v_min_f32` and exact RTZ `legacyF32ToF16`.
         let is_amd = vendor_id == Some(AMD_VENDOR_ID);
         larp_shader::emit::set_host_amd(is_amd);
@@ -2348,6 +2352,10 @@ fn create() -> windows::core::Result<Host> {
         if native {
             set_windows_identity(adapter.as_ref().and_then(|adapter| windows_pipeline_identity(adapter, pix)));
         }
+        let dynamic_depth_bias = dynamic_depth_bias
+            && std::env::var("LARP_DYNAMIC_DEPTH_BIAS")
+                .ok()
+                .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"));
         tracing::info!(dynamic_depth_bias, "host device: D3D12 device made");
         Ok(Host {
             dynamic_depth_bias,
@@ -3009,7 +3017,9 @@ fn record_plane_pass(
                 },
                 ..Default::default()
             };
-            let target = host.dsv(depth, Some(&target));
+            let Some(target) = host.dsv(depth, Some(&target)) else {
+                continue;
+            };
             let (width, height) = ((of.Width >> mip).max(1) as u32, (of.Height >> mip).max(1));
             let cpu = D3D12_CPU_DESCRIPTOR_HANDLE {
                 ptr: pass.cpu + (slot * pass.step) as usize,
@@ -7958,7 +7968,11 @@ impl Host {
             }
         }
         for handle in drained.mirrors {
-            crate::descriptor::mirror_now(handle);
+            crate::descriptor::remake(handle, crate::descriptor::host::By::Drain);
+        }
+        // (`LARP_FILLED_LEVELS`) Slots whose texture's first level with bytes changed.
+        for handle in drained.remakes {
+            crate::descriptor::remake(handle, crate::descriptor::host::By::Drain);
         }
     }
 
@@ -10997,63 +11011,477 @@ impl Host {
         self.rtv_with_bounds(slot, resource, None, desc)
     }
 
-    /// Like [`Host::rtv`], using pre-cached `(mips, depth)` bounds when
-    /// available to avoid `ID3D12Resource::GetDesc()` on every RTV bind.
+    /// Like [`Host::rtv`], validating live resources & descriptions against
+    /// host flags, format support, cast compatibility, dimension/MSAA, and
+    /// mip/plane/slice bounds so invalid views demote cleanly to a sanitized
+    /// typed null RTV instead of triggering synchronous `0x887A0007` (`R21 ef166ce`).
     pub(crate) fn rtv_with_bounds(
         &self,
         slot: u32,
         resource: Option<&ID3D12Resource>,
-        bounds: Option<(u32, u32)>,
+        _bounds: Option<(u32, u32)>,
         desc: Option<&D3D12_RENDER_TARGET_VIEW_DESC>,
     ) -> D3D12_CPU_DESCRIPTOR_HANDLE {
         debug_assert!(slot < TARGET_SLOTS, "render target slot {slot}");
-        // (A list binds no more targets than there are slots.)
         let slot = slot % TARGET_SLOTS;
-        // A view of a mip or slice the host texture does not have is a
-        // typed null view instead (`descriptor::host::in_texture`: a render
-        // target view's description is laid out as an unordered access
-        // view's): the host would draw into memory that is not the
-        // texture's.
-        let resource = match (resource, desc) {
-            (Some(texture), Some(d)) => {
-                let words = crate::descriptor::host::view_words(d);
-                let ok = match bounds {
-                    Some((mips, depth)) => {
-                        crate::descriptor::host::in_texture_bounds(texture, mips, depth, &words, 2, true)
+        let orig_res_desc = resource.map(|t| unsafe { t.GetDesc() });
+        let live = match (resource, orig_res_desc.as_ref()) {
+            (Some(texture), Some(res_desc)) => {
+                match validate_live_rtv_desc(res_desc, desc, |f| {
+                    rtv_format_supported(&self.device, f)
+                }) {
+                    Some(valid_desc) => Some((texture, valid_desc)),
+                    None => {
+                        static SAID: std::sync::Once = std::sync::Once::new();
+                        SAID.call_once(|| {
+                            tracing::warn!(
+                                res_format = res_desc.Format.0,
+                                res_flags = res_desc.Flags.0,
+                                res_mips = res_desc.MipLevels,
+                                res_slices = res_desc.DepthOrArraySize,
+                                view_format = desc.map_or(0, |d| d.Format.0),
+                                view_dim = desc.map_or(0, |d| d.ViewDimension.0),
+                                "render target view: incompatible with host texture, demoted to typed null RTV (said once)"
+                            );
+                        });
+                        None
                     }
-                    None => crate::descriptor::host::in_texture(texture, &words, 2, true),
-                };
-                if ok { resource } else { None }
+                }
             }
-            _ => resource,
+            _ => None,
         };
-        // SAFETY: a slot of this thread's heap and a live resource, or none
-        // with a description (a typed null view).
+        // SAFETY: a slot of this thread's heap and either a validated live
+        // resource or a sanitized typed null view description.
         unsafe {
             let mut handle = self.target_views().0;
             handle.ptr += (slot * self.rtv_size) as usize;
-            self.device
-                .CreateRenderTargetView(resource, desc.map(|d| d as *const _), handle);
+            match live {
+                Some((texture, valid_desc)) => {
+                    self.device.CreateRenderTargetView(
+                        Some(texture),
+                        valid_desc.as_ref().map(std::ptr::from_ref),
+                        handle,
+                    );
+                }
+                None => {
+                    let null_desc = sanitize_null_rtv_desc(
+                        orig_res_desc.as_ref().map(|d| d.Format),
+                        desc,
+                        |f| rtv_format_supported(&self.device, f),
+                    );
+                    self.device
+                        .CreateRenderTargetView(None, Some(&null_desc), handle);
+                }
+            }
             handle
         }
     }
 
     /// A host depth view of `resource` in this thread's depth slot, valid
     /// until it is recorded or this thread makes another depth view
-    /// ([`TargetViews`]).
+    /// ([`TargetViews`]). Returns `None` (said once) if `resource` lacks
+    /// `ALLOW_DEPTH_STENCIL` or `desc` cannot form a legal DSV on the host.
     pub(crate) fn dsv(
         &self,
         resource: &ID3D12Resource,
         desc: Option<&D3D12_DEPTH_STENCIL_VIEW_DESC>,
-    ) -> D3D12_CPU_DESCRIPTOR_HANDLE {
-        // SAFETY: this thread's depth slot and a live resource.
+    ) -> Option<D3D12_CPU_DESCRIPTOR_HANDLE> {
+        // SAFETY: a live resource.
+        let res_desc = unsafe { resource.GetDesc() };
+        let Some(valid_desc) =
+            validate_live_dsv_desc(&res_desc, desc, |f| dsv_format_supported(&self.device, f))
+        else {
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| {
+                tracing::warn!(
+                    res_format = res_desc.Format.0,
+                    res_flags = res_desc.Flags.0,
+                    res_mips = res_desc.MipLevels,
+                    res_slices = res_desc.DepthOrArraySize,
+                    view_format = desc.map_or(0, |d| d.Format.0),
+                    view_dim = desc.map_or(0, |d| d.ViewDimension.0),
+                    "depth stencil view: incompatible with host texture, skipped (said once)"
+                );
+            });
+            return None;
+        };
+        // SAFETY: this thread's depth slot and a validated live depth resource.
         unsafe {
             let handle = self.target_views().1;
-            self.device
-                .CreateDepthStencilView(resource, desc.map(|d| d as *const _), handle);
-            handle
+            self.device.CreateDepthStencilView(
+                resource,
+                valid_desc.as_ref().map(std::ptr::from_ref),
+                handle,
+            );
+            Some(handle)
         }
     }
+}
+
+fn rtv_format_supported(
+    device: &ID3D12Device,
+    format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT,
+) -> bool {
+    if format.0 == 0 {
+        return false;
+    }
+    static KNOWN: Mutex<Vec<(i32, bool)>> = Mutex::new(Vec::new());
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(&(_, ok)) = known.iter().find(|&&(f, _)| f == format.0) {
+        return ok;
+    }
+    let mut support = D3D12_FEATURE_DATA_FORMAT_SUPPORT {
+        Format: format,
+        ..Default::default()
+    };
+    // SAFETY: plain feature query on a live device.
+    let ok = unsafe {
+        device.CheckFeatureSupport(
+            D3D12_FEATURE_FORMAT_SUPPORT,
+            (&raw mut support).cast(),
+            size_of_val(&support) as u32,
+        )
+    }
+    .is_ok()
+        && (support.Support1.0 & D3D12_FORMAT_SUPPORT1_RENDER_TARGET.0) != 0;
+    known.push((format.0, ok));
+    ok
+}
+
+fn dsv_format_supported(
+    device: &ID3D12Device,
+    format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT,
+) -> bool {
+    if format.0 == 0 {
+        return false;
+    }
+    static KNOWN: Mutex<Vec<(i32, bool)>> = Mutex::new(Vec::new());
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(&(_, ok)) = known.iter().find(|&&(f, _)| f == format.0) {
+        return ok;
+    }
+    let mut support = D3D12_FEATURE_DATA_FORMAT_SUPPORT {
+        Format: format,
+        ..Default::default()
+    };
+    // SAFETY: plain feature query on a live device.
+    let ok = unsafe {
+        device.CheckFeatureSupport(
+            D3D12_FEATURE_FORMAT_SUPPORT,
+            (&raw mut support).cast(),
+            size_of_val(&support) as u32,
+        )
+    }
+    .is_ok()
+        && (support.Support1.0 & D3D12_FORMAT_SUPPORT1_DEPTH_STENCIL.0) != 0;
+    known.push((format.0, ok));
+    ok
+}
+
+fn sanitize_null_rtv_desc(
+    orig_format: Option<windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT>,
+    desc: Option<&D3D12_RENDER_TARGET_VIEW_DESC>,
+    mut is_rt_format: impl FnMut(windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT) -> bool,
+) -> D3D12_RENDER_TARGET_VIEW_DESC {
+    use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM;
+    let candidate = desc
+        .map(|d| d.Format)
+        .filter(|f| f.0 != 0)
+        .or_else(|| orig_format.filter(|f| f.0 != 0));
+    let format = candidate
+        .filter(|&f| is_rt_format(f))
+        .or_else(|| orig_format.filter(|&f| f.0 != 0 && is_rt_format(f)))
+        .unwrap_or(DXGI_FORMAT_R8G8B8A8_UNORM);
+    let dim = desc
+        .map(|d| d.ViewDimension)
+        .filter(|v| (1..=8).contains(&v.0))
+        .unwrap_or(D3D12_RTV_DIMENSION_TEXTURE2D);
+    let mut out = D3D12_RENDER_TARGET_VIEW_DESC {
+        Format: format,
+        ViewDimension: dim,
+        Anonymous: Default::default(),
+    };
+    match dim {
+        D3D12_RTV_DIMENSION_BUFFER => {
+            out.Anonymous.Buffer = D3D12_BUFFER_RTV { FirstElement: 0, NumElements: 1 };
+        }
+        D3D12_RTV_DIMENSION_TEXTURE1D => {
+            out.Anonymous.Texture1D = D3D12_TEX1D_RTV { MipSlice: 0 };
+        }
+        D3D12_RTV_DIMENSION_TEXTURE1DARRAY => {
+            out.Anonymous.Texture1DArray = D3D12_TEX1D_ARRAY_RTV {
+                MipSlice: 0,
+                FirstArraySlice: 0,
+                ArraySize: 1,
+            };
+        }
+        D3D12_RTV_DIMENSION_TEXTURE2D => {
+            out.Anonymous.Texture2D = D3D12_TEX2D_RTV { MipSlice: 0, PlaneSlice: 0 };
+        }
+        D3D12_RTV_DIMENSION_TEXTURE2DARRAY => {
+            out.Anonymous.Texture2DArray = D3D12_TEX2D_ARRAY_RTV {
+                MipSlice: 0,
+                FirstArraySlice: 0,
+                ArraySize: 1,
+                PlaneSlice: 0,
+            };
+        }
+        D3D12_RTV_DIMENSION_TEXTURE2DMS => {}
+        D3D12_RTV_DIMENSION_TEXTURE2DMSARRAY => {
+            out.Anonymous.Texture2DMSArray = D3D12_TEX2DMS_ARRAY_RTV {
+                FirstArraySlice: 0,
+                ArraySize: 1,
+            };
+        }
+        D3D12_RTV_DIMENSION_TEXTURE3D => {
+            out.Anonymous.Texture3D = D3D12_TEX3D_RTV {
+                MipSlice: 0,
+                FirstWSlice: 0,
+                WSize: 1,
+            };
+        }
+        _ => {}
+    }
+    out
+}
+
+fn validate_live_rtv_desc(
+    res: &D3D12_RESOURCE_DESC,
+    desc: Option<&D3D12_RENDER_TARGET_VIEW_DESC>,
+    mut is_rt_format: impl FnMut(windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT) -> bool,
+) -> Option<Option<D3D12_RENDER_TARGET_VIEW_DESC>> {
+    if (res.Flags.0 & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET.0) == 0 {
+        return None;
+    }
+    let Some(d) = desc else {
+        return is_rt_format(res.Format).then_some(None);
+    };
+    let mut out = *d;
+    if out.Format.0 == 0 {
+        out.Format = res.Format;
+    } else if out.Format != res.Format
+        && crate::resource::target_format(out.Format.0 as u32) == res.Format.0 as u32
+    {
+        out.Format = res.Format;
+    }
+    let own = res.Format.0 as u32;
+    let view = out.Format.0 as u32;
+    if crate::resource::family(view) != crate::resource::family(own)
+        && !crate::formatviews::pair(own, view)
+    {
+        return None;
+    }
+    if !is_rt_format(out.Format) {
+        return None;
+    }
+    let mips = u32::from(res.MipLevels).max(1);
+    let depth = u32::from(res.DepthOrArraySize).max(1);
+    let msaa = res.SampleDesc.Count > 1;
+    let normalize_range = |first: u32, count: u32, limit: u32| -> Option<u32> {
+        if first >= limit {
+            return None;
+        }
+        let max_rem = limit - first;
+        let resolved = if count == u32::MAX { max_rem } else { count };
+        (resolved > 0 && resolved <= max_rem).then_some(resolved)
+    };
+    match (res.Dimension, msaa, out.ViewDimension) {
+        (D3D12_RESOURCE_DIMENSION_BUFFER, false, D3D12_RTV_DIMENSION_BUFFER) => {
+            let b = unsafe { out.Anonymous.Buffer };
+            if b.NumElements == 0 {
+                return None;
+            }
+        }
+        (D3D12_RESOURCE_DIMENSION_TEXTURE1D, false, D3D12_RTV_DIMENSION_TEXTURE1D) => {
+            let t = unsafe { out.Anonymous.Texture1D };
+            if t.MipSlice >= mips {
+                return None;
+            }
+        }
+        (D3D12_RESOURCE_DIMENSION_TEXTURE1D, false, D3D12_RTV_DIMENSION_TEXTURE1DARRAY) => {
+            let mut t = unsafe { out.Anonymous.Texture1DArray };
+            if t.MipSlice >= mips {
+                return None;
+            }
+            t.ArraySize = normalize_range(t.FirstArraySlice, t.ArraySize, depth)?;
+            out.Anonymous.Texture1DArray = t;
+        }
+        (D3D12_RESOURCE_DIMENSION_TEXTURE2D, false, D3D12_RTV_DIMENSION_TEXTURE2D) => {
+            let t = unsafe { out.Anonymous.Texture2D };
+            if t.MipSlice >= mips || t.PlaneSlice != 0 {
+                return None;
+            }
+        }
+        (D3D12_RESOURCE_DIMENSION_TEXTURE2D, false, D3D12_RTV_DIMENSION_TEXTURE2DARRAY) => {
+            let mut t = unsafe { out.Anonymous.Texture2DArray };
+            if t.MipSlice >= mips || t.PlaneSlice != 0 {
+                return None;
+            }
+            t.ArraySize = normalize_range(t.FirstArraySlice, t.ArraySize, depth)?;
+            out.Anonymous.Texture2DArray = t;
+        }
+        (D3D12_RESOURCE_DIMENSION_TEXTURE2D, true, D3D12_RTV_DIMENSION_TEXTURE2DMS) => {}
+        (D3D12_RESOURCE_DIMENSION_TEXTURE2D, true, D3D12_RTV_DIMENSION_TEXTURE2DMSARRAY) => {
+            let mut t = unsafe { out.Anonymous.Texture2DMSArray };
+            t.ArraySize = normalize_range(t.FirstArraySlice, t.ArraySize, depth)?;
+            out.Anonymous.Texture2DMSArray = t;
+        }
+        (D3D12_RESOURCE_DIMENSION_TEXTURE3D, false, D3D12_RTV_DIMENSION_TEXTURE3D) => {
+            let mut t = unsafe { out.Anonymous.Texture3D };
+            if t.MipSlice >= mips {
+                return None;
+            }
+            let w_limit = (depth >> t.MipSlice.min(31)).max(1);
+            t.WSize = normalize_range(t.FirstWSlice, t.WSize, w_limit)?;
+            out.Anonymous.Texture3D = t;
+        }
+        _ => return None,
+    }
+    Some(Some(out))
+}
+
+fn validate_live_dsv_desc(
+    res: &D3D12_RESOURCE_DESC,
+    desc: Option<&D3D12_DEPTH_STENCIL_VIEW_DESC>,
+    mut is_ds_format: impl FnMut(windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT) -> bool,
+) -> Option<Option<D3D12_DEPTH_STENCIL_VIEW_DESC>> {
+    use windows::Win32::Graphics::Dxgi::Common::{
+        DXGI_FORMAT, DXGI_FORMAT_D24_UNORM_S8_UINT, DXGI_FORMAT_D32_FLOAT_S8X24_UINT,
+    };
+    if (res.Flags.0 & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL.0) == 0 {
+        return None;
+    }
+    if !matches!(
+        res.Dimension,
+        D3D12_RESOURCE_DIMENSION_TEXTURE1D | D3D12_RESOURCE_DIMENSION_TEXTURE2D
+    ) {
+        return None;
+    }
+    let mips = u32::from(res.MipLevels).max(1);
+    let slices = u32::from(res.DepthOrArraySize).max(1);
+    let msaa = res.SampleDesc.Count > 1;
+    let own = res.Format.0 as u32;
+    let typed_own = if is_ds_format(res.Format) {
+        Some(res.Format)
+    } else {
+        crate::resource::DEPTH_FORMATS
+            .iter()
+            .find(|&&(_, typeless)| typeless == own)
+            .map(|&(typed, _)| DXGI_FORMAT(typed as i32))
+            .filter(|&f| is_ds_format(f))
+    };
+    let Some(d) = desc else {
+        if is_ds_format(res.Format) {
+            return Some(None);
+        }
+        let fmt = typed_own?;
+        let mut out = D3D12_DEPTH_STENCIL_VIEW_DESC {
+            Format: fmt,
+            Flags: D3D12_DSV_FLAG_NONE,
+            ..Default::default()
+        };
+        match (res.Dimension, msaa, slices > 1) {
+            (D3D12_RESOURCE_DIMENSION_TEXTURE1D, _, false) => {
+                out.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE1D;
+            }
+            (D3D12_RESOURCE_DIMENSION_TEXTURE1D, _, true) => {
+                out.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE1DARRAY;
+                out.Anonymous.Texture1DArray = D3D12_TEX1D_ARRAY_DSV {
+                    MipSlice: 0,
+                    FirstArraySlice: 0,
+                    ArraySize: slices,
+                };
+            }
+            (D3D12_RESOURCE_DIMENSION_TEXTURE2D, false, false) => {
+                out.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
+            }
+            (D3D12_RESOURCE_DIMENSION_TEXTURE2D, false, true) => {
+                out.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DARRAY;
+                out.Anonymous.Texture2DArray = D3D12_TEX2D_ARRAY_DSV {
+                    MipSlice: 0,
+                    FirstArraySlice: 0,
+                    ArraySize: slices,
+                };
+            }
+            (D3D12_RESOURCE_DIMENSION_TEXTURE2D, true, false) => {
+                out.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DMS;
+            }
+            (D3D12_RESOURCE_DIMENSION_TEXTURE2D, true, true) => {
+                out.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DMSARRAY;
+                out.Anonymous.Texture2DMSArray = D3D12_TEX2DMS_ARRAY_DSV {
+                    FirstArraySlice: 0,
+                    ArraySize: slices,
+                };
+            }
+            _ => return None,
+        }
+        return Some(Some(out));
+    };
+    let mut out = *d;
+    if out.Format.0 == 0 {
+        out.Format = typed_own?;
+    } else if is_ds_format(res.Format) && out.Format != res.Format {
+        out.Format = res.Format;
+    }
+    if crate::resource::family(out.Format.0 as u32) != crate::resource::family(own)
+        || !is_ds_format(out.Format)
+    {
+        return None;
+    }
+    let mut valid_flags = D3D12_DSV_FLAG_READ_ONLY_DEPTH.0;
+    if matches!(
+        out.Format,
+        DXGI_FORMAT_D24_UNORM_S8_UINT | DXGI_FORMAT_D32_FLOAT_S8X24_UINT
+    ) {
+        valid_flags |= D3D12_DSV_FLAG_READ_ONLY_STENCIL.0;
+    }
+    out.Flags = D3D12_DSV_FLAGS(out.Flags.0 & valid_flags);
+    let normalize_range = |first: u32, count: u32, limit: u32| -> Option<u32> {
+        if first >= limit {
+            return None;
+        }
+        let max_rem = limit - first;
+        let resolved = if count == u32::MAX { max_rem } else { count };
+        (resolved > 0 && resolved <= max_rem).then_some(resolved)
+    };
+    match (res.Dimension, msaa, out.ViewDimension) {
+        (D3D12_RESOURCE_DIMENSION_TEXTURE1D, false, D3D12_DSV_DIMENSION_TEXTURE1D) => {
+            let t = unsafe { out.Anonymous.Texture1D };
+            if t.MipSlice >= mips {
+                return None;
+            }
+        }
+        (D3D12_RESOURCE_DIMENSION_TEXTURE1D, false, D3D12_DSV_DIMENSION_TEXTURE1DARRAY) => {
+            let mut t = unsafe { out.Anonymous.Texture1DArray };
+            if t.MipSlice >= mips {
+                return None;
+            }
+            t.ArraySize = normalize_range(t.FirstArraySlice, t.ArraySize, slices)?;
+            out.Anonymous.Texture1DArray = t;
+        }
+        (D3D12_RESOURCE_DIMENSION_TEXTURE2D, false, D3D12_DSV_DIMENSION_TEXTURE2D) => {
+            let t = unsafe { out.Anonymous.Texture2D };
+            if t.MipSlice >= mips {
+                return None;
+            }
+        }
+        (D3D12_RESOURCE_DIMENSION_TEXTURE2D, false, D3D12_DSV_DIMENSION_TEXTURE2DARRAY) => {
+            let mut t = unsafe { out.Anonymous.Texture2DArray };
+            if t.MipSlice >= mips {
+                return None;
+            }
+            t.ArraySize = normalize_range(t.FirstArraySlice, t.ArraySize, slices)?;
+            out.Anonymous.Texture2DArray = t;
+        }
+        (D3D12_RESOURCE_DIMENSION_TEXTURE2D, true, D3D12_DSV_DIMENSION_TEXTURE2DMS) => {}
+        (D3D12_RESOURCE_DIMENSION_TEXTURE2D, true, D3D12_DSV_DIMENSION_TEXTURE2DMSARRAY) => {
+            let mut t = unsafe { out.Anonymous.Texture2DMSArray };
+            t.ArraySize = normalize_range(t.FirstArraySlice, t.ArraySize, slices)?;
+            out.Anonymous.Texture2DMSArray = t;
+        }
+        _ => return None,
+    }
+    Some(Some(out))
 }
 
 impl HostList {
@@ -13493,9 +13921,15 @@ fn wait_card(event: HANDLE, what: &'static str) {
     }
     #[cfg(not(feature = "diagnostics"))]
     {
-        let _ = what;
-        // SAFETY: an event of ours.
-        unsafe { WaitForSingleObject(event, INFINITE) };
+        if cardwait::mode() == cardwait::Mode::Off {
+            let _ = what;
+            // SAFETY: an event of ours.
+            unsafe { WaitForSingleObject(event, INFINITE) };
+        } else {
+            cardwait::wait(event, what, || {
+                tracing::warn!(what, started = started(), finished = finished(), "card wait: not ended after 5 s");
+            });
+        }
     }
 }
 

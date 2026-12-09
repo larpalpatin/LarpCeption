@@ -37,7 +37,9 @@ const FFT_SIZE: usize = 2048;
 const HALF_BINS: usize = 1024;
 const FFT_LOG2: u32 = 11;
 const IR_SENTINEL: u32 = 0xFFFF_ACE1;
-const IFFT_SCALE: f32 = 2.0 / (FFT_SIZE as f32);
+// Unscaled 2048-point FFT + full Hermitian-symmetric IFFT sums to FFT_SIZE (not FFT_SIZE/2);
+// 2.0 / FFT_SIZE doubled every reverb sample (+6 dB overdrive clipping).
+const IFFT_SCALE: f32 = 1.0 / (FFT_SIZE as f32);
 
 struct FftPlan {
     bit_rev: [u16; FFT_SIZE],

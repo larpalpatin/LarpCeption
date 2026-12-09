@@ -53,6 +53,9 @@ const ZERO_BUDGET: u64 = 1 << 30;
 /// The answers a remembered region gives before it is forgotten, so that a
 /// region freed or protected meanwhile does not stay writable for long.
 const REGION_USES: u32 = 4096;
+/// The answers a remembered next page gives before it is forgotten, so that
+/// a page freed or protected meanwhile does not stay readable for long (#4362).
+const ANSWER_USES: u32 = 4096;
 /// The lengths a `clwb` with a memory operand can have.
 const CLWB_LEN: std::ops::RangeInclusive<u64> = 4..=15;
 /// The bytes left in the faulting instruction's page from which the caller
@@ -438,31 +441,36 @@ impl Regions {
 }
 
 /// Answers Windows gave a thread about the page after an instruction's: the
-/// instruction's address, and whether that page is readable.
+/// instruction's address, whether that page is readable, and the answers left
+/// (0: the slot is empty).
 #[derive(Debug, Clone, Copy)]
 struct Answers {
-    slots: [Option<(u64, bool)>; 4],
+    slots: [(u64, bool, u32); 4],
     next: usize,
 }
 
 impl Answers {
     const EMPTY: Answers = Answers {
-        slots: [None; 4],
+        slots: [(0, false, 0); 4],
         next: 0,
     };
 
-    fn get(&self, at: u64) -> Option<bool> {
-        self.slots
-            .iter()
-            .flatten()
-            .find(|(a, _)| *a == at)
-            .map(|(_, readable)| *readable)
+    /// A remembered answer for `at`; each answer is one of its
+    /// [`ANSWER_USES`], after which the slot is forgotten and the caller
+    /// asks Windows again rather than trusting an aged positive.
+    fn get(&mut self, at: u64) -> Option<bool> {
+        let slot = self
+            .slots
+            .iter_mut()
+            .find(|(a, _, uses)| *uses > 0 && *a == at)?;
+        slot.2 -= 1;
+        Some(slot.1)
     }
 
     fn put(&mut self, at: u64, readable: bool) {
         let i = self.next % self.slots.len();
         if let Some(slot) = self.slots.get_mut(i) {
-            *slot = Some((at, readable));
+            *slot = (at, readable, ANSWER_USES);
         }
         self.next = (i + 1) % self.slots.len();
     }
@@ -782,7 +790,13 @@ fn writable_end(at: u64) -> Option<u64> {
 /// address and thread.
 #[cfg(windows)]
 fn next_page_readable(rip: u64) -> bool {
-    if let Ok(Some(readable)) = ANSWERS.try_with(|a| a.get().get(rip)) {
+    let remembered = ANSWERS.try_with(|a| {
+        let mut answers = a.get();
+        let readable = answers.get(rip);
+        a.set(answers);
+        readable
+    });
+    if let Ok(Some(readable)) = remembered {
         return readable;
     }
     let page = (rip & !(PAGE - 1)).wrapping_add(PAGE);

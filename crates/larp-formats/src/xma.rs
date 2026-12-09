@@ -849,12 +849,14 @@ impl Channel {
 }
 
 /// What a [`Decoder`] carries from one frame into the next.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Stored at full `f32` precision so unwindowed IMDCT tails (> full scale)
+/// never clip across context seams (#4912).
+#[derive(Debug, Clone, PartialEq)]
 pub struct Carry {
     /// Each channel's last block length (unused channels as new).
     pub block_len: [u16; 2],
-    /// Half a frame per channel, interleaved.
-    pub samples: Vec<i16>,
+    /// Half a frame per channel, interleaved, raw unwindowed decoder samples.
+    pub samples: Vec<f32>,
 }
 
 /// Decodes the frames of one mono or stereo stream.
@@ -999,7 +1001,7 @@ impl Decoder {
         let mut samples = Vec::with_capacity(FRAME_SAMPLES / 2 * self.channels);
         for i in 0..FRAME_SAMPLES / 2 {
             for c in 0..self.channels {
-                samples.push(to_i16(self.ch[c].out[i]));
+                samples.push(self.ch[c].out[i]);
             }
         }
         Carry {
@@ -1023,7 +1025,7 @@ impl Decoder {
         for c in 0..self.channels {
             self.ch[c].prev_block_len = usize::from(carry.block_len[c]);
             for i in 0..FRAME_SAMPLES / 2 {
-                self.ch[c].out[i] = f32::from(carry.samples[i * self.channels + c]) / 32768.0;
+                self.ch[c].out[i] = carry.samples[i * self.channels + c];
             }
         }
         true

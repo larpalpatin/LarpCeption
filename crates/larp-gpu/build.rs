@@ -9,6 +9,7 @@ fn main() {
     cc::Build::new()
         .cpp(true)
         .std("c++17")
+        .define("_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR", None)
         .include("d3d12ma")
         .file("d3d12ma/D3D12MemAlloc.cpp")
         .file("d3d12ma/shim.cpp")

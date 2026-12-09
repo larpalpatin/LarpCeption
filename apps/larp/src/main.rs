@@ -244,8 +244,11 @@ fn main() -> Result<()> {
             // environment and the command line leave them.
             let (stream_budget, card_budget) = run::menu_choices(&exe, stream_budget, card_budget);
             if let Some(host) = host {
-                advisor::check();
+                // Load mods before `advisor::check()` (which pulls in `nvapi64.dll` ->
+                // `winmm.dll` proxies like OptiScaler; loading mods first avoids re-entrant
+                // DllMain AV / stack overflow).
                 mods::load_all(host);
+                advisor::check();
             }
             run::run(
                 &exe,

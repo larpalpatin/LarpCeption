@@ -518,6 +518,9 @@ struct Lower<'a> {
     samplers: Vec<[u32; 4]>,
     descriptors: HashMap<(Site, bool), &'a Source>,
     scalar: HashMap<Site, Address>,
+    /// The table entries some `image_load` reads as integer
+    /// ([`Self::image_read_as_int`]), found on first use.
+    int_entries: Option<HashSet<(usize, u32)>>,
     exports: HashMap<Site, &'a Export>,
     interps: HashMap<Site, &'a Interp>,
     handles: HashMap<(usize, Site, u8, bool, (u32, u32)), V>,
@@ -562,8 +565,15 @@ struct Lower<'a> {
     lds_counts: [u32; 2],
     /// A console wave64 program run as two host waves of 32 that exchange through LDS: the first
     /// of two exchange dwords, whether the group has no upper half (32 threads or fewer), and per
-    /// IR block whether every lane runs it (exchanges need both halves there).
+    /// IR block whether every lane runs it (exchanges need both halves there): the tests of
+    /// loops each lane leaves on its own not among them, as the two halves pass those a
+    /// different number of times ([`own_loop_tests`]).
     exchange: Option<(u32, bool, Vec<bool>)>,
+    /// With `exchange`: per IR block whether it is the test of a loop each lane leaves on its
+    /// own ([`own_loop_tests`]) that every lane reaches ([`all_lane_blocks`]), where a lane
+    /// read takes no shortcut: the console wave's first lane is read there once the loop's
+    /// test is taken wave-wide ([`own_latches`]).
+    own_tests: Vec<bool>,
     /// With `exchange`: nothing is exchanged, each host wave acts as a wave
     /// of its own ([`with_local_waves`]).
     local: bool,
@@ -632,6 +642,10 @@ struct Lower<'a> {
     made_phis: Vec<(V, usize, usize)>,
     /// An instruction is being evaluated for every lane, whatever EXEC ([`Self::make`]).
     unguarded: bool,
+    /// A test of a loop each lane leaves on its own is taken wave-wide here
+    /// ([`Structured::latched`]): the lanes that left walk the loop on outside EXEC, and their
+    /// LDS reads stay in the group's memory as [`with_idle_lds_reads`] keeps them.
+    latched: bool,
     /// Index of the instruction being lowered in its IR block.
     cur_inst: usize,
     /// With `exchange` and [`with_made`]: the values made of scalars alone and the first-lane
@@ -1183,16 +1197,54 @@ pub(super) fn branches_around(st: &Structured, needs: &[usize]) -> Option<Vec<us
 
 /// [`branches_around`] for the program being emitted: with `by_hash::ALIKE`, the branches
 /// at which lanes may part are those [`super::alike`] finds.
+#[allow(dead_code)]
 pub(super) fn branches_around_of(
     p: &Program,
     st: &Structured,
     res: &crate::resource::Resources,
     needs: &[usize],
 ) -> Option<Vec<usize>> {
-    if super::by_hash::current_lowering().alike {
-        return super::alike::find(p, st, &res.waterfall.reads)?.branches_around(p, st, needs);
+    branches_and_latches(p, st, res, needs).map(|(out, _)| out)
+}
+
+/// [`branches_around_of`], and of them the tests of loops each lane leaves on its own that
+/// only [`own_latches`] names ([`Structured::latched`]).
+pub(super) fn branches_and_latches(
+    p: &Program,
+    st: &Structured,
+    res: &crate::resource::Resources,
+    needs: &[usize],
+) -> Option<(Vec<usize>, Vec<usize>)> {
+    let mut out = if super::by_hash::current_lowering().alike {
+        super::alike::find(p, st, &res.waterfall.reads)?.branches_around(p, st, needs)?
+    } else {
+        branches_around(st, needs)?
+    };
+    let mut added = Vec::new();
+    for d in own_latches(st, needs) {
+        if !out.contains(&d) {
+            out.push(d);
+            added.push(d);
+        }
     }
-    branches_around(st, needs)
+    Some((out, added))
+}
+
+/// The blocks of `needs` that are the test of a loop each lane leaves on its own
+/// ([`own_loop_tests`]) and whose branch has a known wave-wide meaning
+/// ([`Structured::wave_any`]). Taken wave-wide it is the console's latch: the whole wave
+/// goes around while some lane of its 64 is left, the lanes that left carried along with
+/// their EXEC bit clear, so both host waves pass the test, and every meeting in it,
+/// equally often (`R15 4fb8a34` avjk Fix A).
+pub(super) fn own_latches(st: &Structured, needs: &[usize]) -> Vec<usize> {
+    let Some(tests) = own_loop_tests(st) else {
+        return Vec::new();
+    };
+    needs
+        .iter()
+        .copied()
+        .filter(|&b| tests.get(b).copied().unwrap_or(false) && st.wave_any.get(b).copied().flatten().is_some())
+        .collect()
 }
 
 /// Whether a refusal is of code that needs every lane of the wave where it stands (two host
@@ -2269,13 +2321,34 @@ pub fn set_host_amd(amd: bool) {
 
 /// Whether the host GPU is AMD's ([`set_host_amd`]).
 pub fn host_is_amd() -> bool {
+    #[cfg(test)]
+    if let Some(amd) = TEST_HOST_AMD.get() {
+        return amd;
+    }
     HOST_AMD.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether a pixel shader's non-marked heap index is scalarized with `WaveReadLaneFirst`
+/// before `createHandleFromHeap`: on by default on every AMD host (`R21 9985d21`), off on
+/// NVIDIA/Intel; `LARP_HEAP_FIRST_LANE=0|1` overrides.
+pub fn heap_first_lane() -> bool {
+    match std::env::var("LARP_HEAP_FIRST_LANE").ok().as_deref().map(str::trim) {
+        Some(v) if v.eq_ignore_ascii_case("1") || v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("true") => true,
+        Some(v) if v.eq_ignore_ascii_case("0") || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false") => false,
+        _ => host_is_amd(),
+    }
+}
+
+/// Whether the current thread is lowering a lane-pairs program.
+pub(super) fn in_lane_pairs() -> bool {
+    LANE_PAIRS.get()
 }
 
 #[cfg(test)]
 thread_local! {
     pub(super) static TEST_USER_ZERO: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     pub(super) static TEST_HOST_NVIDIA: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    pub(super) static TEST_HOST_AMD: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 /// Whether the host GPU is NVIDIA's: its graphics stages add `USER_ZERO` to user-data rows (#2811).
@@ -2783,6 +2856,7 @@ impl<'a> Lower<'a> {
         let mut lds_left = LdsLeft::default();
         // a console wave64 program in two host waves of 32 (`exchange`)
         let mut exchange: Option<(u32, bool, Vec<bool>)> = None;
+        let mut own_tests: Vec<bool> = Vec::new();
         // a console wave64 program in host waves of 32: the LDS dword of `wave_base`'s counter
         let mut halves: Option<u32> = None;
         // by hash: the blocks every lane runs are those the whole console wave reaches together
@@ -2864,33 +2938,29 @@ impl<'a> Lower<'a> {
                             })
                         };
                         let split = s.lds_dwords > 0 && group > 32;
-                        let mut lds_ok = !split || within(&all);
                         // A barrier is passed by every thread of the group, each time: not so
                         // in the test of a loop each lane leaves on its own, which the lanes
-                        // pass a different number of times ([`own_loop_tests`]) – a thread
-                        // that left early would wait at the barrier behind the loop while the
-                        // others wait at this one, and from there on the group's barriers are
-                        // no longer the same ones for all (CS_SortRayTiles, a1bf269d5b19f025:
-                        // its four loops over a thread's share of the tile list, `ds_add_u32`
-                        // and `ds_add_rtn_u32` in them; on an RTX 5090 tiles drop out of the
-                        // list whenever the host waves of the group go around a different
-                        // number of times). For the accesses' barriers such a block counts
-                        // with those only some lanes run: the waves meet before the loop and
-                        // behind it ([`lds_meetings`]), as the console has no barrier in the
-                        // loop either. Where that cannot keep the order (a read and a write
-                        // in the loop) the accesses keep their barriers as before.
+                        // pass a different number of times ([`own_loop_tests`]). Where a read
+                        // and write share such a loop, a barrier in the test hangs when host
+                        // waves iterate differently (Xid 109 / TDR); count it among non-uniform
+                        // blocks so its loop exit is taken wave-wide (`need`, `structure_wide`).
                         let tests = own_loop_tests(x.st).unwrap_or_default();
                         let once: Vec<bool> = all
                             .iter()
                             .enumerate()
                             .map(|(b, &a)| a && !tests.get(b).copied().unwrap_or(false))
                             .collect();
+                        let mut lds_ok = !split || within(&once);
+                        let lds_in_tests = p.blocks.iter().enumerate().any(|(b, blk)| {
+                            tests.get(b).copied().unwrap_or(false) && blk.insts.iter().any(lds)
+                        });
                         if split && !own_barriers && !within(&once) {
                             let lane = half_lane(p, x.native);
                             if let Some(meet) = lds_meetings(p, x.st, &once, lane) {
-                                lds_meet = Some((once, meet));
+                                lds_meet = Some((once.clone(), meet));
                                 lds_ok = true;
-                            } else if !lds_ok
+                            } else if !within(&all)
+                                && !lds_in_tests
                                 && let Some(meet) = lds_meetings(p, x.st, &all, lane)
                             {
                                 lds_meet = Some((all.clone(), meet));
@@ -2898,10 +2968,11 @@ impl<'a> Lower<'a> {
                             }
                         }
                         if !lds_ok && !own_barriers {
-                            // (the blocks whose LDS accesses not every lane runs: with the
-                            // branches around them taken wave-wide they get their barriers)
+                            // (the blocks whose LDS accesses not every lane runs, a loop's
+                            // test included: with the branches around them taken wave-wide
+                            // they get their barriers)
                             for (b, blk) in p.blocks.iter().enumerate() {
-                                if !all.get(b).copied().unwrap_or(false) && blk.insts.iter().any(lds) {
+                                if !once.get(b).copied().unwrap_or(false) && blk.insts.iter().any(lds) {
                                     need(b);
                                 }
                             }
@@ -2910,9 +2981,6 @@ impl<'a> Lower<'a> {
                             wave = 32;
                             split_lds = s.lds_dwords > 0 && group > 32 && !own_barriers;
                             if split_lds {
-                                // (over the blocks the accesses' meetings were placed by: with
-                                // `lds_meet`, its own, which leave out the tests of loops each
-                                // lane leaves on its own)
                                 let (blocks, meet) = match &lds_meet {
                                     Some((blocks, meet)) => (&blocks[..], Some(&meet[..])),
                                     None => (&all[..], None),
@@ -2923,7 +2991,8 @@ impl<'a> Lower<'a> {
                                 // lanes 32..63 are the other host wave: masks, lane reads and lane
                                 // numbers go through two exchange dwords past the program's LDS
                                 // (none for host waves on their own, which exchange nothing)
-                                exchange = Some((s.lds_dwords, group <= 32, all));
+                                exchange = Some((s.lds_dwords, group <= 32, once));
+                                own_tests = tests.iter().zip(&all).map(|(&t, &a)| t && a).collect();
                                 if !own_barriers {
                                     s.lds_dwords += 2 * group.div_ceil(64);
                                 }
@@ -3061,6 +3130,7 @@ impl<'a> Lower<'a> {
                 .map(|d| ((d.site, d.role == Role::Sampler), &d.source))
                 .collect(),
             scalar: x.res.scalar.iter().copied().collect(),
+            int_entries: None,
             exports: x.io.exports.iter().map(|e| (e.site, e)).collect(),
             interps: {
                 let mut m: HashMap<Site, &Interp> = x.io.interps.iter().map(|(s, i)| (*s, i)).collect();
@@ -3107,6 +3177,7 @@ impl<'a> Lower<'a> {
             lane_batch: HashMap::new(),
             own_bits,
             exchange,
+            own_tests,
             clane: None,
             pair: None,
             halves,
@@ -3140,6 +3211,7 @@ impl<'a> Lower<'a> {
             made: HashMap::new(),
             made_phis: Vec::new(),
             unguarded: false,
+            latched: x.st.latched,
             cur_inst: 0,
             scalars,
             free: HashMap::new(),
@@ -7375,7 +7447,7 @@ impl<'a> Lower<'a> {
         // that every lane walks to the barriers, which puts many lanes there outside EXEC:
         // for the programs named ([`with_idle_lds_reads`]) they read dword 0 instead.
         let idle = match guard {
-            Some(g) if IDLE_LDS_READS.get() && name.starts_with("ds_read") => Some(g),
+            Some(g) if (IDLE_LDS_READS.get() || self.latched) && name.starts_with("ds_read") => Some(g),
             _ => None,
         };
         // shortcut: LDS addresses are taken as dword-aligned and in bounds
@@ -9706,10 +9778,14 @@ impl<'a> Lower<'a> {
         // never enter it, as [`super::widen`] says)
         let wave = if self.x.native.wave64 { 64 } else { 32 };
         let whole = self.whole_blocks();
+        // Not on an AMD host: AMD's D3D12 shader compiler (`amdxc64.dll`) crashes on what
+        // wave-wide widening makes of such a program (larp-amd #348, R21 9985d21), whereas the
+        // per-lane `NonUniformResourceIndex` form compiles and runs cleanly on RDNA 2/3/4.
         let widenable = matches!(self.x.native.io, StageIo::Cs(cs) if cs.threads.iter().product::<u32>() <= wave)
             && !(self.x.native.wave64 && host_uses_wave32())
             && !LANE_PAIRS.get()
             && !LOCAL_WAVES.get()
+            && !host_is_amd()
             && whole.is_some();
         if !widenable || SPLIT_JOINS.get() {
             return Ok(true);
@@ -11633,6 +11709,12 @@ impl<'a> Lower<'a> {
                 let halves = self.exchange.as_ref().is_some_and(|e| !e.1) && !self.local;
                 let r = if halves && !alike {
                     if !self.all_lanes(self.cur_ir) {
+                        if self.own_tests.get(self.cur_ir).copied().unwrap_or(false) {
+                            // (in the test of a loop each lane leaves on its own the halves
+                            // part: the loop's exit is to be taken wave-wide, `need`)
+                            need(self.cur_ir);
+                            return Err("a lane read where not every lane runs");
+                        }
                         // shortcut: this takes the host wave's own first lane, exact when
                         // the value is the same in every lane of the console wave (the
                         // ray-tracing builder's scans read a sum of scalars this way, inside
@@ -13652,7 +13734,7 @@ impl<'a> Lower<'a> {
         if uav && op != 66 {
             return Err("sampling a UAV");
         }
-        let int_load = !sample && !*d16 && self.image_load_read_as_int(inst);
+        let int_load = !sample && !*d16 && self.image_read_as_int(inst, src);
         let load_props = if int_load {
             (kind | if uav { 0x1000 } else { 0 }, 0x405)
         } else {
@@ -14176,6 +14258,57 @@ impl<'a> Lower<'a> {
             self.write(inst, Reg::V(reg + k as u8), x, guard);
         }
         Ok(())
+    }
+
+    /// The table entry an image's descriptor is read from, when the program
+    /// reads it at a constant place: the root parameter and the byte of the
+    /// descriptor's first dword there.
+    fn image_entry(&self, src: &Source) -> Option<(usize, u32)> {
+        let Source::Loaded { load, first } = src else {
+            return None;
+        };
+        let a = self.scalar.get(load)?;
+        if a.dynamic.is_some() || a.param == CODE || a.param == MEMORY {
+            return None;
+        }
+        Some((a.param, a.offset.wrapping_add(4 * u32::from(*first))))
+    }
+
+    /// Whether `inst` reads its view as integer: its own uses say so
+    /// ([`Self::image_load_read_as_int`]), or another `image_load` of the same
+    /// constant table entry does (consistent integer typing across loads from
+    /// the same `UINT` view; `R15 c24d81b`).
+    fn image_read_as_int(&mut self, inst: &Inst, src: &Source) -> bool {
+        if self.image_load_read_as_int(inst) {
+            return true;
+        }
+        if !matches!(inst.name(), "image_load" | "image_load_mip") {
+            return false;
+        }
+        let Some(entry) = self.image_entry(src) else {
+            return false;
+        };
+        if self.int_entries.is_none() {
+            let p = self.x.p;
+            let mut set = HashSet::new();
+            for (b, block) in p.blocks.iter().enumerate() {
+                for (i, u) in block.insts.iter().enumerate() {
+                    if !matches!(u.name(), "image_load" | "image_load_mip") {
+                        continue;
+                    }
+                    let Some(s) = self.descriptors.get(&((b, i), false)).copied() else {
+                        continue;
+                    };
+                    if let Some(e) = self.image_entry(s)
+                        && self.image_load_read_as_int(u)
+                    {
+                        set.insert(e);
+                    }
+                }
+            }
+            self.int_entries = Some(set);
+        }
+        self.int_entries.as_ref().is_some_and(|s| s.contains(&entry))
     }
 
     /// Whether `inst` is an `image_load`/`image_load_mip` (non-d16) whose

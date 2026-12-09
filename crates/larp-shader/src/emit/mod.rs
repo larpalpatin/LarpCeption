@@ -102,7 +102,7 @@ mod bitcode;
 #[cfg(test)]
 mod buffer_tests;
 pub(crate) mod by_hash;
-pub use by_hash::{code_key, rules_for};
+pub use by_hash::{code_key, rules_for, set_host_nvidia_windows};
 pub mod sites;
 mod container;
 mod counted;
@@ -129,7 +129,8 @@ pub use interphigh::{
     InterpHigh, interp_high_half, interp_high_half_setting, summary as interp_high_half_summary,
 };
 pub use lower::{
-    host_is_amd, host_nvidia, host_uses_wave32, set_host_amd, set_host_max_wave, set_host_nvidia,
+    heap_first_lane, host_is_amd, host_nvidia, host_uses_wave32, set_host_amd, set_host_max_wave,
+    set_host_nvidia,
 };
 pub use rect::rect_list_gs;
 pub use shader::{
@@ -816,12 +817,12 @@ fn emit_forms(
             if native.stage == HwStage::Cs && what == lower::LANE_MASK =>
         {
             let initial_needs = lower::take_needs();
-            let initial_wide = if initial_needs.is_empty() {
-                Vec::new()
+            let (initial_wide, initial_latched) = if initial_needs.is_empty() {
+                (Vec::new(), Vec::new())
             } else {
-                lower::branches_around_of(p, st, res, &initial_needs).unwrap_or_default()
+                lower::branches_and_latches(p, st, res, &initial_needs).unwrap_or_default()
             };
-            let again = widen_with(c, native, p, false, initial_wide);
+            let again = widen_with(c, native, p, false, initial_wide, initial_latched);
             match again {
                 Ok(_) => again,
                 // (a descriptor joined after a per-lane skip: each lane's own, non-uniform,
@@ -884,7 +885,7 @@ fn widen(
     p: &ir::Program,
     per_lane_resources: bool,
 ) -> Result<(HostShader, Option<u32>), ShaderError> {
-    widen_with(c, native, p, per_lane_resources, Vec::new())
+    widen_with(c, native, p, per_lane_resources, Vec::new(), Vec::new())
 }
 
 fn widen_with(
@@ -893,6 +894,7 @@ fn widen_with(
     p: &ir::Program,
     per_lane_resources: bool,
     initial_wide: Vec<usize>,
+    initial_latched: Vec<usize>,
 ) -> Result<(HostShader, Option<u32>), ShaderError> {
     const NOT: ShaderError = ShaderError::Unsupported {
         offset: 0,
@@ -905,6 +907,7 @@ fn widen_with(
         _ => return Err(NOT),
     }
     let mut wide: std::collections::HashSet<usize> = initial_wide.into_iter().collect();
+    let mut latched: std::collections::HashSet<usize> = initial_latched.into_iter().collect();
     let per_lane = if per_lane_resources {
         let st = structure::structure(p)?;
         Some(resource::track(p, &native.layout, native.stage, Some(&st))?)
@@ -912,7 +915,8 @@ fn widen_with(
         None
     };
     loop {
-        let st = structure::structure_wide(p, &wide)?;
+        let mut st = structure::structure_wide(p, &wide)?;
+        st.latched = wide.iter().any(|b| latched.contains(b));
         let io = io::raise(p, native)?;
         let tracked;
         let res = match &per_lane {
@@ -948,8 +952,8 @@ fn widen_with(
             WIDENED.set(wide.len());
             return r;
         }
-        let more: Vec<usize> = lower::branches_around_of(p, &st, res, &needs)
-            .unwrap_or_default()
+        let (more, added) = lower::branches_and_latches(p, &st, res, &needs).unwrap_or_default();
+        let more: Vec<usize> = more
             .into_iter()
             .filter(|b| !wide.contains(b))
             .collect();
@@ -958,6 +962,7 @@ fn widen_with(
             WIDENED.set(wide.len());
             return r;
         }
+        latched.extend(added);
         wide.extend(more);
     }
 }

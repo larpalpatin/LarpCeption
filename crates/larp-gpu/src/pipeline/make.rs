@@ -1973,6 +1973,9 @@ fn say_drained() {
 /// shader compiler on RX 9060 XT / 9070 XT (RDNA 3/4). Skipped automatically
 /// on AMD GPUs unless `LARP_AMD_GLASS_PREPASS=1`.
 const AMD_GLASS_PREPASS: &str = "cad3ecfdcdcf2a7d";
+/// Explosion mesh shader that triggers AMD Windows driver TDR (`0x887A0006`)
+/// on RDNA 3/4 GPUs. Skipped on native Windows AMD unless `LARP_AMD_LEAVE_OUT=off`.
+const AMD_EXPLOSION_MESH: &str = "06a8af4c912176a2";
 
 /// Parses `LARP_LEAVE_OUT` hashes (with an optional `0x` prefix) and invalid entries.
 fn parse_leave_out(value: Option<&str>) -> (Vec<String>, Vec<String>) {
@@ -2026,12 +2029,30 @@ fn amd_glass_left_out(shaders: &[Arc<Shader>]) -> bool {
     is_amd && shaders.iter().any(|s| s.hash.eq_ignore_ascii_case(AMD_GLASS_PREPASS))
 }
 
+fn amd_explosion_left_out(shaders: &[Arc<Shader>]) -> bool {
+    static KEEP: OnceLock<bool> = OnceLock::new();
+    if *KEEP.get_or_init(|| {
+        std::env::var("LARP_AMD_LEAVE_OUT")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+    }) {
+        return false;
+    }
+    static IS_AMD_WIN: OnceLock<bool> = OnceLock::new();
+    let is_amd_win = *IS_AMD_WIN
+        .get_or_init(|| !crate::host::on_wine() && crate::host::host().is_some_and(|h| h.is_amd()));
+    is_amd_win && shaders.iter().any(|s| s.hash.eq_ignore_ascii_case(AMD_EXPLOSION_MESH))
+}
+
 fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
     if !leave_out().is_empty() && shaders.iter().any(|s| leave_out().contains(&s.hash)) {
         return Some("named in LARP_LEAVE_OUT");
     }
     if amd_glass_left_out(shaders) {
         return Some("AMD amdxc64 breakable-glass prepass crash workaround (LARP_AMD_GLASS_PREPASS=1 keeps it)");
+    }
+    if amd_explosion_left_out(shaders) {
+        return Some("AMD Windows RDNA 3/4 explosion mesh TDR workaround (LARP_AMD_LEAVE_OUT=off keeps it)");
     }
     None
 }

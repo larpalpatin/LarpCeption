@@ -2090,8 +2090,9 @@ struct Picks {
     /// `spans_vec` maintained incrementally in O(1) via `Span::vec_idx`.
     spans: crate::host::FastMap<usize, Span>,
     spans_vec: Vec<(std::sync::Arc<crate::shadow::Shadow>, u64, u64)>,
-    spans_cache: std::sync::Arc<Vec<(std::sync::Arc<crate::shadow::Shadow>, u64, u64)>>,
-    spans_dirty: bool,
+    /// Cached flat snapshot of all spans; cleared to `None` immediately on any
+    /// invalidation so removed `Arc<Shadow>`s are dropped at once (#4726).
+    spans_cache: Option<std::sync::Arc<Vec<(std::sync::Arc<crate::shadow::Shadow>, u64, u64)>>>,
     /// Sharded copy-on-write tracking for `owned` copies so `held_snapshot()`
     /// rebuilds only modified buckets (~1/64 of spans) on add/remove and does
     /// 1 `Arc::clone` when membership is unchanged.
@@ -2120,8 +2121,7 @@ impl Default for Picks {
             by_watch: Default::default(),
             spans: Default::default(),
             spans_vec: Vec::new(),
-            spans_cache: Default::default(),
-            spans_dirty: false,
+            spans_cache: None,
             #[cfg(not(feature = "diagnostics"))]
             owned_buckets: std::array::from_fn(|_| Default::default()),
             #[cfg(not(feature = "diagnostics"))]
@@ -2243,7 +2243,7 @@ impl Picks {
             }
         }
         self.views += 1;
-        self.spans_dirty = true;
+        self.spans_cache = None;
     }
 
     fn remove_span_ref(&mut self, shadow: &std::sync::Arc<crate::shadow::Shadow>, from: u64, to: u64) {
@@ -2283,7 +2283,7 @@ impl Picks {
                 }
             }
             self.views -= 1;
-            self.spans_dirty = true;
+            self.spans_cache = None;
         }
         if let Some(idx) = removed_idx {
             self.spans_vec.swap_remove(idx);
@@ -2377,7 +2377,7 @@ impl Picks {
                                 self.non_owned_dirty = true;
                             }
                         }
-                        self.spans_dirty = true;
+                        self.spans_cache = None;
                     }
                 }
                 (old_c, new_c) => {
@@ -3342,11 +3342,13 @@ impl State {
         self.depth_state = DEPTH_WRITE;
         let dsv = self.depth_view.and_then(|record| {
             let texture = crate::resource::host_resource(record.resource)?;
+            let depth_desc = record.depth_desc();
+            let handle = host.dsv(texture, depth_desc.as_ref())?;
             self.depth = record.resource as usize;
-            self.depth_state = depth_state(texture, record.depth_desc().as_ref());
+            self.depth_state = depth_state(texture, depth_desc.as_ref());
             #[cfg(feature = "diagnostics")]
             crate::capture::note_target(record.resource);
-            Some(host.dsv(texture, record.depth_desc().as_ref()))
+            Some(handle)
         });
         self.targets_key = self.targets.iter().fold(self.depth as u64, |key, &t| key.rotate_left(17) ^ t as u64) << 2 | 2;
         // SAFETY: an open list; the views were just made.
@@ -3929,13 +3931,16 @@ impl State {
                 && c.table_writes == crate::tablefill::any_writes()
                 && c.frame == crate::frame::current()
             {
-                if let Some(bias) = p.depth_bias
-                    && self.host_depth_bias != Some(bias)
-                    && let Some(list9) = list.list9.as_ref()
-                {
-                    // SAFETY: the bound PSO was created with dynamic depth bias on this device.
-                    unsafe { list9.RSSetDepthBias(bias[0], bias[1], bias[2]) };
-                    self.host_depth_bias = Some(bias);
+                if let Some(bias) = p.depth_bias {
+                    if self.host_depth_bias != Some(bias)
+                        && let Some(list9) = list.list9.as_ref()
+                    {
+                        // SAFETY: the bound PSO was created with dynamic depth bias on this device.
+                        unsafe { list9.RSSetDepthBias(bias[0], bias[1], bias[2]) };
+                        self.host_depth_bias = Some(bias);
+                    }
+                } else {
+                    self.host_depth_bias = None;
                 }
                 let cur_gen = self.consts_gen[ci];
                 if c.consts_gen != cur_gen {
@@ -4965,16 +4970,19 @@ impl State {
             }
             (len, bytes)
         } else {
-            if picks.spans_dirty {
-                let rebuilt: Vec<(std::sync::Arc<crate::shadow::Shadow>, u64, u64)> = picks
-                    .spans
-                    .values()
-                    .filter_map(|span| Some((span.shadow.clone(), *span.from.keys().next()?, *span.to.keys().next_back()?)))
-                    .collect();
-                picks.spans_cache = std::sync::Arc::new(rebuilt);
-                picks.spans_dirty = false;
-            }
-            let spans = std::sync::Arc::clone(&picks.spans_cache);
+            let spans = match picks.spans_cache.as_ref() {
+                Some(cached) => std::sync::Arc::clone(cached),
+                None => {
+                    let rebuilt: Vec<(std::sync::Arc<crate::shadow::Shadow>, u64, u64)> = picks
+                        .spans
+                        .values()
+                        .filter_map(|span| Some((span.shadow.clone(), *span.from.keys().next()?, *span.to.keys().next_back()?)))
+                        .collect();
+                    let arc = std::sync::Arc::new(rebuilt);
+                    picks.spans_cache = Some(std::sync::Arc::clone(&arc));
+                    arc
+                }
+            };
             drop(kept);
             let bytes: u64 = if tracing::enabled!(tracing::Level::DEBUG) {
                 spans.iter().map(|s| s.2 - s.1).sum()

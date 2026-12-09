@@ -1571,14 +1571,36 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     let (color, depth, vectors, exposure, out) =
         (resource(0x18), resource(0x48), resource(0x78), resource(0xA8), resource(0x138));
     let mut jitter: [f32; 2] = [read(desc, 0x168), read(desc, 0x16C)];
+    // Sanitize non-finite inputs before DLSS evaluation so a single NaN/Inf
+    // cannot poison temporal history (pink/white artifact blobs).
+    for j in &mut jitter {
+        if !j.is_finite() {
+            *j = 0.0;
+        }
+    }
     if ctx.fsr.is_none() && NGX.get().is_some_and(|ngx| ngx.negate_jitter) {
         jitter = [-jitter[0], -jitter[1]];
     }
-    let scale: [f32; 2] = [read(desc, 0x170), read(desc, 0x174)];
+    let mut scale: [f32; 2] = [read(desc, 0x170), read(desc, 0x174)];
+    for s in &mut scale {
+        if !s.is_finite() || *s == 0.0 {
+            *s = 1.0;
+        }
+    }
     let render: [u32; 2] = [read(desc, 0x178), read(desc, 0x17C)];
     let upscale: [u32; 2] = [read(desc, 0x180), read(desc, 0x184)];
-    let frame_ms: f32 = read(desc, 0x190);
-    let pre_exposure: f32 = read(desc, 0x194);
+    let raw_frame_ms: f32 = read(desc, 0x190);
+    let frame_ms: f32 = if raw_frame_ms.is_finite() && raw_frame_ms >= 0.0 {
+        raw_frame_ms
+    } else {
+        16.667
+    };
+    let raw_pre_exposure: f32 = read(desc, 0x194);
+    let pre_exposure: f32 = if raw_pre_exposure.is_finite() && raw_pre_exposure > 0.0 {
+        raw_pre_exposure
+    } else {
+        1.0
+    };
     let reset = read::<u8>(desc, 0x198) != 0;
     let dispatch_flags: u32 = read(desc, 0x1AC);
     if dispatch_flags != 0 && ctx.fsr.is_none() {

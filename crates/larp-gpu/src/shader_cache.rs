@@ -80,6 +80,7 @@ fn build() -> &'static [u8; 32] {
             u8::from(larp_shader::emit::host_nvidia()),
             u8::from(larp_shader::emit::host_is_amd()),
             u8::from(larp_shader::emit::host_native_16bit()),
+            u8::from(larp_shader::emit::heap_first_lane()),
         ]);
         // So are the switches a translation reads: without them here a
         // run with a translator switch set is served the translations an

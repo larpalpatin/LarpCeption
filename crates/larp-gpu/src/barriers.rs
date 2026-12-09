@@ -98,6 +98,7 @@ const SYNC_RENDER_TARGET: u32 = 0x40;
 const SYNC_COMPUTE_SHADING: u32 = 0x80;
 const SYNC_RAYTRACING: u32 = 0x100;
 pub(crate) const SYNC_COPY: u32 = 0x200;
+const SYNC_SPLIT: u32 = 0x8000_0000;
 const SYNC_RESOLVE: u32 = 0x400;
 pub(crate) const SYNC_EXECUTE_INDIRECT: u32 = 0x800;
 pub(crate) const SYNC_ALL_SHADING: u32 = 0x1000;
@@ -237,7 +238,14 @@ fn side(layout: u32, access: u32, sync: u32, depth_unordered: bool) -> (u32, u32
     // access.)
     let with_copy = |sync: u32| if sync & SYNC_ALL != 0 || sync == SYNC_NONE { sync } else { sync | SYNC_COPY };
     let (layout, access, sync) = match layout {
-        LAYOUT_DISPLAYED => (LAYOUT_COMMON, ACCESS_COMMON, SYNC_ALL),
+        LAYOUT_DISPLAYED => {
+            if access == ACCESS_NO_ACCESS {
+                (LAYOUT_COMMON, ACCESS_NO_ACCESS, sync)
+            } else {
+                let sync = if sync == SYNC_SPLIT { SYNC_SPLIT } else { SYNC_ALL };
+                (LAYOUT_COMMON, ACCESS_COMMON, sync)
+            }
+        }
         LAYOUT_UNORDERED_ACCESS if depth_unordered => {
             if access == ACCESS_NO_ACCESS {
                 (LAYOUT_COMMON, access, sync)

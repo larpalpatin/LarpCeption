@@ -589,7 +589,10 @@ impl Instruction {
                     }
                 }
                 let vdst = w0 & 0xFF;
-                v.dst = Some(if compare {
+                // GFX10 compares into EXEC write EXEC alone, whatever SDST holds (#2068).
+                v.dst = Some(if name.starts_with("v_cmpx") {
+                    scalar(EXEC, lanes)
+                } else if compare {
                     scalar(vdst as u8, lanes)
                 } else {
                     valu_dst(name, vdst, dst_n)

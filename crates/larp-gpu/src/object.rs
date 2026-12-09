@@ -137,6 +137,65 @@ pub(crate) fn release_boxed<T>(this: This) -> u32 {
     release_boxed_held::<T, ()>(this, || ())
 }
 
+/// Quarantine slot holding a dropped `Box<T>`'s raw allocation so the allocator
+/// does not immediately reuse a freed `Resource` pointer address while stale
+/// title code may still hold a dangling reference (`b3oi`).
+struct QuarantinedAlloc {
+    ptr: *mut u8,
+    layout: std::alloc::Layout,
+}
+// SAFETY: the allocation has already been dropped in place and has no live readers.
+unsafe impl Send for QuarantinedAlloc {}
+
+impl Drop for QuarantinedAlloc {
+    fn drop(&mut self) {
+        if self.layout.size() > 0 {
+            // SAFETY: `ptr` was allocated by the global allocator for `Box<T>` with `layout`.
+            unsafe { std::alloc::dealloc(self.ptr, self.layout) };
+        }
+    }
+}
+
+const QUARANTINE_SLOTS: usize = 8192;
+static RESOURCE_QUARANTINE: Mutex<std::collections::VecDeque<QuarantinedAlloc>> =
+    Mutex::new(std::collections::VecDeque::new());
+
+/// Like [`release_boxed`], but runs `T`'s destructor immediately while keeping
+/// the backing raw heap address out of allocator reuse for [`QUARANTINE_SLOTS`]
+/// releases so a stale title pointer cannot alias an unrelated new `Resource`.
+pub(crate) fn release_boxed_quarantined<T>(this: This) -> u32 {
+    // SAFETY: `this` is the header of a boxed `T`.
+    let refs = &unsafe { &*this }.refs;
+    match refs.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1)) {
+        Ok(1) => {
+            let addr = this as usize;
+            if PRIVATE_LEN.load(Ordering::Acquire) != 0 {
+                remove_private_data(addr);
+            }
+            if NAMED_LEN.load(Ordering::Acquire) != 0 {
+                remove_title_name(addr);
+            }
+            let raw = this.cast_mut().cast::<T>();
+            // SAFETY: that was the last reference to a `Box<T>`. Drop `T` in place
+            // now (releasing COM/GPU handles immediately), then park the raw slot.
+            unsafe { std::ptr::drop_in_place(raw) };
+            let layout = std::alloc::Layout::new::<T>();
+            if layout.size() > 0 {
+                let evicted = {
+                    let mut q = RESOURCE_QUARANTINE.lock().unwrap_or_else(|e| e.into_inner());
+                    let old = if q.len() >= QUARANTINE_SLOTS { q.pop_front() } else { None };
+                    q.push_back(QuarantinedAlloc { ptr: raw.cast::<u8>(), layout });
+                    old
+                };
+                drop(evicted);
+            }
+            0
+        }
+        Ok(n) => n - 1,
+        Err(_) => 0,
+    }
+}
+
 /// [`release_boxed`] for an object that others find by its address in a
 /// list of their own: at the last reference, and only then, `hold` is
 /// called before the object is freed and what it returns is dropped after

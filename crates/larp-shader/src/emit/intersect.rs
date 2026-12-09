@@ -356,6 +356,7 @@ impl<'a> Lower<'a> {
             self.s.m.f32(f32::INFINITY.to_bits()),
             self.s.m.f32(0),
         );
+        let far_slack = self.s.m.f32(bvh::FAR_SLACK.to_bits());
         let mut ids = [none; 4];
         let mut distances = [infinity; 4];
         for n in 0..4 {
@@ -373,6 +374,12 @@ impl<'a> Lower<'a> {
             let enter = self.binary(35, enter, near[2]);
             let leave = self.binary(36, far[0], far[1]);
             let leave = self.binary(36, leave, far[2]);
+            // Push out the far end by `bvh::FAR_SLACK` of its size so a grazing
+            // ray that meets the box is not lost to single-precision rounding
+            // (`bvh::box_entry` is this test on the CPU, op for op).
+            let size = self.unary(6, leave);
+            let slack = self.s.m.bin(c, Bin::Mul, size, far_slack);
+            let leave = self.s.m.bin(c, Bin::Add, leave, slack);
             let from = self.binary(35, enter, fzero);
             // Ordered compares: a NaN anywhere is a miss.
             let through = self.s.m.cmp(c, pred::OGE, leave, from);

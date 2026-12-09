@@ -125,17 +125,38 @@ impl<'a> Lower<'a> {
         let gate = self.begin_guarded(guard);
         let c = self.cur;
         let (valid, tmin) = self.ray_valid(tmin, clamp_tmin, tmax, origin, direction);
-        let (trace, walk, done, join) =
-            (self.s.m.new_block(), self.s.m.new_block(), self.s.m.new_block(), self.s.m.new_block());
+        let (trace, walk, abort, done, join) = (
+            self.s.m.new_block(),
+            self.s.m.new_block(),
+            self.s.m.new_block(),
+            self.s.m.new_block(),
+            self.s.m.new_block(),
+        );
         self.s.m.terminate(c, Term::CondBr(valid, trace, join));
         let flags = self.s.m.i32(site.flags | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES);
         let rq = self.s.op(trace, "allocateRayQuery", Attr::NoUnwind, i32t, 178, &[flags]);
         let mask = self.s.m.i32(site.mask);
         emit_trace_ray_inline(&mut self.s, trace, rq, handle, flags, mask, origin, tmin, direction, tmax);
         self.s.m.terminate(trace, Term::Br(walk));
-        // Every candidate is an opaque triangle: nothing to decide between the steps.
+        // Cap `rayQuery_Proceed` iterations so degenerate/overlapping BVHs cannot hang the GPU past TDR.
+        // Calling `rayQuery_Abort` once the cap is reached makes the next `Proceed()` return `false`
+        // per DXR 1.1, finalizing `Committed*()` with the closest hit committed so far.
+        const RAY_QUERY_PROCEED_CAP: u32 = 512;
+        let iter = self.s.m.phi(walk, i32t);
         let more = self.s.op(walk, "rayQuery_Proceed.i1", Attr::NoUnwind, i1, 180, &[rq]);
-        self.s.m.terminate(walk, Term::CondBr(more, walk, done));
+        let op_latch = self.s.m.new_block();
+        let op_back = self.s.m.new_block();
+        self.s.m.terminate(walk, Term::CondBr(more, op_latch, done));
+        let k0 = self.s.m.i32(0);
+        let k1 = self.s.m.i32(1);
+        let k_cap = self.s.m.i32(RAY_QUERY_PROCEED_CAP);
+        let next_iter = self.s.m.bin(op_latch, Bin::Add, iter, k1);
+        let at_cap = self.s.m.cmp(op_latch, pred::UGE, next_iter, k_cap);
+        self.s.m.terminate(op_latch, Term::CondBr(at_cap, abort, op_back));
+        self.s.op(abort, "rayQuery_Abort", Attr::NoUnwind, self.s.t.void, 181, &[rq]);
+        self.s.m.terminate(abort, Term::Br(op_back));
+        self.s.m.terminate(op_back, Term::Br(walk));
+        self.s.m.set_phi(iter, vec![(k0, trace), (next_iter, op_back)]);
         let status = self.s.op(done, "rayQuery_StateScalar.i32", Attr::ReadOnly, i32t, 184, &[rq]);
         // (COMMITTED_TRIANGLE_HIT)
         let one = self.s.m.i32(1);

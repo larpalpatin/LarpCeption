@@ -641,6 +641,53 @@ pub(crate) fn view_format(this: This) -> Option<u32> {
     (format != own && format != target_format(own)).then_some(own)
 }
 
+/// Exact default RTV (`depth == false`) or DSV (`depth == true`) description words
+/// for a typeless host copy when the title passed `pDesc == NULL` (`R21 ef166ce`).
+pub(crate) fn default_target_view_words(this: This, depth: bool) -> Option<[u32; 6]> {
+    let own = view_format(this)?;
+    let d = &resource(this).desc;
+    let slices = u32::from(d.depth_or_array_size).max(1);
+    let msaa = d.sample_count > 1;
+    if depth {
+        match d.dimension {
+            2 => Some(if slices > 1 {
+                [own, 2, 0, 0, 0, slices]
+            } else {
+                [own, 1, 0, 0, 0, 0]
+            }),
+            3 => Some(if msaa && slices > 1 {
+                [own, 6, 0, 0, slices, 0]
+            } else if msaa {
+                [own, 5, 0, 0, 0, 0]
+            } else if slices > 1 {
+                [own, 4, 0, 0, 0, slices]
+            } else {
+                [own, 3, 0, 0, 0, 0]
+            }),
+            _ => None,
+        }
+    } else {
+        match d.dimension {
+            2 => Some(if slices > 1 {
+                [own, 3, 0, 0, slices, 0]
+            } else {
+                [own, 2, 0, 0, 0, 0]
+            }),
+            3 => Some(if msaa && slices > 1 {
+                [own, 7, 0, slices, 0, 0]
+            } else if msaa {
+                [own, 6, 0, 0, 0, 0]
+            } else if slices > 1 {
+                [own, 5, 0, 0, slices, 0]
+            } else {
+                [own, 4, 0, 0, 0, 0]
+            }),
+            TEXTURE_3D => Some([own, 8, 0, 0, slices, 0]),
+            _ => None,
+        }
+    }
+}
+
 /// Depth formats with their typeless family: depth textures that shaders
 /// read are made typeless on the host, which only allows views of
 /// typeless depth resources.
@@ -3540,7 +3587,7 @@ extern "system" fn resource_query(this: This, iid: *const Iid, out: *mut This) -
     )
 }
 extern "system" fn resource_release(this: This) -> u32 {
-    object::release_boxed::<Resource>(this)
+    object::release_boxed_quarantined::<Resource>(this)
 }
 /// Memory is always mapped (subresources are not told apart yet); a null
 /// `out` only asks for residency.

@@ -1857,7 +1857,9 @@ extern "system" fn clear_dsv(
     if clear_flags == 0 {
         return;
     }
-    let dsv = host.dsv(texture, record.depth_desc().as_ref());
+    let Some(dsv) = host.dsv(texture, record.depth_desc().as_ref()) else {
+        return;
+    };
     list.mark_work();
     // SAFETY: an open list, a fresh view of a live texture.
     unsafe {

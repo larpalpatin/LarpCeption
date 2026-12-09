@@ -757,6 +757,21 @@ impl Shader {
         nonuniform: bool,
         props: (u32, u32),
     ) -> V {
+        // On AMD GPUs (`super::lower::heap_first_lane`), in a pixel shader an index without the
+        // non-uniform mark is scalarized via WaveReadLaneFirst ahead of clamping so `amdxc64`
+        // does not fault past the view heap inside divergent quad code (RDNA 2/3/4).
+        let index = if super::lower::heap_first_lane()
+            && self.pixel
+            && !nonuniform
+            && !matches!(index, V::Const(_))
+            && !super::lower::in_lane_pairs()
+        {
+            self.flags |= flags::WAVE_OPS;
+            let i32t = self.t.i32;
+            self.op(block, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, &[index])
+        } else {
+            index
+        };
         // a view index past the host heap (`set_view_heap_limit`) reads its null slot instead
         let limit = VIEW_LIMIT.load(std::sync::atomic::Ordering::Relaxed);
         // (as `dx.op.binary` UMin: a compare and select emitted here made the bitcode invalid)

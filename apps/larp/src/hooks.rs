@@ -323,8 +323,9 @@ mod ui_pool_tests {
 /// 2 MiB pages.
 const WC_HEAP: u64 = 0xF000_0000;
 /// The alias pool's pages given to the title in place of the console's
-/// (2 GiB): the title turns the count into bytes in 32 bits.
-const ALIAS_PAGES: u32 = 0x8000;
+/// (4 GiB minus 64 KiB, max that survives the title's 32-bit `shl ecx, 16`;
+/// virtual reservation only — fixes Series X 4K Ultra `+0x2473E88`, #4585).
+const ALIAS_PAGES: u32 = 0xFFFF;
 
 /// `xmem_extheap_alloc_vfn` and `xmem_extheap_free_vfn` as they were.
 static WC_HEAP_ALLOC: AtomicUsize = AtomicUsize::new(0);

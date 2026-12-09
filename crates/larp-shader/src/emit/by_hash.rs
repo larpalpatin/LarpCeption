@@ -422,8 +422,60 @@ pub(super) fn stripped_gone(c: &Container) -> bool {
 }
 
 fn stripped_gone_of(h: u64) -> bool {
+    if tiled_shadow_larpcity() && TILED_SHADOW_LARPCITY.contains(&h) {
+        return false;
+    }
     STRIPPED_GONE.contains(&h)
 }
+
+/// The host is an NVIDIA card on Windows' own D3D12 (set when the host device is made, before any
+/// program is translated): [`tiled_shadows_mode`]'s default.
+static HOST_NVIDIA_WINDOWS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Called by the GPU layer when its device is made.
+pub fn set_host_nvidia_windows(on: bool) {
+    HOST_NVIDIA_WINDOWS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// `LARP_TILED_SHADOWS` (read once): unset or `default` takes `larpcity` on an NVIDIA card on
+/// native Windows (clears 16x16 shadow stair-stepping on RTX 40/50 without affecting Wine/AMD),
+/// `stripped` forces the stripped forms anywhere, and `larpcity` enables them anywhere.
+fn tiled_shadows_mode() -> &'static str {
+    static MODE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    MODE.get_or_init(|| {
+        let asked = std::env::var("LARP_TILED_SHADOWS")
+            .map(|v| v.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        match asked.as_str() {
+            "" | "default" if HOST_NVIDIA_WINDOWS.load(std::sync::atomic::Ordering::Relaxed) => {
+                "larpcity".to_owned()
+            }
+            "" | "default" | "stripped" => String::new(),
+            _ => asked,
+        }
+    })
+}
+
+fn tiled_shadow_larpcity() -> bool {
+    matches!(tiled_shadows_mode(), "larpcity" | "all" | "pairs")
+}
+
+/// Tiled shadow programs (no LDS, no `s_barrier`, no cross-lane value moves) whose stripped forms
+/// leave 16x16 stair-step blocks on native Windows NVIDIA cards (RTX 40/50); running them as lane
+/// pairs removes the blocks (`R16 b89833a` / LarpCity #2586).
+const TILED_SHADOW_LARPCITY: &[u64] = &[
+    0x65de113e23fa4fdd, // CS_ShadowRenderTiledMisc
+    0x466ec41d3f9d24c0, // CS_ShadowRenderTiledMiscPPPC
+    0x56f3bf2d9388e5a7, // CS_ShadowRenderTiledMiscCBPPPC
+    0x31d703207b51549a, // CS_ShadowRenderTiledMiscAlpha
+    0x240cb516c1af0bc3, // CS_ShadowRenderTiledMiscHair
+    0x1d44a723bdebbf27, // CS_ShadowRenderTiledMiscHairAlpha
+    0xb4b0427232707598, // CS_ShadowRenderTiledMiscHairPPPC
+    0xabd7a22106898c66, // CS_ShadowRenderTiledMiscHairAlphaPPPC
+    0xab5455fc6abb804f, // CS_ShadowRenderTiledCascadesAlpha
+    0xd7db57731ada919b, // CS_ShadowRenderTiledCascadesAlphaPPPC
+    0x804b342cb4b9d1e9, // CS_ShadowRenderTiledMiscCB
+];
 
 /// The hash `c` is known by, as a number (its 16 hex digits).
 pub(super) fn hash(c: &Container) -> u64 {
@@ -437,6 +489,9 @@ pub(super) fn rule(c: &Container) -> Option<Rule> {
 }
 
 fn rule_of(h: u64) -> Option<Rule> {
+    if tiled_shadow_larpcity() && TILED_SHADOW_LARPCITY.contains(&h) {
+        return Some(Rule::LanePairs);
+    }
     WHOLE.iter().find(|e| e.0 == h).map(|e| e.1)
 }
 

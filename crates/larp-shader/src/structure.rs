@@ -776,6 +776,9 @@ pub struct Structured {
     /// Blocks whose closing branch the whole wave takes together ([`structure_wide`]): its
     /// `when` is still the lane's own bit; the wave goes by all of them.
     pub wide: HashSet<usize>,
+    /// Some of [`Self::wide`] is the test of a loop each lane leaves on its own
+    /// (`emit::lower::own_latches`): lanes that left walk the loop on outside EXEC.
+    pub latched: bool,
     /// Per block closed by a branch on a lane mask: whether the console takes it when some
     /// lane's `when` holds (`true`) or when every lane's does (`false`).
     pub wave_any: Vec<Option<bool>>,
@@ -1365,6 +1368,7 @@ impl<'a> Lanes<'a> {
             paired_masks: if self.p.wave64 { self.masks } else { Map::default() },
             active: self.active,
             wide: self.wide,
+            latched: false,
             wave_any: self.wave_any,
             scc_some: self
                 .scc_lane

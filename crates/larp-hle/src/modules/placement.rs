@@ -301,6 +301,16 @@ fn chosen() -> Option<usize> {
         );
         return None;
     }
+    if wanted.count_ones() < CONSOLE_PROCESSORS as u32 {
+        tracing::info!(
+            fastest = listed(wanted),
+            processors = wanted.count_ones(),
+            required = CONSOLE_PROCESSORS,
+            "thread placement: the fastest host core class has fewer processors than the console title needs; \
+             nothing is bound"
+        );
+        return None;
+    }
     tracing::info!(
         bound = listed(wanted),
         free = listed(allowed as u64),
