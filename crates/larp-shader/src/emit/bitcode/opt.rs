@@ -482,6 +482,12 @@ impl Module {
             if passes & LOADS != 0 && passes & DEAD != 0 {
                 self.drop_dead_insts();
                 super::reuse::raw_loads(self);
+                if passes & (REUSE | FIXED) != 0 {
+                    self.merge(passes & (REUSE | FIXED));
+                }
+            }
+            if !self.whole_quad.is_empty() && passes & (FOLD | DEAD) == (FOLD | DEAD) {
+                self.fold_quad_derivatives();
             }
         } else if passes & WIDE != 0 {
             self.coalesce_raw_loads();
@@ -491,6 +497,102 @@ impl Module {
         }
         if passes & (DEAD | BARRIERS) != 0 {
             self.dedup_barriers();
+        }
+    }
+
+    fn quad_float_read(&self, v: V, reads: &std::collections::HashSet<V>) -> Option<(V, u64)> {
+        let V::Inst(cast_id) = v else { return None };
+        let Op::Cast(Cast::Bitcast, read) = self.insts[cast_id as usize].op else {
+            return None;
+        };
+        if !reads.contains(&read) {
+            return None;
+        }
+        let V::Inst(read_id) = read else { return None };
+        let Op::Call(f, args) = &self.insts[read_id as usize].op else {
+            return None;
+        };
+        if self.funcs[*f as usize].name != "dx.op.quadReadLaneAt.i32" {
+            return None;
+        }
+        let [code, x, lane] = args.as_slice() else {
+            return None;
+        };
+        let (32, lane) = self.int_k(*lane)? else {
+            return None;
+        };
+        (self.int_k(*code) == Some((32, 122))).then_some((*x, lane))
+    }
+
+    fn quad_difference(&self, i: u32, reads: &std::collections::HashSet<V>) -> Option<(V, u32, u32)> {
+        let inst = &self.insts[i as usize];
+        let Op::Bin(Bin::Sub, a, b, _) = inst.op else {
+            return None;
+        };
+        if self.types[inst.ty.0 as usize] != TypeDef::Float {
+            return None;
+        }
+        let (x, a) = self.quad_float_read(a, reads)?;
+        let (y, b) = self.quad_float_read(b, reads)?;
+        if x != y {
+            return None;
+        }
+        let opcode = match (a, b) {
+            (1, 0) | (3, 2) => 85,
+            (2, 0) | (3, 1) => 86,
+            _ => return None,
+        };
+        Some((x, opcode, b as u32))
+    }
+
+    fn fold_quad_derivatives(&mut self) {
+        for block in 0..self.blocks.len() {
+            if !self.whole_quad.contains(&block) {
+                continue;
+            }
+            let mut reads = std::collections::HashSet::new();
+            let mut floats = HashMap::new();
+            for i in std::mem::take(&mut self.blocks[block].body) {
+                if let Some((x, opcode, lane)) = self.quad_difference(i, &reads) {
+                    let (float, i32t) = (self.float(), self.int(32));
+                    let input = *floats.entry(x).or_insert_with(|| {
+                        if let V::Inst(xi) = x
+                            && let Op::Cast(Cast::Bitcast, f) = self.insts[xi as usize].op
+                            && self.type_of(f) == float
+                        {
+                            f
+                        } else {
+                            self.cast(block, Cast::Bitcast, x, float)
+                        }
+                    });
+                    // DXIL coarse derivatives may choose either row or column.
+                    // Compute the fine difference, then take it from the named pair.
+                    let ty = self.func_ty(float, vec![i32t, float]);
+                    self.ptr(ty);
+                    let f = self.function("dx.op.unary.f32", ty, Some(Attr::ReadNone), false);
+                    let code = self.i32(opcode);
+                    let fine = self.call(block, f, vec![code, input]);
+                    let ty = self.func_ty(float, vec![i32t, float, i32t]);
+                    self.ptr(ty);
+                    let V::Func(f) =
+                        self.function("dx.op.quadReadLaneAt.f32", ty, Some(Attr::NoUnwind), false)
+                    else {
+                        unreachable!()
+                    };
+                    let code = self.i32(122);
+                    let lane = self.i32(lane);
+                    self.insts[i as usize].op = Op::Call(f, vec![code, fine, lane]);
+                } else if let Op::Call(f, _) = self.insts[i as usize].op {
+                    match self.funcs[f as usize].name.as_str() {
+                        "dx.op.quadReadLaneAt.i32" => {
+                            reads.insert(V::Inst(i));
+                        }
+                        "dx.op.discard" => reads.clear(),
+                        _ => {}
+                    }
+                }
+                self.blocks[block].body.push(i);
+            }
         }
     }
 
@@ -2238,6 +2340,57 @@ impl Module {
         self.funcs[*f as usize].name == "dx.op.waveReadLaneFirst.i32"
     }
 
+    /// Whether `v` is a raw load from the host `SLOT_SHIFTS` table (values are always `0|4|8|12`).
+    fn is_slot_shifts_val(&self, mut v: V) -> bool {
+        if let V::Inst(id) = v
+            && let Op::Cast(Cast::Bitcast, inner) = self.insts[id as usize].op
+        {
+            v = inner;
+        }
+        let V::Inst(ex_id) = v else { return false };
+        let Op::Extract(V::Inst(load_id), 0) = self.insts[ex_id as usize].op else {
+            return false;
+        };
+        let Op::Call(f, args) = &self.insts[load_id as usize].op else {
+            return false;
+        };
+        let fname = self.funcs[*f as usize].name.as_str();
+        if fname != "dx.op.rawBufferLoad.f32" && fname != "dx.op.rawBufferLoad.i32" {
+            return false;
+        }
+        let Some(&V::Inst(h_id)) = args.get(1) else {
+            return false;
+        };
+        let Op::Call(af, aargs) = &self.insts[h_id as usize].op else {
+            return false;
+        };
+        if self.funcs[*af as usize].name != "dx.op.annotateHandle" {
+            return false;
+        }
+        let Some(&V::Inst(c_id)) = aargs.get(1) else {
+            return false;
+        };
+        let Op::Call(cf, cargs) = &self.insts[c_id as usize].op else {
+            return false;
+        };
+        if self.funcs[*cf as usize].name != "dx.op.createHandleFromBinding" {
+            return false;
+        }
+        let Some(&V::Const(bind_c)) = cargs.get(1) else {
+            return false;
+        };
+        let Const::Aggregate(parts) = &self.consts[bind_c as usize].1 else {
+            return false;
+        };
+        let [lower, upper, space, kind] = parts.as_slice() else {
+            return false;
+        };
+        self.int_k(V::Const(*lower)) == Some((32, u64::from(SLOT_SHIFTS)))
+            && self.int_k(V::Const(*upper)) == Some((32, u64::from(SLOT_SHIFTS)))
+            && self.int_k(V::Const(*space)) == Some((32, u64::from(ROOT_CBV_SPACE)))
+            && self.int_k(V::Const(*kind)) == Some((8, 0))
+    }
+
     /// Merges contiguous non-overlapping raw-buffer SRV `rawBufferLoad` calls in
     /// the same block and memory region (up to 4 dwords, `mask = 1/3/7`) into a
     /// single wide load placed at the earliest load in the run.
@@ -2292,6 +2445,7 @@ impl Module {
             pos: usize,
             inst: u32,
             handle: V,
+            shift: Option<V>,
             base: Option<V>,
             off: u32,
             width: u32,
@@ -2303,7 +2457,8 @@ impl Module {
         for b in 0..num_blocks {
             let body_len = self.blocks[b].body.len();
             let mut region_id = 0usize;
-            let mut by_key: HashMap<(usize, V, Option<V>, u32), Vec<Candidate>> = HashMap::new();
+            let mut by_key: HashMap<(usize, V, Option<V>, Option<V>, u32), Vec<Candidate>> =
+                HashMap::new();
             for pos in 0..body_len {
                 let id = self.blocks[b].body[pos];
                 if self.class(&effects, id) == Effect::Writes {
@@ -2337,19 +2492,74 @@ impl Module {
                     7 => 3,
                     _ => continue,
                 };
-                let Some((base, off)) = self.raw_addr_base_offset(*index) else {
+                // Peel outer `Shader::bound` `UMin(x, >= 0x7FFF_FFC0)` without discarding
+                // tighter bounds like `CONSTANTS_REACH` (`0x7FFF_0000`).
+                let peel_outer_umin = |mut v: V| -> V {
+                    for _ in 0..4 {
+                        if let V::Inst(k) = v
+                            && let Op::Call(cf, cargs) = &self.insts[k as usize].op
+                            && self.funcs[*cf as usize].name == "dx.op.binary.i32"
+                            && cargs.len() == 3
+                            && self.int_k(cargs[0]) == Some((32, 40))
+                        {
+                            if self.int_k(cargs[2]).is_some_and(|(_, lim)| lim >= 0x7FFF_FFC0) {
+                                v = cargs[1];
+                                continue;
+                            }
+                            if self.int_k(cargs[1]).is_some_and(|(_, lim)| lim >= 0x7FFF_FFC0) {
+                                v = cargs[2];
+                                continue;
+                            }
+                        }
+                        break;
+                    }
+                    v
+                };
+                let peeled = peel_outer_umin(*index);
+                let Some((inner, c1)) = self.raw_addr_base_offset(peeled) else {
                     continue;
+                };
+                let (shift, base, off) = match inner {
+                    None => (None, None, c1),
+                    Some(u) if self.is_slot_shifts_val(u) => (Some(u), None, c1),
+                    Some(u) => {
+                        let sh_split = if let V::Inst(k) = u
+                            && let Op::Bin(Bin::Add, x, y, _) = self.insts[k as usize].op
+                        {
+                            if self.is_slot_shifts_val(y) {
+                                Some((y, peel_outer_umin(x)))
+                            } else if self.is_slot_shifts_val(x) {
+                                Some((x, peel_outer_umin(y)))
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
+                        if let Some((sh, rest)) = sh_split {
+                            if let Some((base, c2)) = self.raw_addr_base_offset(rest)
+                                && let Some(total_c) = c1.checked_add(c2)
+                            {
+                                (Some(sh), base, total_c)
+                            } else {
+                                (Some(sh), Some(rest), c1)
+                            }
+                        } else {
+                            (None, Some(u), c1)
+                        }
+                    }
                 };
                 if base.is_some() && off >= 0x1000_0000 {
                     continue;
                 }
                 by_key
-                    .entry((region_id, *handle, base, f))
+                    .entry((region_id, *handle, shift, base, f))
                     .or_default()
                     .push(Candidate {
                         pos,
                         inst: id,
                         handle: *handle,
+                        shift,
                         base,
                         off,
                         width,
@@ -2361,14 +2571,19 @@ impl Module {
             }
             let mut removed = vec![false; body_len];
             let mut insertions: Vec<(usize, u32)> = Vec::new();
-            for (_, mut cands) in by_key {
+            for ((_, _, shift, base, _), mut cands) in by_key {
                 if cands.len() < 2 {
                     continue;
                 }
-                cands.sort_by_key(|c| (c.off, c.pos));
+                let shift_slack = if shift.is_some() { 12u64 } else { 0 };
+                cands.sort_by_key(|c| (c.off, std::cmp::Reverse(c.width), c.pos));
                 let mut i = 0;
                 while i < cands.len() {
                     let run_start = cands[i].off;
+                    if !run_start.is_multiple_of(4) {
+                        i += 1;
+                        continue;
+                    }
                     let mut run = vec![cands[i]];
                     let mut cur_end = run_start.saturating_add(4 * cands[i].width);
                     let mut j = i + 1;
@@ -2376,6 +2591,7 @@ impl Module {
                         if let Some(new_end) = cands[j].off.checked_add(4 * cands[j].width)
                             && cands[j].off >= cur_end
                             && cands[j].off <= cur_end + 4
+                            && (cands[j].off - run_start).is_multiple_of(4)
                             && new_end - run_start <= 16
                         {
                             cur_end = new_end;
@@ -2388,10 +2604,32 @@ impl Module {
                         }
                     }
                     let total_dwords = (cur_end - run_start) / 4;
-                    i = if run.len() >= 2 { j } else { i + 1 };
-                    if run.len() < 2 {
+                    let span = 4 * (total_dwords - 1);
+                    let no_wrap = match base {
+                        None => run_start
+                            .checked_add(span)
+                            .is_some_and(|e| u64::from(e) + shift_slack <= 0x7FFF_FFB0),
+                        Some(bv) => {
+                            self.u32_max_bound(bv, 8).is_some_and(|max| {
+                                u64::from(max)
+                                    .saturating_add(u64::from(run_start))
+                                    .saturating_add(u64::from(span))
+                                    .saturating_add(shift_slack)
+                                    <= 0x7FFF_FFB0
+                            }) || (shift.is_none() && {
+                                let tz = self.even_low_bits(bv, 8).min(4);
+                                tz >= 2 && {
+                                    let align = 1u32 << tz;
+                                    (run_start & (align - 1)) + span < align
+                                }
+                            })
+                        }
+                    };
+                    if run.len() < 2 || !no_wrap {
+                        i += 1;
                         continue;
                     }
+                    i = j;
                     let first_pos = run.iter().map(|c| c.pos).min().unwrap();
                     let min_cand = run[0];
                     if !is_before(min_cand.handle, b, first_pos) {
@@ -2402,10 +2640,17 @@ impl Module {
                     {
                         continue;
                     }
+                    if let Some(sh) = min_cand.shift
+                        && !is_before(sh, b, first_pos)
+                    {
+                        continue;
+                    }
                     let wide_mask = self.i8(((1u32 << total_dwords) - 1) as u8);
                     let wide_addr = if is_before(min_cand.addr, b, first_pos) {
                         min_cand.addr
-                    } else if let Some(base) = min_cand.base {
+                    } else if min_cand.shift.is_none()
+                        && let Some(base) = min_cand.base
+                    {
                         if min_cand.off == 0 {
                             base
                         } else {
@@ -3256,13 +3501,21 @@ impl Module {
         self.drop_unused_tables();
     }
 
-    pub(super) fn is_speculatable_pure_call(name: &str) -> bool {
+    pub(super) fn is_speculatable_pure_call(&self, name: &str, args: &[V]) -> bool {
         let base = name.split('.').next().unwrap_or(name);
+        if base == "unary" {
+            // Derivatives (83..=86: DerivCoarseX/Y, DerivFineX/Y) depend on neighbouring
+            // lanes even though their declaration is ReadNone; never speculate them.
+            return args
+                .first()
+                .and_then(|&op| self.int_k(op))
+                .is_some_and(|(_, code)| !matches!(code, 83..=86));
+        }
         matches!(
             base,
-            "unary"
-                | "unaryBits"
+            "unaryBits"
                 | "binary"
+                | "binaryWithTwoOuts"
                 | "tertiary"
                 | "quaternary"
                 | "isSpecialFloat"
@@ -3608,7 +3861,7 @@ impl Module {
                 if guaranteed {
                     return true;
                 }
-                if Self::is_speculatable_pure_call(short) {
+                if self.is_speculatable_pure_call(short, args) {
                     return true;
                 }
                 (licm_cbuf() >= 1
@@ -4656,9 +4909,14 @@ impl Module {
                                     V::Const(c) if matches!(self.consts[c as usize].1, Const::Undef)
                                 ) || is_u(off)
                             })
-                    } else if short.starts_with("unary.")
-                        || short.starts_with("unaryBits.")
+                    } else if short.starts_with("unary.") {
+                        args.first()
+                            .and_then(|&op| self.int_k(op))
+                            .is_some_and(|(_, code)| !matches!(code, 83..=86))
+                            && args.iter().skip(1).all(|&a| is_u(a))
+                    } else if short.starts_with("unaryBits.")
                         || short.starts_with("binary.")
+                        || short.starts_with("binaryWithTwoOuts.")
                         || short.starts_with("tertiary.")
                         || short.starts_with("isSpecialFloat.")
                         || short.starts_with("dot")
@@ -4820,9 +5078,18 @@ impl Module {
                             {
                                 local_uni.insert(id);
                             }
-                        } else if short.starts_with("unary.")
-                            || short.starts_with("unaryBits.")
+                        } else if short.starts_with("unary.") {
+                            if args
+                                .first()
+                                .and_then(|&op| self.int_k(op))
+                                .is_some_and(|(_, code)| !matches!(code, 83..=86))
+                                && args.iter().skip(1).all(|&a| is_u(a, &local_uni))
+                            {
+                                local_uni.insert(id);
+                            }
+                        } else if short.starts_with("unaryBits.")
                             || short.starts_with("binary.")
+                            || short.starts_with("binaryWithTwoOuts.")
                             || short.starts_with("tertiary.")
                             || short.starts_with("isSpecialFloat.")
                             || short.starts_with("dot")
@@ -7050,16 +7317,23 @@ mod tests {
         let raw_h = m.call(b, create, vec![op_create, bind, zero, non_unif]);
         let h = m.call(b, annotate, vec![op_ann, raw_h, props]);
 
-        // Out-of-order base offsets (x + 12, x + 0, x + 8, x + 4) coalesce to one mask=15 load.
+        // Out-of-order base offsets (x + 12, x + 0, x + 8, x + 4) coalesce to one mask=15 load
+        // when the base is bounded below CONSTANTS_REACH (proving no u32 wrap).
+        let bin_ty = m.func_ty(i32t, vec![i32t, i32t, i32t]);
+        let bin_fn = m.function("dx.op.binary.i32", bin_ty, Some(Attr::ReadNone), false);
+        let op_umin = m.i32(40);
+        let reach = m.i32(crate::emit::shader::CONSTANTS_REACH as u32);
+        let x_clamped = m.call(b, bin_fn, vec![op_umin, x, reach]);
+        let y_clamped = m.call(b, bin_fn, vec![op_umin, y, reach]);
         let o12 = m.i32(12);
         let o8 = m.i32(8);
         let o4 = m.i32(4);
-        let a12 = m.bin(b, Bin::Add, x, o12);
+        let a12 = m.bin(b, Bin::Add, x_clamped, o12);
         let l12 = m.call(b, load, vec![op_load, h, a12, undef, mask1, align4]);
-        let l0 = m.call(b, load, vec![op_load, h, x, undef, mask1, align4]);
-        let a8 = m.bin(b, Bin::Add, x, o8);
+        let l0 = m.call(b, load, vec![op_load, h, x_clamped, undef, mask1, align4]);
+        let a8 = m.bin(b, Bin::Add, x_clamped, o8);
         let l8 = m.call(b, load, vec![op_load, h, a8, undef, mask1, align4]);
-        let a4 = m.bin(b, Bin::Add, x, o4);
+        let a4 = m.bin(b, Bin::Add, x_clamped, o4);
         let l4 = m.call(b, load, vec![op_load, h, a4, undef, mask1, align4]);
         let e12 = m.extract(b, l12, 0);
         let e0 = m.extract(b, l0, 0);
@@ -7087,8 +7361,8 @@ mod tests {
         // Loads separated by a 1-dword gap (y + 16, y + 24) merge into mask=7 (lanes 0 and 2).
         let o16 = m.i32(16);
         let o24 = m.i32(24);
-        let g16 = m.bin(b, Bin::Add, y, o16);
-        let g24 = m.bin(b, Bin::Add, y, o24);
+        let g16 = m.bin(b, Bin::Add, y_clamped, o16);
+        let g24 = m.bin(b, Bin::Add, y_clamped, o24);
         let lg16 = m.call(b, load, vec![op_load, h, g16, undef, mask1, align4]);
         let lg24 = m.call(b, load, vec![op_load, h, g24, undef, mask1, align4]);
         let eg16 = m.extract(b, lg16, 0);
@@ -7109,7 +7383,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(raw_loads, vec![(x, 15), (c0, 1), (c4, 1), (g16, 7)]);
+        assert_eq!(raw_loads, vec![(x_clamped, 15), (c0, 1), (c4, 1), (g16, 7)]);
         let lanes: Vec<_> = m.blocks[b]
             .body
             .iter()
@@ -9056,5 +9330,163 @@ mod tests {
             !m.funcs.iter().any(|f| f.name == "dx.op.waveActiveBallot"),
             "divergent-guarded interval scan must not be rewritten to waveActiveBallot"
         );
+    }
+
+    #[test]
+    fn quad_differences_fold_to_fine_derivatives() {
+        use crate::emit::shader::Shader;
+        for (whole, split) in [(true, false), (false, false), (true, true)] {
+            let mut s = Shader::new(true);
+            let b = s.entry;
+            let p = s.m.global("out", s.t.f32, 3);
+            let f = s.m.load(b, p);
+            let x = s.m.cast(b, Cast::Bitcast, f, s.t.i32);
+            let lanes = std::array::from_fn::<_, 4, _>(|lane| {
+                let lane = s.m.i32(lane as u32);
+                let r = s.op(
+                    b,
+                    "quadReadLaneAt.i32",
+                    Attr::NoUnwind,
+                    s.t.i32,
+                    122,
+                    &[x, lane],
+                );
+                s.m.cast(b, Cast::Bitcast, r, s.t.f32)
+            });
+            let body = if split {
+                let next = s.m.new_block();
+                s.m.terminate(b, Term::Br(next));
+                next
+            } else {
+                b
+            };
+            if whole {
+                s.m.mark_whole_quad(b);
+                s.m.mark_whole_quad(body);
+            }
+            let pairs = [(1, 0, 85), (2, 0, 86), (3, 2, 85), (3, 1, 86), (0, 1, 0)];
+            for (a, z, _) in pairs {
+                let difference = s.m.bin(body, Bin::Sub, lanes[a], lanes[z]);
+                s.m.store(body, p, difference);
+            }
+            s.m.terminate(body, Term::Ret);
+            s.m.optimise(FOLD | DEAD);
+            let broadcast: Vec<u32> = s.m.blocks[body]
+                .body
+                .iter()
+                .copied()
+                .filter(|&id| {
+                    matches!(
+                        &s.m.insts[id as usize].op,
+                        Op::Call(fn_id, _) if s.m.funcs[*fn_id as usize].name == "dx.op.quadReadLaneAt.f32"
+                    )
+                })
+                .collect();
+            if !whole || split {
+                assert!(broadcast.is_empty());
+                continue;
+            }
+            assert_eq!(broadcast.len(), 4);
+            for (&bc_id, (_, lane, der)) in broadcast.iter().zip(pairs) {
+                let Op::Call(_, ref args) = s.m.insts[bc_id as usize].op else {
+                    unreachable!()
+                };
+                assert_eq!(s.m.int_k(args[2]), Some((32, lane as u64)));
+                let V::Inst(fine_id) = args[1] else {
+                    panic!("expected derivative call");
+                };
+                let Op::Call(df, ref dargs) = s.m.insts[fine_id as usize].op else {
+                    panic!("expected derivative call");
+                };
+                assert_eq!(s.m.funcs[df as usize].name, "dx.op.unary.f32");
+                assert_eq!(s.m.int_k(dargs[0]), Some((32, der as u64)));
+                assert_eq!(dargs[1], f);
+            }
+        }
+    }
+
+    #[test]
+    fn guarded_uses_keep_derivatives_sound() {
+        use crate::emit::shader::Shader;
+        let mut s = Shader::new(true);
+        let entry = s.entry;
+        let ptr = s.m.global("v", s.t.i32, 3);
+        let x = s.m.load(entry, ptr);
+        let y = s.m.load(entry, ptr);
+        let zero = s.m.i32(0);
+        let one = s.m.i32(1);
+        let guard = s.m.cmp(entry, pred::NE, x, zero);
+        let inner = s.m.select(entry, guard, x, y);
+        let sum = s.m.bin(entry, Bin::Add, inner, one);
+        let float = s.m.cast(entry, Cast::Bitcast, sum, s.t.f32);
+        let deriv = s.op(entry, "unary.f32", Attr::ReadNone, s.t.f32, 83, &[float]);
+        let bits = s.m.cast(entry, Cast::Bitcast, deriv, s.t.i32);
+        let result = s.m.select(entry, guard, bits, x);
+        s.m.store(entry, ptr, result);
+        s.m.terminate(entry, Term::Ret);
+        s.m.optimise(FOLD | DEAD);
+        let V::Inst(sum_id) = sum else { unreachable!() };
+        assert!(
+            matches!(s.m.insts[sum_id as usize].op, Op::Bin(Bin::Add, v, _, _) if v == inner),
+            "guarded_facts must not eliminate select feeding DerivCoarseX (opcode 83)"
+        );
+    }
+
+    #[test]
+    fn coalesce_raw_loads_peels_umin_and_slot_shifts() {
+        use crate::emit::shader::{CONSTANTS_REACH, SLOT_SHIFTS, Shader};
+        let mut s = Shader::new(false);
+        s.threads = Some([64, 1, 1]);
+        let b = s.entry;
+        let zero = s.m.i32(0);
+        let reach = s.m.i32(CONSTANTS_REACH as u32);
+        let tid = s.op(b, "threadId.i32", Attr::ReadNone, s.t.i32, 93, &[zero]);
+        let uav = s.root_uav_handle(0);
+        let sh_h = s.root_srv_handle(SLOT_SHIFTS);
+        let srv = s.root_srv_handle(1);
+        let u = s.m.undef(s.t.i32);
+        let m1 = s.m.i8(1);
+        let al4 = s.m.i32(4);
+
+        let res_ret_i32 = s.m.named_struct("dx.types.ResRet.i32", vec![s.t.i32; 5]);
+        let sh_load = s.op(b, "rawBufferLoad.i32", Attr::ReadOnly, res_ret_i32, 139, &[sh_h, zero, u, m1, al4]);
+        let slot_shift = s.m.extract(b, sh_load, 0);
+
+        let dyn_raw = s.op(b, "rawBufferLoad.i32", Attr::ReadOnly, res_ret_i32, 139, &[srv, tid, u, m1, al4]);
+        let dyn_base = s.m.extract(b, dyn_raw, 0);
+        let clamped_base = s.op(b, "binary.i32", Attr::ReadNone, s.t.i32, 40, &[dyn_base, reach]);
+        let base_sum = s.m.bin(b, Bin::Add, clamped_base, slot_shift);
+
+        let mut xs = Vec::new();
+        for k in [0u32, 4, 8, 12] {
+            let off = if k == 0 {
+                base_sum
+            } else {
+                let kv = s.m.i32(k);
+                s.m.bin(b, Bin::Add, base_sum, kv)
+            };
+            s.clamped.insert(off);
+            let ld = s.op(b, "rawBufferLoad.f32", Attr::ReadOnly, s.t.res_ret, 139, &[srv, off, u, m1, al4]);
+            xs.push(s.m.extract(b, ld, 0));
+        }
+        let s0 = s.m.bin(b, Bin::Add, xs[0], xs[1]);
+        let s1 = s.m.bin(b, Bin::Add, xs[2], xs[3]);
+        let sum = s.m.bin(b, Bin::Add, s0, s1);
+        let bits = s.m.cast(b, Cast::Bitcast, sum, s.t.i32);
+        s.op(b, "rawBufferStore.i32", Attr::NoUnwind, s.t.void, 140, &[uav, zero, u, bits, u, u, u, m1, al4]);
+        s.m.terminate(b, Term::Ret);
+        s.m.optimise(ALL);
+
+        let masks: Vec<u64> = s.m.blocks[b]
+            .body
+            .iter()
+            .filter_map(|&id| match &s.m.insts[id as usize].op {
+                Op::Call(f, args) if s.m.funcs[*f as usize].name == "dx.op.rawBufferLoad.f32" => {
+                    s.m.int_k(args[4]).map(|(_, k)| k)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(masks, vec![15], "expected 4 clamped_base + slot_shift loads to coalesce to mask=15");
     }
 }

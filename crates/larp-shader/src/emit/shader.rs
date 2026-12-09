@@ -337,6 +337,12 @@ pub(crate) struct Shader {
     lds: Option<V>,
     main: V,
     pub entry: usize,
+    /// Offsets already bounded to `<= CONSTANTS_REACH` (e.g. `table_constants`).
+    pub bounded: std::collections::HashSet<V>,
+    /// View shifts (at most `CONSTANTS_REACH`), whose `+ k` sums share one `UMin(..., CONSTANTS_REACH)`.
+    pub shifts: std::collections::HashSet<V>,
+    /// Offsets already proven `<= 0x7fff_ffc0` (e.g. `shifted_raw`), returned as-is by [`Shader::bound`].
+    pub(crate) clamped: std::collections::HashSet<V>,
 }
 
 impl Shader {
@@ -423,6 +429,9 @@ impl Shader {
             lds: None,
             main,
             entry,
+            bounded: Default::default(),
+            shifts: Default::default(),
+            clamped: Default::default(),
         }
     }
 
@@ -497,8 +506,10 @@ impl Shader {
                 let most = if matches!(opcode, 68 | 69) { 0x07ff_ffff } else { 0x7fff_ffc0 };
                 let i32t = self.t.i32;
                 if args.len() > at && self.m.type_of(args[at]) == i32t {
-                    let last = self.m.i32(most);
-                    let v = self.op(block, "binary.i32", Attr::ReadNone, i32t, 40, &[args[at], last]);
+                    let v = match self.m.int_sum(args[at]) {
+                        Some(k) => self.m.i32(k.min(most)),
+                        None => self.bound(block, args[at], most),
+                    };
                     if args.len() <= bounded_stack.len() {
                         bounded_stack[..args.len()].copy_from_slice(args);
                         bounded_stack[at] = v;
@@ -530,6 +541,46 @@ impl Shader {
         all.push(self.m.i32(opcode));
         all.extend_from_slice(args);
         self.m.call(block, f, all)
+    }
+
+    /// Bounds buffer offset/index `x` to `<= most`, splitting `base + k` when
+    /// `base` is in `bounded`/`shifts` (or `k <= 64`) so adjacent dword accesses
+    /// share a single `UMin` on `base` and coalesce cleanly.
+    fn bound(&mut self, block: usize, x: V, most: u32) -> V {
+        if most >= 0x7fff_ffc0 && self.clamped.contains(&x) {
+            return x;
+        }
+        let i32t = self.t.i32;
+        let split = self.m.add_operands(x).and_then(|(a, b)| {
+            let k = |v: V| self.m.int_sum(v);
+            match (k(a), k(b)) {
+                (_, Some(k)) => Some((a, k)),
+                (Some(k), _) => Some((b, k)),
+                _ => None,
+            }
+        });
+        let reach = CONSTANTS_REACH as u32;
+        if let Some((base, k)) = split
+            && k > 0
+        {
+            let (last, most_k) = if most >= reach && (self.bounded.contains(&base) || self.shifts.contains(&base)) {
+                (reach, most - reach)
+            } else {
+                (most - 64, 64)
+            };
+            if k <= most_k {
+                let last = self.m.i32(last);
+                let v = self.op(block, "binary.i32", Attr::ReadNone, i32t, 40, &[base, last]);
+                let k = self.m.i32(k);
+                return self.m.bin(block, super::bitcode::Bin::Add, v, k);
+            }
+        }
+        if most >= reach && (self.bounded.contains(&x) || self.shifts.contains(&x)) {
+            let last = self.m.i32(reach);
+            return self.op(block, "binary.i32", Attr::ReadNone, i32t, 40, &[x, last]);
+        }
+        let last = self.m.i32(most);
+        self.op(block, "binary.i32", Attr::ReadNone, i32t, 40, &[x, last])
     }
 
     /// The handle of the user-data constant buffer, made in the entry block.
@@ -1365,14 +1416,17 @@ mod tests {
         let res_ret = s.t.res_ret;
         let voidt = s.t.void;
         let mut acc = zero;
+        let tid = if use_fast {
+            s.op(b, "threadId.i32", Attr::ReadNone, i32t, 93, &[zero])
+        } else {
+            slow_op(&mut s, b, "threadId.i32", Attr::ReadNone, i32t, 93, &[zero])
+        };
         for step in 0..16u32 {
             let off = s.m.i32(step * 4);
             let loaded = if use_fast {
                 s.op(b, "rawBufferLoad.i32", Attr::ReadOnly, res_ret, 139, &[h_srv, off, undef, mask, four])
             } else {
-                let last = s.m.i32(0x7fff_ffc0);
-                let clamped = slow_op(&mut s, b, "binary.i32", Attr::ReadNone, i32t, 40, &[off, last]);
-                slow_op(&mut s, b, "rawBufferLoad.i32", Attr::ReadOnly, res_ret, 139, &[h_srv, clamped, undef, mask, four])
+                slow_op(&mut s, b, "rawBufferLoad.i32", Attr::ReadOnly, res_ret, 139, &[h_srv, off, undef, mask, four])
             };
             let v0 = s.m.extract(b, loaded, 0);
             let sum = if use_fast {
@@ -1382,7 +1436,7 @@ mod tests {
             };
             acc = s.m.bin(b, Bin::Add, sum, one);
         }
-        let store_off = s.m.i32(64);
+        let store_off = tid;
         if use_fast {
             s.op(b, "rawBufferStore.i32", Attr::NoUnwind, voidt, 140, &[h_uav, store_off, undef, acc, acc, acc, acc, mask, four]);
         } else {
@@ -1397,6 +1451,54 @@ mod tests {
     #[test]
     fn shader_op_fast_path_matches_slow_path_bit_exact() {
         assert_eq!(build_shader(true), build_shader(false));
+    }
+
+    #[test]
+    fn raw_load_bound_shares_constants_reach_base_and_skips_preclamped() {
+        use crate::emit::bitcode::{Bin, Cast, Term};
+
+        let (bytes, recorded) = super::recording(|| {
+            let mut s = Shader::new(false);
+            s.threads = Some([64, 1, 1]);
+            let b = s.entry;
+            let h_srv = s.root_srv_handle(0);
+            let h_uav = s.root_uav_handle(1);
+            let zero = s.m.i32(0);
+            let k4 = s.m.i32(4);
+            let k1032 = s.m.i32(1032);
+            let undef = s.m.undef(s.t.i32);
+            let four = s.m.i32(4);
+            let mask = s.m.i8(15);
+            let res_ret = s.t.res_ret;
+
+            let init = s.op(b, "rawBufferLoad.f32", Attr::ReadOnly, res_ret, 139, &[h_srv, zero, undef, mask, four]);
+            let shift_f = s.m.extract(b, init, 0);
+            let shift = s.m.cast(b, Cast::Bitcast, shift_f, s.t.i32);
+            s.shifts.insert(shift);
+
+            let dyn_raw_f = s.m.extract(b, init, 1);
+            let dyn_raw = s.m.cast(b, Cast::Bitcast, dyn_raw_f, s.t.i32);
+            let bound = s.m.i32(0x7FFF_FFB0);
+            let dyn_clamped = s.op(b, "binary.i32", Attr::ReadNone, s.t.i32, 40, &[dyn_raw, bound]);
+            s.clamped.insert(dyn_clamped);
+
+            let off4 = s.m.bin(b, Bin::Add, shift, k4);
+            let off1032 = s.m.bin(b, Bin::Add, shift, k1032);
+            let r0 = s.op(b, "rawBufferLoad.f32", Attr::ReadOnly, res_ret, 139, &[h_srv, shift, undef, mask, four]);
+            let r1 = s.op(b, "rawBufferLoad.f32", Attr::ReadOnly, res_ret, 139, &[h_srv, off4, undef, mask, four]);
+            let r2 = s.op(b, "rawBufferLoad.f32", Attr::ReadOnly, res_ret, 139, &[h_srv, off1032, undef, mask, four]);
+            let r3 = s.op(b, "rawBufferLoad.f32", Attr::ReadOnly, res_ret, 139, &[h_srv, dyn_clamped, undef, mask, four]);
+            let v0 = s.m.extract(b, r0, 0);
+            let v1 = s.m.extract(b, r1, 0);
+            let v2 = s.m.extract(b, r2, 0);
+            let v3 = s.m.extract(b, r3, 0);
+            s.op(b, "rawBufferStore.f32", Attr::NoUnwind, s.t.void, 140, &[h_uav, zero, undef, v0, v1, v2, v3, mask, four]);
+            s.m.terminate(b, Term::Ret);
+            s.finish()
+        });
+        assert!(!bytes.is_empty());
+        let umins = recorded.iter().filter(|n| *n == "binary.i32").count();
+        assert_eq!(umins, 4, "1 explicit dyn_clamped + 3 shared UMin(shift, CONSTANTS_REACH), 0 extra on dyn_clamped or const 0");
     }
 }
 

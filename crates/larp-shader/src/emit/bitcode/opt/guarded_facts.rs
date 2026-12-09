@@ -250,13 +250,13 @@ fn can_propagate(m: &Module, funcs: &[Func], effects: &[Effect], i: u32) -> bool
             false
         }
         Op::Bin(..) | Op::Cmp(..) | Op::Cast(..) | Op::Extract(..) | Op::Select(..) => true,
-        Op::Call(f, _) => {
+        Op::Call(f, args) => {
             if effects[*f as usize] != Effect::Pure {
                 return false;
             }
             let name = funcs[*f as usize].name.as_str();
             let name = name.strip_prefix("dx.op.").unwrap_or(name);
-            Module::is_speculatable_pure_call(name)
+            m.is_speculatable_pure_call(name, args)
         }
         _ => false,
     }

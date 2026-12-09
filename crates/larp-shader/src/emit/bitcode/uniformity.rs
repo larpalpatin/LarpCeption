@@ -27,6 +27,11 @@ pub(super) fn uniform(m: &Module, v: V, memo: &mut [Option<bool>], depth: u32) -
                 Op::Select(c, a, b) => same(*c) && same(*a) && same(*b),
                 Op::Call(f, args) => {
                     let name = m.funcs[*f as usize].name.as_str();
+                    let pure_unary = name.starts_with("dx.op.unary.")
+                        && !args
+                            .first()
+                            .and_then(|&op| m.int_k(op))
+                            .is_some_and(|(_, code)| matches!(code, 83..=86));
                     (matches!(
                         name,
                         "dx.op.groupId.i32"
@@ -38,7 +43,7 @@ pub(super) fn uniform(m: &Module, v: V, memo: &mut [Option<bool>], depth: u32) -
                     ) || name.starts_with("dx.op.cbufferLoadLegacy.")
                         || name.starts_with("dx.op.getDimensions.")
                         || name.starts_with("dx.op.binary.")
-                        || name.starts_with("dx.op.unary.")
+                        || pure_unary
                         || name.starts_with("dx.op.tertiary."))
                         && args.iter().copied().all(same)
                 }

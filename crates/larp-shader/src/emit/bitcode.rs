@@ -224,6 +224,12 @@ pub(crate) mod fmf {
     pub const ARCP: u8 = 1 << 4;
 }
 
+/// LLVM 3.7 `OverflowingBinaryOperatorOptionalFlags` for integer `Op::Bin` (`FUNC_CODE_INST_BINOP`).
+pub(crate) mod bin_flags {
+    pub const OBO_NUW: u8 = 1 << 0;
+    pub const OBO_NSW: u8 = 1 << 1;
+}
+
 #[derive(Debug, Clone)]
 enum Op {
     Bin(Bin, V, V, u8),
@@ -321,6 +327,8 @@ pub(crate) struct Module {
     loop_limit_guards: Vec<u32>,
     /// Whether this module is a pixel shader (helper lanes restrict `WaveReadLaneFirst` waterfalls).
     pixel: bool,
+    /// Pixel blocks where the lowerer proved the quad executes together.
+    whole_quad: std::collections::HashSet<usize>,
 }
 
 impl Module {
@@ -636,6 +644,31 @@ impl Module {
     pub fn bin_fmf(&mut self, block: usize, op: Bin, a: V, b: V, fmf: u8) -> V {
         let ty = self.type_of(a);
         self.push(block, ty, Op::Bin(op, a, b, fmf))
+    }
+    pub fn bin_flags(&mut self, block: usize, op: Bin, a: V, b: V, flags: u8) -> V {
+        let ty = self.type_of(a);
+        self.push(block, ty, Op::Bin(op, a, b, flags))
+    }
+    pub fn mark_whole_quad(&mut self, block: usize) {
+        self.whole_quad.insert(block);
+    }
+    pub(crate) fn add_operands(&self, v: V) -> Option<(V, V)> {
+        let V::Inst(i) = v else { return None };
+        match self.insts[i as usize].op {
+            Op::Bin(Bin::Add, a, b, _) => Some((a, b)),
+            _ => None,
+        }
+    }
+    pub(crate) fn int_sum(&self, v: V) -> Option<u32> {
+        self.int_sum_depth(v, 8)
+    }
+    fn int_sum_depth(&self, v: V, depth: u8) -> Option<u32> {
+        if let Some((32, k)) = self.int_k(v) {
+            return Some(k as u32);
+        }
+        let next = depth.checked_sub(1)?;
+        let (a, b) = self.add_operands(v)?;
+        Some(self.int_sum_depth(a, next)?.wrapping_add(self.int_sum_depth(b, next)?))
     }
     pub fn cast(&mut self, block: usize, op: Cast, v: V, to: Ty) -> V {
         self.push(block, to, Op::Cast(op, v))

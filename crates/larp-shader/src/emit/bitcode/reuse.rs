@@ -551,7 +551,10 @@ fn narrow_raw_loads(m: &mut Module) {
             let Op::Call(f, args) = &m.insts[i as usize].op else {
                 continue;
             };
-            if m.funcs[*f as usize].name != "dx.op.rawBufferLoad.f32" {
+            if !matches!(
+                m.funcs[*f as usize].name.as_str(),
+                "dx.op.rawBufferLoad.f32" | "dx.op.rawBufferLoad.i32"
+            ) {
                 continue;
             }
             let [_, _, offset, element, mask, alignment] = args[..] else {
@@ -684,7 +687,10 @@ pub(super) fn raw_loads(m: &mut Module) {
             let Op::Call(f, args) = &m.insts[i as usize].op else {
                 continue;
             };
-            if m.funcs[*f as usize].name != "dx.op.rawBufferLoad.f32" {
+            if !matches!(
+                m.funcs[*f as usize].name.as_str(),
+                "dx.op.rawBufferLoad.f32" | "dx.op.rawBufferLoad.i32"
+            ) {
                 continue;
             }
             let [_, handle, offset, V::Const(element), mask, alignment] = args[..] else {
