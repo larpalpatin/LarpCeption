@@ -51,6 +51,8 @@ struct State {
     /// Leases out: lists recorded from it since its reset whose recording
     /// is not done with.
     leases: u32,
+    /// Lists recorded on this allocator since its last reset (`M4` spike check).
+    lists_since_reset: u32,
     /// One of those lists is recording.
     recording: bool,
     /// In a thread's allocators for the frame ([`Taken`]): lists may still
@@ -104,9 +106,37 @@ fn lock(pooled: &Pooled) -> std::sync::MutexGuard<'_, State> {
 /// Allocators reset, with no list recorded from them, by kind.
 static FREE: Mutex<[Vec<Arc<Pooled>>; 2]> = Mutex::new([Vec::new(), Vec::new()]);
 
-/// Resets an allocator no lease and no thread holds and keeps it for reuse.
-/// (Nothing else can reach it: no thread takes it, no list is on it.)
+/// `LARP_ALLOCATOR_TRIM=0` disables 1-by-1 release of peak-spiked / excess
+/// command allocators (default ON: frees permanently inflated NVIDIA UMD
+/// commit after heavy loading frames).
+fn allocator_trim_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        !matches!(
+            std::env::var("LARP_ALLOCATOR_TRIM").ok().as_deref().map(str::trim),
+            Some("0" | "false" | "off" | "no")
+        )
+    })
+}
+
+const SPIKE_LISTS: u32 = 64;
+const FREE_CAP: usize = 24;
+
+/// Resets an allocator no lease and no thread holds and keeps it for reuse,
+/// or drops it 1-by-1 when it spiked past [`SPIKE_LISTS`] or `FREE` is full.
 fn free(pooled: Arc<Pooled>) {
+    let spiked = {
+        let mut s = lock(&pooled);
+        let n = s.lists_since_reset;
+        s.lists_since_reset = 0;
+        n > SPIKE_LISTS
+    };
+    if allocator_trim_on() && spiked {
+        // Drop the spiked allocator 1-by-1 so NVIDIA's D3D12 UMD releases
+        // its permanently retained peak commit instead of hoarding it forever.
+        drop(pooled);
+        return;
+    }
     // SAFETY: every list recorded from it since its reset gave its lease
     // back: none is recording, and none the card may still run.
     if let Err(e) = unsafe { pooled.allocator.Reset() } {
@@ -114,7 +144,13 @@ fn free(pooled: Arc<Pooled>) {
     }
     COUNTS[RESET].fetch_add(1, Relaxed);
     let kind = pooled.kind;
-    FREE.lock().unwrap_or_else(|e| e.into_inner())[kind].push(pooled);
+    let mut free_list = FREE.lock().unwrap_or_else(|e| e.into_inner());
+    if allocator_trim_on() && free_list[kind].len() >= FREE_CAP {
+        drop(free_list);
+        drop(pooled);
+        return;
+    }
+    free_list[kind].push(pooled);
 }
 
 /// A thread's allocators for the frame, by kind.
@@ -194,6 +230,7 @@ fn claim(pooled: &Pooled, frame: u64) -> bool {
     }
     state.recording = true;
     state.leases += 1;
+    state.lists_since_reset = state.lists_since_reset.saturating_add(1);
     if state.frame != frame {
         state.frame = frame;
         COUNTS[USED].fetch_add(1, Relaxed);

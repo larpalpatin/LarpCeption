@@ -1611,10 +1611,41 @@ fn hold_workers_for(logical: usize, ram_gib: Option<u64>) -> usize {
     default_workers_for(logical, ram_gib)
 }
 
-/// Whether worker `index` leaves: one of those only the hold has
-/// ([`hold_workers_for`]), once the hold is over.
+/// Whether any pipeline compiler worker is currently compiling (`ramtrim` gate).
+pub(crate) fn busy() -> bool {
+    BUSY.load(Ordering::Relaxed) > 0
+}
+
+/// `LARP_IN_PLAY_WORKERS`: caps active background pipeline compiler workers once
+/// gameplay is running (`!holding_input()` and `presented >= 120`) so
+/// `nvgpucomp64.dll` does not spawn 8–12 threads mid-play and starve render
+/// workers (`#3740`). Default `2`; set `0` to keep all steady workers.
+fn in_play_worker_cap(steady: usize) -> usize {
+    static CAP: OnceLock<Option<usize>> = OnceLock::new();
+    let configured = *CAP.get_or_init(|| {
+        match std::env::var("LARP_IN_PLAY_WORKERS").ok().and_then(|v| v.trim().parse::<usize>().ok()) {
+            Some(0) => None,
+            Some(n) => Some(n),
+            None => Some(2),
+        }
+    });
+    match configured {
+        Some(n) => steady.min(n.max(1)),
+        None => steady,
+    }
+}
+
+/// Whether worker `index` leaves: extra hold-only workers leave once the hold
+/// ends, and once in active gameplay (`>= 120` frames presented) workers above
+/// [`in_play_worker_cap`] also retire cleanly (`#3740`).
 fn leaves(index: usize, steady: usize, holding: bool) -> bool {
-    index >= steady && !holding
+    if holding {
+        return false;
+    }
+    if index >= steady {
+        return true;
+    }
+    crate::queue::presented() >= 120 && index >= in_play_worker_cap(steady)
 }
 
 /// The pipeline workers' stack size, if not the default (2 MiB).
@@ -1843,6 +1874,7 @@ fn preload_done(made: u64) {
     }
     let not_written = super::blobs::queued_writes();
     tracing::info!(made, blobs_not_written = not_written, "pipelines: preload done, leaving");
+    larp_core::logging::flush(larp_core::logging::FLUSH_LIMIT);
     std::process::exit(0);
 }
 

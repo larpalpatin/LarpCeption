@@ -451,6 +451,7 @@ fn end() {
         let rc = unsafe { __llvm_profile_write_file() };
         tracing::info!(rc, "PGO: flushed LLVM profile before TerminateProcess");
     }
+    larp_core::logging::flush(larp_core::logging::FLUSH_LIMIT);
     // SAFETY: ends this process, as the console ends a suspended title.
     unsafe { TerminateProcess(GetCurrentProcess(), 0) };
 }

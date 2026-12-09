@@ -127,7 +127,10 @@ extern "C" fn detach_all() {
             id => break id,
         }
     };
-    end_other_threads(&[watchdog]);
+    let keep: Vec<u32> = std::iter::once(watchdog)
+        .chain(larp_core::logging::writer_thread_id())
+        .collect();
+    end_other_threads(&keep);
     for image in dlls.iter().chain(&exes) {
         // SAFETY: attached images are bound. A non-null third argument
         // tells the entry points the process is ending.
@@ -139,6 +142,7 @@ extern "C" fn detach_all() {
             )
         };
     }
+    larp_core::logging::flush(larp_core::logging::FLUSH_LIMIT);
 }
 
 /// Ends this process when the title images do not detach in time. It does

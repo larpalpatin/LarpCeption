@@ -826,6 +826,8 @@ fn sweep() {
     let finished = finished();
     crate::shadow::trim_uploads(finished, now);
     crate::heapfeed::trim_uploads(finished, now);
+    crate::heaps::trim_idle();
+    crate::ramtrim::poke();
 }
 
 /// The number of the last submission finished (waited for, or landed).
@@ -3315,6 +3317,91 @@ fn give_chunks(chunks: Vec<(Chunk, u64)>) {
     drop(freed);
 }
 
+/// Ring allocator over `CardWork::differs` dwords so active pipelined flights
+/// never force a full-GPU settle every ~10 s while `work.out > 0` (`11_larp-xmem`).
+struct DiffersRing {
+    cap: u32,
+    head: u32,
+    live: std::collections::VecDeque<(u64, u32, u32)>,
+    next_id: u64,
+}
+
+impl DiffersRing {
+    fn new(cap: u32) -> Self {
+        Self { cap, head: 0, live: std::collections::VecDeque::new(), next_id: 1 }
+    }
+
+    fn begin_plan(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1);
+        id
+    }
+
+    fn alloc(&mut self, plan_id: u64, len: u32) -> Option<u32> {
+        if len == 0 {
+            return Some(0);
+        }
+        if len > self.cap {
+            return None;
+        }
+        let start = match self.live.front() {
+            None => {
+                self.head = 0;
+                0
+            }
+            Some(&(_, tail, _)) => {
+                if self.head > tail {
+                    if self.cap - self.head >= len {
+                        self.head
+                    } else if tail >= len {
+                        0
+                    } else {
+                        return None;
+                    }
+                } else if self.head < tail {
+                    if tail - self.head >= len {
+                        self.head
+                    } else {
+                        return None;
+                    }
+                } else {
+                    return None;
+                }
+            }
+        };
+        let end = start + len;
+        self.live.push_back((plan_id, start, end));
+        self.head = end;
+        Some(start)
+    }
+
+    fn free_plan(&mut self, plan_id: u64) {
+        while self.live.front().is_some_and(|e| e.0 == plan_id) {
+            self.live.pop_front();
+        }
+        if self.live.iter().any(|e| e.0 == plan_id) {
+            self.live.retain(|e| e.0 != plan_id);
+        }
+        if self.live.is_empty() {
+            self.head = 0;
+        }
+    }
+
+    fn used_dwords(&self) -> u32 {
+        match (self.live.front(), self.live.back()) {
+            (None, _) => 0,
+            (Some(&(_, tail, _)), Some(&(_, _, end))) => {
+                if end >= tail {
+                    end - tail
+                } else {
+                    (self.cap - tail) + end
+                }
+            }
+            _ => 0,
+        }
+    }
+}
+
 /// What the host keeps for copies in the card's own memory
 /// ([`crate::shadow::cards`]): three lists of ours and the compare.
 struct CardWork {
@@ -3335,9 +3422,8 @@ struct CardWork {
     differs: (ID3D12Resource, usize, u64),
     /// Where the pieces that differ are fetched to: PC memory, mapped.
     fetched: Option<(ID3D12Resource, usize, u64)>,
-    /// The dwords of `differs` taken by plans whose results were not read
-    /// yet.
-    taken: u32,
+    /// Ring allocator over `differs` dwords for plans in flight.
+    ring: DiffersRing,
     /// Plans made and not done with (`Host::card_done`).
     out: u32,
     /// The fetch inside flights ([`inflight_fetch`]), if it is on and was
@@ -3724,6 +3810,7 @@ struct CardRange {
 
 /// What a submission does for copies in the card's memory.
 struct CardPlan {
+    ring_id: u64,
     ranges: Vec<CardRange>,
     /// The compare, run after the submission's lists.
     check: Option<ID3D12CommandList>,
@@ -8072,7 +8159,7 @@ impl Host {
                 pso,
                 differs: (differs, data as usize, RESULTS),
                 fetched: None,
-                taken: 0,
+                ring: DiffersRing::new((RESULTS / 4) as u32),
                 out: 0,
                 inflight: if inflight_fetch() { self.make_card_inflight(RESULTS) } else { None },
             })
@@ -8381,7 +8468,9 @@ impl Host {
         // The copies' buffers live until the flight lands.
         let held: Vec<Arc<crate::shadow::Shadow>> = copies.into_iter().flat_map(|c| [c.src, c.dst]).collect();
         drop(order);
+        let ring_id = work.ring.begin_plan();
         let mut plan = CardPlan {
+            ring_id,
             ranges: Vec::new(),
             check: None,
             _synced: dirty.into_iter().map(|(shadow, _)| shadow).chain(held).collect(),
@@ -8390,9 +8479,8 @@ impl Host {
             inflight: false,
             inflight_landed: 0,
         };
-        // Each byte once, as the copy-back joins the declared ranges. The
-        // results go behind those of plans still in the air.
-        let mut at = work.taken;
+        // Each byte once, as the copy-back joins the declared ranges. Allocated
+        // from the non-settling ring so pipelined flights recycle dwords cleanly.
         for (shadow, ranges) in &declared {
             let mut sorted = ranges.clone();
             sorted.sort_unstable();
@@ -8408,7 +8496,14 @@ impl Host {
                 let Some(span) = shadow.card_span(from, to) else {
                     continue;
                 };
-                let compared = twin && u64::from(at + span.pieces) * 4 <= work.differs.2;
+                let (at, compared) = if twin {
+                    match work.ring.alloc(ring_id, span.pieces) {
+                        Some(pos) => (pos, true),
+                        None => (0, false),
+                    }
+                } else {
+                    (0, false)
+                };
                 plan.ranges.push(CardRange {
                     shadow: shadow.clone(),
                     declared: (from, to),
@@ -8416,12 +8511,8 @@ impl Host {
                     at,
                     compared,
                 });
-                if compared {
-                    at += span.pieces;
-                }
             }
         }
-        work.taken = at;
         if plan.ranges.iter().any(|r| r.compared) {
             let Some(check) = work.check.pop().or_else(|| self.own_pair()) else {
                 fail(format_args!("no host list for the compare of host copies in the card's memory"));
@@ -8517,13 +8608,11 @@ impl Host {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
-            .is_some_and(|work| u64::from(work.taken) * 8 > work.differs.2)
+            .is_some_and(|work| u64::from(work.ring.used_dwords()) * 8 > work.differs.2)
     }
 
     /// The plan's submission has run and its results were read
-    /// ([`Host::card_back`]): its lists are free for the next plan. Called
-    /// when nothing of ours is on the card, so the compare's results start
-    /// from the beginning again.
+    /// ([`Host::card_back`]): its lists and ring slices are free for reuse.
     fn card_done(&self, plan: CardPlan) {
         let mut work = CARD_WORK.lock().unwrap_or_else(|e| e.into_inner());
         let Some(work) = work.as_mut() else {
@@ -8533,10 +8622,10 @@ impl Host {
             if check { work.check.push(list) } else { work.sync.push(list) }
         }
         work.out = work.out.saturating_sub(1);
-        // With the relay other plans may be on the card, their results
-        // not read yet: the area starts again only when none is out.
+        work.ring.free_plan(plan.ring_id);
         if !late() || work.out == 0 {
-            work.taken = 0;
+            work.ring.live.clear();
+            work.ring.head = 0;
         }
     }
 

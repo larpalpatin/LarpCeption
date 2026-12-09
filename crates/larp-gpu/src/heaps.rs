@@ -91,6 +91,22 @@ struct Heap {
     free: BTreeMap<u64, u64>,
     /// Their bytes.
     free_bytes: u64,
+    /// When this heap became empty (for `#3571` 60 s PC-heap hold).
+    empty_since: Option<std::time::Instant>,
+}
+
+/// How long extra empty PC (`Upload`/`ReadBack`/`Shared`) 128 MiB heaps are
+/// retained before release to eliminate `CreateHeap` / OS-zeroing thrash (`#3571`).
+/// `LARP_HEAP_HOLD_S=0` restores immediate release.
+fn pc_empty_hold() -> std::time::Duration {
+    static HOLD: std::sync::OnceLock<std::time::Duration> = std::sync::OnceLock::new();
+    *HOLD.get_or_init(|| {
+        let secs = std::env::var("LARP_HEAP_HOLD_S")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(60);
+        std::time::Duration::from_secs(secs)
+    })
 }
 
 impl Heap {
@@ -165,6 +181,7 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
                 h.free.insert(at + len, n - len);
             }
             h.free_bytes -= len;
+            h.empty_since = None;
             return Some(Some((h.heap.clone(), i, at)));
         }
         if pool.refused {
@@ -222,7 +239,7 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
     if HEAP > len {
         free.insert(len, HEAP - len);
     }
-    let made = Heap { heap: heap.clone(), free, free_bytes: HEAP - len };
+    let made = Heap { heap: heap.clone(), free, free_bytes: HEAP - len, empty_since: None };
     let mut pools = pools();
     let pool = &mut pools[kind as usize];
     let number = match pool.heaps.iter().position(Option::is_none) {
@@ -265,8 +282,13 @@ fn put_back(kind: usize, heap: usize, mut at: u64, mut len: u64) {
             len += n;
         }
         h.free.insert(at, len);
+        let is_empty = h.empty();
+        if is_empty {
+            h.empty_since = Some(std::time::Instant::now());
+        }
         let other_empty = || pool.heaps.iter().enumerate().any(|(i, h)| i != heap && h.as_ref().is_some_and(Heap::empty));
-        if pool.heaps[heap].as_ref().is_some_and(Heap::empty) && other_empty() {
+        let immediate = kind == Kind::Card as usize || pc_empty_hold().is_zero();
+        if immediate && is_empty && other_empty() {
             pool.heaps[heap].take()
         } else {
             None
@@ -276,6 +298,43 @@ fn put_back(kind: usize, heap: usize, mut at: u64, mut len: u64) {
     if let Some(h) = released {
         let place = if kind == Kind::Card as usize { crate::hostmem::Place::Card } else { crate::hostmem::Place::Pc };
         crate::hostmem::heap_of_pieces_gone(place, HEAP);
+        COUNT[3].fetch_add(1, Ordering::Relaxed);
+        drop(h);
+    }
+}
+
+/// Releases extra empty PC (`Upload`/`ReadBack`/`Shared`) heaps that have
+/// remained idle past [`pc_empty_hold`] (`#3571`), keeping one spare per kind.
+pub(crate) fn trim_idle() {
+    let hold = pc_empty_hold();
+    if hold.is_zero() {
+        return;
+    }
+    let now = std::time::Instant::now();
+    let mut released: Vec<Heap> = Vec::new();
+    {
+        let mut pools = pools();
+        for kind in [Kind::Upload as usize, Kind::ReadBack as usize, Kind::Shared as usize] {
+            let pool = &mut pools[kind];
+            let mut empty_count = pool.heaps.iter().filter(|h| h.as_ref().is_some_and(Heap::empty)).count();
+            if empty_count <= 1 {
+                continue;
+            }
+            for slot in &mut pool.heaps {
+                if empty_count <= 1 {
+                    break;
+                }
+                if slot.as_ref().is_some_and(|h| h.empty() && h.empty_since.is_some_and(|t| now.saturating_duration_since(t) >= hold)) {
+                    if let Some(h) = slot.take() {
+                        released.push(h);
+                        empty_count -= 1;
+                    }
+                }
+            }
+        }
+    }
+    for h in released {
+        crate::hostmem::heap_of_pieces_gone(crate::hostmem::Place::Pc, HEAP);
         COUNT[3].fetch_add(1, Ordering::Relaxed);
         drop(h);
     }
