@@ -2226,6 +2226,15 @@ fn create() -> windows::core::Result<Host> {
         let adapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
             .and_then(|factory| factory.EnumAdapterByLuid::<IDXGIAdapter3>(device.GetAdapterLuid()))
             .ok();
+        let amd = adapter.as_ref().and_then(|a| a.GetDesc1().ok()).is_some_and(|d| d.VendorId == 0x1002);
+        larp_shader::emit::set_no_live_quads_host(amd, native);
+        if let Some(programs) = larp_shader::emit::no_live_quads_key() {
+            tracing::info!(programs, "shader translation: killed pixels leave at the kill, not with their quad (LARP_NO_LIVE_QUADS; 0 turns it off)");
+        }
+        let unread = larp_shader::emit::no_live_quads_unread();
+        if !unread.is_empty() {
+            tracing::warn!(?unread, "LARP_NO_LIVE_QUADS: entries that are no 16-digit shader hash (nor all); the value is read as unset unless all is in it");
+        }
         if native {
             set_windows_identity(adapter.as_ref().and_then(|adapter| windows_pipeline_identity(adapter, pix)));
         }

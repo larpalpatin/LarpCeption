@@ -429,13 +429,175 @@ pub fn differs_by_diagnostics(container: &[u8]) -> bool {
     sites::counted() && Container::parse(container).is_ok_and(|c| sites::has_bodies(by_hash::hash(&c)))
 }
 
+/// What `LARP_NO_LIVE_QUADS` says of the pixel programs whose killed lanes go on with their
+/// quad ([`structure::live_quad_sources`]): which of them are translated with those lanes
+/// leaving at the kill instead ([`structure::without_live_quads`]).
+///
+/// On AMD cards under Windows (RX 6800 XT, RX 6950 XT, RX 6600 and RX 9070 XT in the reports;
+/// driver 32.0.21045.29003) a pixel program in the first form removed the device seconds
+/// into the world (0x887A0006, a page fault at an address inside no allocation): its kill
+/// reads the live bit of the four lanes of the quad (`isHelperLane`, four `QuadReadLaneAt`),
+/// and the lanes of a quad without a live lane leave there (`discard`, `ret`). Several
+/// programs of that form each did it alone, and with every one in the other form the world
+/// ran on (#353: Dyll-Dot found the form and wrote the switch; #430: 88 minutes on the
+/// RX 6950 XT). Why the driver faults on it is not known.
+///
+/// The other form is the one a program falls back to when the first does not translate:
+/// a killed lane is no quad partner past the kill, so derivatives at the edge of an
+/// alpha-tested surface can differ.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NoLiveQuads {
+    /// Not set, or not readable: every such program on an AMD host under Windows, none on another
+    /// (nor under Wine, [`live_quads_host`]).
+    ByHost,
+    /// `0`, `off`, `none`, `false`, `no`.
+    None,
+    /// `1`, `on`, `all`, `true`, `yes`, also as one entry of a list (`all,<hash>`).
+    All,
+    /// A list of program hashes (16 hex digits each, `0x` before them allowed, by commas), in order.
+    Named(Vec<u64>),
+}
+
+/// The words for every program and for none, as `LARP_NO_LIVE_QUADS` takes them (case aside).
+const NO_LIVE_QUADS_ALL: [&str; 5] = ["1", "on", "all", "true", "yes"];
+const NO_LIVE_QUADS_NONE: [&str; 5] = ["0", "off", "none", "false", "no"];
+
+#[cfg(test)]
+fn parse_no_live_quads(value: Option<&str>) -> NoLiveQuads {
+    read_no_live_quads(value).0
+}
+
+/// [`NoLiveQuads`] of a `LARP_NO_LIVE_QUADS` value, and the entries of a list that are no
+/// program hash and no word for every program, as written (for the log, [`no_live_quads_unread`]).
+fn read_no_live_quads(value: Option<&str>) -> (NoLiveQuads, Vec<String>) {
+    let v = value.map(str::trim).unwrap_or_default();
+    let word = v.to_ascii_lowercase();
+    if word.is_empty() {
+        return (NoLiveQuads::ByHost, Vec::new());
+    }
+    if NO_LIVE_QUADS_NONE.contains(&word.as_str()) {
+        return (NoLiveQuads::None, Vec::new());
+    }
+    if NO_LIVE_QUADS_ALL.contains(&word.as_str()) {
+        return (NoLiveQuads::All, Vec::new());
+    }
+    let hash = |h: &str| {
+        let digits = h.strip_prefix("0x").or_else(|| h.strip_prefix("0X")).unwrap_or(h);
+        (digits.len() == 16).then(|| u64::from_str_radix(digits, 16).ok()).flatten()
+    };
+    let (mut named, mut unread, mut all) = (Vec::new(), Vec::new(), false);
+    for entry in v.split(',').map(str::trim).filter(|h| !h.is_empty()) {
+        if NO_LIVE_QUADS_ALL.contains(&entry.to_ascii_lowercase().as_str()) {
+            all = true;
+        } else if let Some(h) = hash(entry) {
+            named.push(h);
+        } else {
+            unread.push(entry.to_owned());
+        }
+    }
+    let asked = if all {
+        // Every program: the hashes beside it name some of them.
+        NoLiveQuads::All
+    } else if named.is_empty() || !unread.is_empty() {
+        // An entry that is no hash: as not set, so an AMD host keeps its default.
+        NoLiveQuads::ByHost
+    } else {
+        named.sort_unstable();
+        named.dedup();
+        NoLiveQuads::Named(named)
+    };
+    (asked, unread)
+}
+
+impl NoLiveQuads {
+    /// Whether the pixel program `hash` is translated with its killed lanes leaving at the kill.
+    fn takes(&self, host_amd: bool, hash: u64) -> bool {
+        match self {
+            NoLiveQuads::ByHost => host_amd,
+            NoLiveQuads::None => false,
+            NoLiveQuads::All => true,
+            NoLiveQuads::Named(named) => named.binary_search(&hash).is_ok(),
+        }
+    }
+
+    /// What the translation cache keys: nothing when no program is taken, so the keys of
+    /// the hosts and runs it changes nothing for stay as they were.
+    fn key(&self, host_amd: bool) -> Option<String> {
+        match self {
+            NoLiveQuads::ByHost => host_amd.then(|| "all".to_owned()),
+            NoLiveQuads::None => None,
+            NoLiveQuads::All => Some("all".to_owned()),
+            NoLiveQuads::Named(named) => {
+                Some(named.iter().map(|h| format!("{h:016x}")).collect::<Vec<_>>().join(","))
+            }
+        }
+    }
+}
+
+fn no_live_quads_read() -> &'static (NoLiveQuads, Vec<String>) {
+    static ASKED: std::sync::OnceLock<(NoLiveQuads, Vec<String>)> = std::sync::OnceLock::new();
+    ASKED.get_or_init(|| read_no_live_quads(std::env::var("LARP_NO_LIVE_QUADS").ok().as_deref()))
+}
+
+fn no_live_quads() -> &'static NoLiveQuads {
+    &no_live_quads_read().0
+}
+
+/// The entries of `LARP_NO_LIVE_QUADS` that were not read (no program hash, no word for every
+/// program), as written: for the log, which this crate does not write.
+pub fn no_live_quads_unread() -> &'static [String] {
+    &no_live_quads_read().1
+}
+
+/// `LARP_NO_LIVE_QUADS` as it comes out on this host ([`NoLiveQuads`]), for the translation
+/// cache's key and the log: `all`, a list of hashes, or nothing. The host's vendor is read
+/// at each call (`set_no_live_quads_host`, when the host device is made), not kept.
+pub fn no_live_quads_key() -> Option<String> {
+    no_live_quads().key(live_quads_host())
+}
+
+/// The host [`NoLiveQuads::ByHost`] takes programs on: an AMD card under Windows only. The
+/// device losses it avoids were AMD's Windows driver's (`amdxc64`); under Wine the programs go
+/// to vkd3d-proton and RADV/ACO, which run the first form, and the other form there gives the
+/// quad partners of killed lanes undefined derivatives (rainbow glass and lamps on an RX 9070 XT
+/// under Proton). As `LARP_LOOP_EXIT` and `LARP_JOIN_EDGES`, measured on Windows only.
+static NO_LIVE_QUADS_HOST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Set from the actual D3D12 device's adapter during Host creation, before cache use.
+/// This flag controls only NO_LIVE_QUADS; existing shader paths are preserved.
+pub fn set_no_live_quads_host(amd: bool, native_windows: bool) {
+    NO_LIVE_QUADS_HOST.store(no_live_quads_host_policy(amd, native_windows), std::sync::atomic::Ordering::Relaxed);
+}
+
+fn no_live_quads_host_policy(amd: bool, native_windows: bool) -> bool {
+    amd && native_windows
+}
+
+fn live_quads_host() -> bool {
+    NO_LIVE_QUADS_HOST.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// [`translate`] with every pixel program's killed lanes leaving at the kill, whatever
+/// `LARP_NO_LIVE_QUADS` says: the form [`NoLiveQuads`] picks, for tools and tests.
+pub fn translate_leaving_at_kills(container: &[u8]) -> Result<HostShader, ShaderError> {
+    let c = Container::parse(container)?;
+    let native = translated_program(&c)?;
+    let p = crate::spill::build(&native)?;
+    FELL_BACK.with(|f| f.set(None));
+    structure::without_live_quads(|| translate_structured(&c, &native, &p))
+}
+
 /// [`translate`] of the program built. A pixel program whose killed lanes go on with their
 /// quad ([`structure::live_quad_sources`]) and does not translate so is translated with them
-/// leaving at the kill ([`structure::without_live_quads`]), as before they went on.
+/// leaving at the kill ([`structure::without_live_quads`]), as before they went on; so is
+/// one `LARP_NO_LIVE_QUADS` takes ([`NoLiveQuads`]), without the first form being tried.
 fn translate_built(c: &Container, native: &NativeProgram, p: &ir::Program) -> Result<HostShader, ShaderError> {
     FELL_BACK.with(|f| f.set(None));
     if native.stage != HwStage::Ps {
         // Whole-quad mode is a pixel program's: no other stage has a kill that goes on.
+        return structure::without_live_quads(|| translate_structured(c, native, p));
+    }
+    if no_live_quads().takes(live_quads_host(), by_hash::hash(c)) && !structure::live_quad_sources(p).is_empty() {
         return structure::without_live_quads(|| translate_structured(c, native, p));
     }
     match translate_structured(c, native, p) {
@@ -1215,4 +1377,171 @@ fn signature(part: &[u8]) -> Result<Vec<container::SigElement>, ShaderError> {
         });
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod no_live_quads_tests {
+    use super::{NoLiveQuads, parse_no_live_quads, read_no_live_quads};
+
+    #[test]
+    fn default_policy_and_cache_are_native_windows_amd_only() {
+        for amd in [false, true] {
+            for native in [false, true] {
+                let host = super::no_live_quads_host_policy(amd, native);
+                assert_eq!(host, amd && native);
+                let default = parse_no_live_quads(None);
+                assert_eq!(default.takes(host, A), amd && native);
+                assert_eq!(default.key(host).as_deref(), if amd && native { Some("all") } else { None });
+                assert!(parse_no_live_quads(Some("all")).takes(host, A));
+                assert!(!parse_no_live_quads(Some("0")).takes(host, A));
+            }
+        }
+    }
+
+    #[test]
+    fn synthetic_pixel_kill_honors_policy_in_normal_and_quad_masked_forms() {
+        // Run with LARP_NO_LIVE_QUADS=all: no process-global environment mutation.
+        if std::env::var("LARP_NO_LIVE_QUADS").as_deref() != Ok("all") { return; }
+        use crate::native::StageIo;
+        for wave64 in [false, true] {
+            let words: [u32; 5] = [
+                0xbe80_007e | (if wave64 { 0x04 } else { 0x03 }) << 8, // s_mov live, exec
+                0x8000_0000 | (if wave64 { 0x15 } else { 0x14 }) << 23 | 126 << 8, // s_andn2 live, live, exec
+                0xbf84_0001, // s_cbranch_scc0 end
+                0xbefe_0000 | (if wave64 { 0x0a } else { 0x09 }) << 8, // s_wqm exec, live
+                0xbf81_0000, // s_endpgm
+            ];
+            let native = super::NativeProgram {
+                stage: super::HwStage::Ps, wave64, vgprs: 4,
+                layout: Vec::new(), used: Vec::new(),
+                io: StageIo::Ps { inputs: Vec::new(), input_addr: 0, db_shader_control: 0, patches: Vec::new() },
+                code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+            };
+            let p = crate::spill::build(&native).unwrap();
+            assert!(!crate::structure::live_quad_sources(&p).is_empty());
+            let c = crate::dxbc::Container { digest: [0; 16], version: (1, 0), size: 0, parts: Vec::new(), raw: &[] };
+            let baseline = super::translate_structured(&c, &native, &p).unwrap();
+            let baseline_kills = super::live_quads_lowered();
+            assert!(baseline_kills.iter().sum::<u32>() > 0, "fixture must exercise live-quad lowering");
+            let expected = crate::structure::without_live_quads(|| super::translate_structured(&c, &native, &p)).unwrap();
+            assert_ne!(baseline.dxil, expected.dxil);
+            let actual = super::translate_built(&c, &native, &p).unwrap();
+            assert_eq!(super::live_quads_lowered(), [0, 0]);
+            assert_eq!(actual.dxil, expected.dxil);
+            let masked = super::lower::with_quad_mask(|| super::translate_built(&c, &native, &p)).unwrap();
+            assert_eq!(super::live_quads_lowered(), [0, 0]);
+            let expected_masked = super::lower::with_quad_mask(|| crate::structure::without_live_quads(|| super::translate_structured(&c, &native, &p))).unwrap();
+            assert_eq!(masked.dxil, expected_masked.dxil);
+            assert_ne!(masked.dxil, actual.dxil);
+        }
+    }
+
+    const A: u64 = 0xc10e_7d95_d826_6d2a;
+    const B: u64 = 0x43fc_2af1_f709_20f1;
+
+    #[test]
+    fn unset_takes_every_program_on_an_amd_host_and_none_on_another() {
+        for unset in [None, Some(""), Some("  ")] {
+            let asked = parse_no_live_quads(unset);
+            assert_eq!(asked, NoLiveQuads::ByHost);
+            assert!(asked.takes(true, A));
+            assert!(!asked.takes(false, A));
+        }
+    }
+
+    #[test]
+    fn off_takes_none_and_all_takes_every_program_whatever_the_host() {
+        for off in ["0", "off", "none", " OFF ", "false", "No"] {
+            let asked = parse_no_live_quads(Some(off));
+            assert_eq!(asked, NoLiveQuads::None, "{off:?}");
+            assert!(!asked.takes(true, A) && !asked.takes(false, A));
+        }
+        for all in ["1", "on", "all", "All", "true", " YES "] {
+            let asked = parse_no_live_quads(Some(all));
+            assert_eq!(asked, NoLiveQuads::All, "{all:?}");
+            assert!(asked.takes(true, A) && asked.takes(false, A));
+        }
+    }
+
+    #[test]
+    fn a_list_takes_the_programs_it_names_only_on_any_host() {
+        let asked = parse_no_live_quads(Some(" C10E7D95D8266D2A , 43fc2af1f70920f1,c10e7d95d8266d2a,"));
+        assert_eq!(asked, NoLiveQuads::Named(vec![B, A]));
+        for amd in [false, true] {
+            assert!(asked.takes(amd, A) && asked.takes(amd, B));
+            assert!(!asked.takes(amd, A + 1));
+        }
+    }
+
+    #[test]
+    fn a_value_that_is_no_list_of_hashes_is_as_unset() {
+        for bad in ["maybe", "c10e7d95", "c10e7d95d8266d2a,xyz", "c10e7d95d8266d2a;43fc2af1f70920f1", ",", "0,c10e7d95d8266d2a"] {
+            assert_eq!(parse_no_live_quads(Some(bad)), NoLiveQuads::ByHost, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn hashes_may_be_written_with_0x() {
+        let asked = parse_no_live_quads(Some("0xc10e7d95d8266d2a, 0X43FC2AF1F70920F1"));
+        assert_eq!(asked, NoLiveQuads::Named(vec![B, A]));
+        assert_eq!(parse_no_live_quads(Some("0XC10E7D95D8266D2A")), NoLiveQuads::Named(vec![A]));
+        // Still 16 digits after the prefix.
+        assert_eq!(parse_no_live_quads(Some("0xc10e7d95")), NoLiveQuads::ByHost);
+        assert_eq!(parse_no_live_quads(Some("0x0c10e7d95d8266d2a")), NoLiveQuads::ByHost);
+    }
+
+    #[test]
+    fn all_in_a_list_takes_every_program() {
+        for all in ["all,c10e7d95d8266d2a", "c10e7d95d8266d2a, ALL", "yes,0x43fc2af1f70920f1", "all,xyz"] {
+            let asked = parse_no_live_quads(Some(all));
+            assert_eq!(asked, NoLiveQuads::All, "{all:?}");
+            assert!(asked.takes(false, A) && asked.takes(true, B));
+        }
+    }
+
+    #[test]
+    fn the_entries_not_read_are_named_as_written() {
+        let read = |value: &str| read_no_live_quads(Some(value)).1;
+        assert_eq!(read("c10e7d95d8266d2a, XYZ ,c10e7d95"), ["XYZ", "c10e7d95"]);
+        assert_eq!(read("all,Junk"), ["Junk"]);
+        assert_eq!(read("0,c10e7d95d8266d2a"), ["0"]);
+        // A word, a list of hashes or nothing leaves nothing unread.
+        for read_all in ["", "0", "true", "all,c10e7d95d8266d2a", "0xc10e7d95d8266d2a,", ","] {
+            assert!(read(read_all).is_empty(), "{read_all:?}");
+        }
+        assert!(read_no_live_quads(None).1.is_empty());
+    }
+
+    /// The cache's key holds the switch only where it takes a program, and one spelling of
+    /// each choice: a host or run it changes nothing for keeps the translations it has, and
+    /// one it changes something for is never served the other form's.
+    #[test]
+    fn the_cache_key_differs_exactly_where_the_translations_do() {
+        let key = |value: Option<&str>, amd: bool| parse_no_live_quads(value).key(amd);
+        // As before the switch: another vendor's host with it unset or off, an AMD host with it off.
+        assert_eq!(key(None, false), None);
+        assert_eq!(key(Some("0"), false), None);
+        assert_eq!(key(Some("0"), true), None);
+        // An AMD host's default is `all`, and is keyed as `all` asked for is.
+        assert_eq!(key(None, true).as_deref(), Some("all"));
+        assert_eq!(key(Some("ALL"), false), key(None, true));
+        assert_eq!(key(Some("1"), true), key(None, true));
+        assert_eq!(key(Some("yes"), false), key(None, true));
+        assert_eq!(key(Some("all,c10e7d95d8266d2a"), false), key(None, true));
+        // A list is keyed by its programs, however it is written.
+        let list = key(Some("c10e7d95d8266d2a,43fc2af1f70920f1"), true);
+        assert_eq!(list.as_deref(), Some("43fc2af1f70920f1,c10e7d95d8266d2a"));
+        assert_eq!(key(Some(" 43FC2AF1F70920F1 ,c10e7d95d8266d2a, 43fc2af1f70920f1"), false), list);
+        assert_eq!(key(Some("0x43fc2af1f70920f1,0XC10E7D95D8266D2A"), false), list);
+        assert_ne!(list, key(Some("all"), true));
+        assert_ne!(key(Some("c10e7d95d8266d2a"), true), list);
+        // What is keyed takes programs, and what is not keyed takes none.
+        for value in [None, Some("0"), Some("all"), Some("c10e7d95d8266d2a"), Some("junk")] {
+            for amd in [false, true] {
+                let asked = parse_no_live_quads(value);
+                let takes_some = asked.takes(amd, A) || asked.takes(amd, B);
+                assert_eq!(asked.key(amd).is_some(), takes_some, "{value:?} amd={amd}");
+            }
+        }
+    }
 }
