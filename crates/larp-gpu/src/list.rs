@@ -964,14 +964,17 @@ pub(crate) struct Barrier {
 /// recorded here as the texture barrier it stands for
 /// (`crate::barriers::title_transition`).
 fn host_barrier(list: &crate::host::HostList, b: &Barrier) -> Option<Barrier> {
+    use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
     use windows::core::Interface;
     // A title texture's host texture is named by enhanced barriers alone
     // (`crate::barriers`): a legacy barrier that names one names no
     // resource on the host, which is every resource. A texture of the
-    // layer's own (an object at a loaded handle) is named as it is.
-    let host = |r: This| -> Option<This> {
+    // layer's own (an object at a loaded handle) is named as it is, and
+    // retained on `list` so the COM object stays alive until the command
+    // list completes on the GPU.
+    let host = |r: This| -> Option<Option<ID3D12Resource>> {
         let (copy, _) = crate::resource::host_side(r)?;
-        Some(if copy.rest().is_some() { copy.texture.as_raw().cast_const().cast() } else { std::ptr::null() })
+        Some(copy.rest().is_some().then(|| copy.texture.clone()))
     };
     match b.kind {
         0 => {
@@ -986,33 +989,44 @@ fn host_barrier(list: &crate::host::HostList, b: &Barrier) -> Option<Barrier> {
             }
             None
         }
-        1 => Some(Barrier {
-            first: if b.first.is_null() {
-                b.first
-            } else {
-                host(b.first)?
-            },
-            second: if b.second == 0 {
-                0
-            } else {
-                host(b.second as This)? as u64
-            },
-            ..*b
-        }),
-        2 => Some(Barrier {
-            first: if b.first.is_null() {
-                b.first
+        1 => {
+            let first = if b.first.is_null() { None } else { host(b.first)? };
+            let second = if b.second == 0 { None } else { host(b.second as This)? };
+            let first_ptr = first.as_ref().map_or(std::ptr::null(), |h| h.as_raw().cast_const().cast());
+            let second_ptr = second.as_ref().map_or(0, |h| h.as_raw() as u64);
+            if let Some(ref h) = first {
+                list.keep(h);
+            }
+            if let Some(ref h) = second {
+                list.keep(h);
+            }
+            Some(Barrier {
+                first: first_ptr,
+                second: second_ptr,
+                ..*b
+            })
+        }
+        2 => {
+            let kept = if b.first.is_null() {
+                None
             } else {
                 // A depth texture's unordered access is its colour twin's
                 // (the host gives the depth texture none): the barrier is
                 // on the texture shaders write, one of the layer's own.
                 match crate::resource::twin_resource(b.first) {
-                    Some(twin) => twin.as_raw().cast_const().cast(),
+                    Some(twin) => Some(twin.clone()),
                     None => host(b.first)?,
                 }
-            },
-            ..*b
-        }),
+            };
+            let first_ptr = kept.as_ref().map_or(std::ptr::null(), |h| h.as_raw().cast_const().cast());
+            if let Some(ref h) = kept {
+                list.keep(h);
+            }
+            Some(Barrier {
+                first: first_ptr,
+                ..*b
+            })
+        }
         _ => None,
     }
 }
@@ -1232,7 +1246,8 @@ extern "system" fn copy_resource(this: This, dst: This, src: This) {
         crate::resource::host_resource(dst),
         crate::resource::host_resource(src),
     ) {
-        if unlike(dst, src) {
+        use windows::core::Interface;
+        if to.as_raw() == from.as_raw() || unlike(dst, src) {
             return;
         }
         // A source the title fills holds what its statements put there
@@ -1367,6 +1382,13 @@ extern "system" fn copy_texture_region(
         let Some(texture) = crate::resource::host_resource(src.resource) else {
             return;
         };
+        if dst.kind == 0
+            && src.kind == 0
+            && to.as_raw() == texture.as_raw()
+            && dst.footprint.offset as u32 == src.footprint.offset as u32
+        {
+            return;
+        }
         #[cfg(feature = "diagnostics")]
         if crate::texture::title_written(texture) {
             crate::texture::used(src.resource);
@@ -1785,11 +1807,15 @@ extern "system" fn clear_dsv(
     if crate::resource::depth_and_unordered(record.resource) {
         crate::resource::DEPTH_UNORDERED[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
+    let clear_flags = flags as i32 & 3;
+    if clear_flags == 0 {
+        return;
+    }
     let dsv = host.dsv(texture, record.depth_desc().as_ref());
     // SAFETY: an open list, a fresh view of a live texture.
     unsafe {
         list.list
-            .ClearDepthStencilView(dsv, D3D12_CLEAR_FLAGS(flags as i32 & 3), depth, stencil, rects)
+            .ClearDepthStencilView(dsv, D3D12_CLEAR_FLAGS(clear_flags), depth, stencil, rects)
     };
 }
 
@@ -1899,6 +1925,13 @@ extern "system" fn end_query(this: This, heap: This, kind: u32, index: u32) {
 /// run on the host GPU; their results are plausible values, not measured
 /// ones (time spans come out as the submission's length). The title
 /// resolves none of them.
+fn resolve_range_fits(offset: u64, count: u64, stride: u64, size: u64) -> bool {
+    count
+        .checked_mul(stride)
+        .and_then(|bytes| offset.checked_add(bytes))
+        .is_some_and(|end| end <= size)
+}
+
 extern "system" fn resolve_queries(
     this: This,
     heap: This,
@@ -1914,7 +1947,7 @@ extern "system" fn resolve_queries(
         return;
     };
     if let Some((answers, at)) = crate::query::resolved(heap, kind, first, count) {
-        if offset + at.len() as u64 * 8 > size {
+        if !resolve_range_fits(offset, at.len() as u64, 8, size) {
             return;
         }
         if let Some(list) = host_list(this) {
@@ -1934,7 +1967,7 @@ extern "system" fn resolve_queries(
         PIPELINE_STATISTICS => (Written::Value(0), 88),
         _ => (Written::Value(0), 16),
     };
-    if offset + u64::from(count) * bytes > size {
+    if !resolve_range_fits(offset, u64::from(count), bytes, size) {
         return;
     }
     for i in 0..u64::from(count) {

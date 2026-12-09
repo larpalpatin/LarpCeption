@@ -161,13 +161,13 @@ impl Pending {
         // are also kept resident unless opted out or Windows commit headroom is low.
         let compute = self.computes();
         let keep_drawn = !compute && keep_drawn_pipeline(&self.key);
-        // A quad mask variant is kept once made, under the same commit
-        // guard as the drawn ones: the runs list a few hundred
-        // (`super::created::note_quad`) and make them while the title is
-        // held; released there, each was made again at its first draw, and
-        // drawn whole with its base pipeline until then ([`ready`]), which
-        // shows (dithered clouds flickering).
-        let keep_quad = !compute && keeps_quad_variant(self.base.is_some(), DRAWN_COMMIT_LOW.load(Ordering::Relaxed));
+        // A quad mask variant is kept once made, under a lower critical commit
+        // guard (`QUAD_COMMIT_LOW`, 2 GiB pause / 3 GiB resume) than the full
+        // drawn-pipeline set (4 GiB / 6 GiB): the runs list only a few hundred
+        // (`super::created::note_quad`) and releasing them during transient
+        // headroom dips causes visible ~0.5s base-pipeline fallbacks on dithered
+        // foliage/clouds while workers rebuild them.
+        let keep_quad = !compute && keeps_quad_variant(self.base.is_some(), QUAD_COMMIT_LOW.load(Ordering::Relaxed));
         let keep_resident = compute || keep_quad || keep_graphics_pipelines() || keep_drawn;
         let warming = self.needs_blob_only(keep_resident);
         let (mut made, passed) = super::blobs::unless_on_disk(warming, host);
@@ -337,14 +337,21 @@ static KEEP_GRAPHICS_PIPELINES: OnceLock<bool> = OnceLock::new();
 // Warn about comparable workloads at startup without imposing a hard limit.
 const STARTUP_COMMIT_HEADROOM_BYTES: u64 = 64 << 30;
 const LOW_COMMIT_HEADROOM_BYTES: u64 = 8 << 30;
-/// Stop retaining additional previously-drawn graphics pipelines once Windows
-/// commit headroom drops below 4 GiB so 16-32 GiB PCs cannot OOM.
+/// Pause retaining additional previously-drawn graphics pipelines once Windows
+/// commit headroom drops below 4 GiB, and resume once headroom recovers to at
+/// least 6 GiB (hysteresis prevents one transient world-load spike from
+/// disabling retention permanently for the rest of the session).
 const DRAWN_LOW_COMMIT_HEADROOM_BYTES: u64 = 4 << 30;
+const DRAWN_RESUME_COMMIT_HEADROOM_BYTES: u64 = 6 << 30;
+/// Quad-mask variants are only a few hundred PSOs; only pause their retention
+/// if Windows commit headroom falls critically below 2 GiB (resuming at 3 GiB).
+const QUAD_LOW_COMMIT_HEADROOM_BYTES: u64 = 2 << 30;
+const QUAD_RESUME_COMMIT_HEADROOM_BYTES: u64 = 3 << 30;
 const DRAWN_COMMIT_CHECK_STRIDE: u64 = 64;
 const COMMIT_SAMPLE_INTERVAL: Duration = Duration::from_secs(30);
 
 static DRAWN_COMMIT_LOW: AtomicBool = AtomicBool::new(false);
-static DRAWN_COMMIT_WARNED: AtomicBool = AtomicBool::new(false);
+static QUAD_COMMIT_LOW: AtomicBool = AtomicBool::new(false);
 
 fn parse_keep_drawn_pipelines(value: Option<&str>) -> bool {
     !value.is_some_and(|v| {
@@ -362,25 +369,87 @@ fn keep_drawn_pipelines_enabled() -> bool {
     })
 }
 
+#[cfg(test)]
 fn drawn_commit_headroom_low(headroom_bytes: u64) -> bool {
     headroom_bytes < DRAWN_LOW_COMMIT_HEADROOM_BYTES
 }
 
-fn refresh_drawn_commit_guard() {
-    if DRAWN_COMMIT_LOW.load(Ordering::Relaxed) {
-        return;
+fn next_commit_low(currently_low: bool, headroom_bytes: u64, pause_below: u64, resume_at: u64) -> bool {
+    if currently_low {
+        headroom_bytes < resume_at
+    } else {
+        headroom_bytes < pause_below
     }
-    if let Some(commit) = SystemCommit::sample()
-        && drawn_commit_headroom_low(commit.headroom())
+}
+
+fn refresh_drawn_commit_guard() {
+    if let Some(commit) = SystemCommit::sample() {
+        apply_drawn_commit_guard(&commit);
+    }
+}
+
+fn apply_drawn_commit_guard(commit: &SystemCommit) {
+    let headroom = commit.headroom();
+    let prev_drawn = DRAWN_COMMIT_LOW.load(Ordering::Relaxed);
+    let next_drawn = next_commit_low(
+        prev_drawn,
+        headroom,
+        DRAWN_LOW_COMMIT_HEADROOM_BYTES,
+        DRAWN_RESUME_COMMIT_HEADROOM_BYTES,
+    );
+    if next_drawn != prev_drawn
+        && DRAWN_COMMIT_LOW
+            .compare_exchange(prev_drawn, next_drawn, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
     {
-        DRAWN_COMMIT_LOW.store(true, Ordering::Relaxed);
-        if !DRAWN_COMMIT_WARNED.swap(true, Ordering::Relaxed) {
+        if next_drawn {
             tracing::warn!(
                 used_mib = commit.used >> 20,
                 limit_mib = commit.limit >> 20,
-                headroom_mib = commit.headroom() >> 20,
+                headroom_mib = headroom >> 20,
                 floor_mib = DRAWN_LOW_COMMIT_HEADROOM_BYTES >> 20,
-                "pipelines: Windows commit headroom fell below 4 GiB; pausing drawn-pipeline and quad mask variant retention to avoid OOM"
+                resume_mib = DRAWN_RESUME_COMMIT_HEADROOM_BYTES >> 20,
+                "pipelines: Windows commit headroom fell below 4 GiB; pausing drawn-pipeline retention to avoid OOM"
+            );
+        } else {
+            tracing::info!(
+                used_mib = commit.used >> 20,
+                limit_mib = commit.limit >> 20,
+                headroom_mib = headroom >> 20,
+                resume_mib = DRAWN_RESUME_COMMIT_HEADROOM_BYTES >> 20,
+                "pipelines: Windows commit headroom recovered; resuming drawn-pipeline retention"
+            );
+        }
+    }
+
+    let prev_quad = QUAD_COMMIT_LOW.load(Ordering::Relaxed);
+    let next_quad = next_commit_low(
+        prev_quad,
+        headroom,
+        QUAD_LOW_COMMIT_HEADROOM_BYTES,
+        QUAD_RESUME_COMMIT_HEADROOM_BYTES,
+    );
+    if next_quad != prev_quad
+        && QUAD_COMMIT_LOW
+            .compare_exchange(prev_quad, next_quad, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+    {
+        if next_quad {
+            tracing::warn!(
+                used_mib = commit.used >> 20,
+                limit_mib = commit.limit >> 20,
+                headroom_mib = headroom >> 20,
+                floor_mib = QUAD_LOW_COMMIT_HEADROOM_BYTES >> 20,
+                resume_mib = QUAD_RESUME_COMMIT_HEADROOM_BYTES >> 20,
+                "pipelines: Windows commit headroom fell critically below 2 GiB; pausing quad mask variant retention"
+            );
+        } else {
+            tracing::info!(
+                used_mib = commit.used >> 20,
+                limit_mib = commit.limit >> 20,
+                headroom_mib = headroom >> 20,
+                resume_mib = QUAD_RESUME_COMMIT_HEADROOM_BYTES >> 20,
+                "pipelines: Windows commit headroom recovered; resuming quad mask variant retention"
             );
         }
     }
@@ -1336,9 +1405,7 @@ fn progress() {
         let mut commit_warning_active = false;
         loop {
             std::thread::sleep(Duration::from_millis(250));
-            if (keep_graphics_pipelines() || keep_drawn_pipelines_enabled())
-                && last_commit_sample.elapsed() >= COMMIT_SAMPLE_INTERVAL
-            {
+            if last_commit_sample.elapsed() >= COMMIT_SAMPLE_INTERVAL {
                 last_commit_sample = Instant::now();
                 if let Some(commit) = SystemCommit::sample() {
                     if keep_graphics_pipelines() {
@@ -1348,9 +1415,7 @@ fn progress() {
                         }
                         commit_warning_active = low;
                     }
-                    if keep_drawn_pipelines_enabled() && drawn_commit_headroom_low(commit.headroom()) {
-                        refresh_drawn_commit_guard();
-                    }
+                    apply_drawn_commit_guard(&commit);
                 }
             }
             let waiting = WAITING.load(Ordering::Relaxed);

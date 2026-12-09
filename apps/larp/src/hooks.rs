@@ -428,6 +428,50 @@ pub fn range_allocator(blake3_hex: &str, base: usize) {
             f.rva
         ),
     }
+    // SAFETY: mapped title image, before any title thread runs.
+    unsafe { range_allocator_node_check_patch(blake3_hex, base) };
+}
+
+/// One-byte hardening of the title range allocator's `is_node(i)` check at
+/// `title+0xAD_52E2` (`je` `0x74` -> `jbe` `0x76`), rejecting indices past
+/// the node array (including `-1` / `0xFFFF`) instead of corrupting the heap.
+/// Default ON unless `LARP_RANGE_PATCH=0`. Byte-verified against both the
+/// 31-byte check and the 25-byte head initializer before writing.
+unsafe fn range_allocator_node_check_patch(blake3_hex: &str, base: usize) {
+    if std::env::var("LARP_RANGE_PATCH").ok().as_deref().map(str::trim) == Some("0") {
+        return;
+    }
+    if !blake3_hex.to_ascii_lowercase().starts_with("b99f876b74d4a77f") {
+        return;
+    }
+    const NODE_CHECK: usize = 0xAD_52D0;
+    const NODE_CHECK_CODE: [u8; 31] = [
+        0x31, 0xC0, 0x66, 0x39, 0x0D, 0x55, 0x9D, 0x5B, 0x08, 0x77, 0x13, 0x66, 0x39, 0x0D, 0x4E, 0x9D,
+        0x5B, 0x08, 0x74, 0x0A, 0x66, 0x39, 0x0D, 0x47, 0x9D, 0x5B, 0x08, 0x0F, 0x95, 0xC0, 0xC3,
+    ];
+    const NODE_CHECK_JE: usize = NODE_CHECK + 18;
+    const INIT_HEADS: usize = 0x5BA_929B;
+    const INIT_HEADS_CODE: [u8; 25] = [
+        0x8B, 0x0D, 0x7B, 0x5D, 0x4E, 0x03, 0x8D, 0x51, 0xFE, 0xFF, 0xC9, 0x66, 0x89, 0x15, 0x83, 0x5D,
+        0x4E, 0x03, 0x66, 0x89, 0x0D, 0x7E, 0x5D, 0x4E, 0x03,
+    ];
+    // SAFETY: mapped title image; read-only verification before writing.
+    let (check_ok, init_ok) = unsafe {
+        (
+            std::slice::from_raw_parts((base + NODE_CHECK) as *const u8, NODE_CHECK_CODE.len()) == NODE_CHECK_CODE,
+            std::slice::from_raw_parts((base + INIT_HEADS) as *const u8, INIT_HEADS_CODE.len()) == INIT_HEADS_CODE,
+        )
+    };
+    if !check_ok || !init_ok {
+        return;
+    }
+    // SAFETY: verified known build and code bytes; no title threads running yet.
+    match unsafe { larp_loader::patch(base + NODE_CHECK_JE, &[0x74], &[0x76]) } {
+        Ok(()) => tracing::info!(
+            "hook: range allocator node check at title+{NODE_CHECK_JE:#x} `je` -> `jbe` (rejects out-of-bounds/0xFFFF links)"
+        ),
+        Err(e) => tracing::warn!("hook: range allocator node check patch skipped: {e}"),
+    }
 }
 
 pub fn capacities(blake3_hex: &str, base: usize) {

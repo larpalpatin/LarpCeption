@@ -386,10 +386,13 @@ impl Drop for Heap {
         let at = std::ptr::from_ref::<Heap>(self) as usize;
         shader_heaps_change(|heaps| heaps.retain(|&(_, _, h)| h != at));
         // Both caches are keyed by the HostHeap's address, which a later
-        // Box<Heap> may reuse. Drop them before this heap's fields go.
-        if let Some(Some(host)) = self.host.get() {
-            crate::draw::forget_heap(host);
-            crate::memory::forget_heap(host);
+        // Box<Heap> may reuse. Drop them before this heap's fields go, and
+        // retire the HostHeap through the GPU fence queue so in-flight command
+        // lists finish reading its host descriptor heap before it is released.
+        if let Some(Some(host)) = self.host.take() {
+            crate::draw::forget_heap(&host);
+            crate::memory::forget_heap(&host);
+            crate::host::retire(host);
         }
     }
 }

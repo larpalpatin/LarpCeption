@@ -601,6 +601,134 @@ static REFUSED: Mutex<BTreeMap<i32, u64>> = Mutex::new(BTreeMap::new());
 /// Pipelines not created because their entry was there ([`unless_on_disk`]).
 pub(crate) static PASSED_OVER: AtomicU64 = AtomicU64::new(0);
 
+#[repr(C)]
+#[derive(Default)]
+struct SehFault {
+    code: u32,
+    access_kind: u32,
+    address: u64,
+    access_address: u64,
+}
+
+unsafe extern "C" {
+    fn larp_seh_call(
+        f: unsafe extern "C-unwind" fn(*mut std::ffi::c_void),
+        ctx: *mut std::ffi::c_void,
+        fault: *mut SehFault,
+    ) -> i32;
+}
+
+/// Driver compiler faults caught by [`invoke_create`].
+pub(crate) static FAULTS: AtomicU64 = AtomicU64::new(0);
+
+/// Whether `Create*PipelineState` calls are guarded (`LARP_COMPILER_GUARD`:
+/// `1`/`on`, `0`/`off`; on by default on AMD and Intel GPUs where driver
+/// compiler AVs can otherwise kill the process).
+fn compiler_guard_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = match std::env::var("LARP_COMPILER_GUARD").ok().as_deref().map(str::trim) {
+            Some(v) if ["1", "on", "true", "yes"].iter().any(|w| v.eq_ignore_ascii_case(w)) => true,
+            Some(v) if ["0", "off", "false", "no"].iter().any(|w| v.eq_ignore_ascii_case(w)) => false,
+            _ => crate::host::host().is_some_and(|h| h.is_amd() || h.is_intel()),
+        };
+        tracing::info!(
+            on,
+            "pipelines: driver compiler faults caught around host pipeline creation (LARP_COMPILER_GUARD)"
+        );
+        on
+    })
+}
+
+/// `module+offset` of a code address, or the address alone.
+fn locate_fault_address(address: usize) -> String {
+    use windows_sys::Win32::Foundation::HMODULE;
+    use windows_sys::Win32::System::LibraryLoader::{
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        GetModuleFileNameW, GetModuleHandleExW,
+    };
+    let mut module: HMODULE = std::ptr::null_mut();
+    // SAFETY: looks up the module holding `address`, its refcount unchanged.
+    let found = unsafe {
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            address as *const u16,
+            &mut module,
+        )
+    };
+    if found == 0 {
+        return format!("{address:#x}");
+    }
+    let mut path = [0u16; 260];
+    // SAFETY: a loaded module and the buffer's length.
+    let len = unsafe { GetModuleFileNameW(module, path.as_mut_ptr(), path.len() as u32) };
+    let path = String::from_utf16_lossy(&path[..len as usize]);
+    let name = path.rsplit('\\').next().unwrap_or(&path);
+    format!("{name}+{:#x}", address.saturating_sub(module as usize))
+}
+
+fn invoke_create<F>(
+    name: &str,
+    kind: &str,
+    mode: &str,
+    create: F,
+) -> windows::core::Result<ID3D12PipelineState>
+where
+    F: FnOnce() -> windows::core::Result<ID3D12PipelineState>,
+{
+    if !compiler_guard_enabled() {
+        return create();
+    }
+    struct Ctx<F> {
+        func: Option<F>,
+        result: Option<windows::core::Result<ID3D12PipelineState>>,
+    }
+    unsafe extern "C-unwind" fn trampoline<F>(raw: *mut std::ffi::c_void)
+    where
+        F: FnOnce() -> windows::core::Result<ID3D12PipelineState>,
+    {
+        // SAFETY: `raw` points to `Ctx<F>` on `invoke_create`'s stack.
+        let ctx = unsafe { &mut *raw.cast::<Ctx<F>>() };
+        if let Some(func) = ctx.func.take() {
+            ctx.result = Some(func());
+        }
+    }
+    let mut ctx = Ctx { func: Some(create), result: None };
+    let mut fault = SehFault::default();
+    // SAFETY: `trampoline::<F>` runs synchronously inside `larp_seh_call`'s `__try`.
+    let ok = unsafe { larp_seh_call(trampoline::<F>, (&raw mut ctx).cast(), &raw mut fault) };
+    if ok != 0 {
+        return ctx
+            .result
+            .unwrap_or_else(|| Err(windows::core::Error::from(windows::Win32::Foundation::E_FAIL)));
+    }
+    // The closure never returned; forget its partially-unwound state.
+    std::mem::forget(ctx);
+    let at = locate_fault_address(fault.address as usize);
+    let access = if fault.code == 0xC000_0005 {
+        let op = match fault.access_kind {
+            0 => "read",
+            1 => "write",
+            _ => "execute",
+        };
+        format!(" ({op} {:#x})", fault.access_address)
+    } else {
+        String::new()
+    };
+    FAULTS.fetch_add(1, Relaxed);
+    tracing::error!(
+        thread = crate::host::thread_id(),
+        mode,
+        kind,
+        blob = name,
+        shaders = %label_now(),
+        exception = %format_args!("{:#010x}", fault.code),
+        at = %format!("{at}{access}"),
+        "host pipeline: driver shader compiler faulted, caught (LARP_COMPILER_GUARD); leaving pipeline out"
+    );
+    Err(windows::core::Error::from(windows::Win32::Foundation::E_FAIL))
+}
+
 /// The pipeline named `name`, of `kind`: by `create` with its cached blob
 /// if there is one, else (or if the host refuses it) by `create(None)`,
 /// its blob then queued for the writer. Returned at once in every case.
@@ -609,7 +737,16 @@ pub(crate) fn pipeline(
     kind: &str,
     create: impl Fn(Option<&[u8]>) -> windows::core::Result<ID3D12PipelineState>,
 ) -> windows::core::Result<ID3D12PipelineState> {
-    pipeline_in(store(), name, kind, create, cached_blob)
+    pipeline_in(
+        store(),
+        name,
+        kind,
+        |blob| {
+            let mode = if blob.is_some() { "load" } else { "make" };
+            invoke_create(name, kind, mode, || create(blob))
+        },
+        cached_blob,
+    )
 }
 
 fn pipeline_in<T>(

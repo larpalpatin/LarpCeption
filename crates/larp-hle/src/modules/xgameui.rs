@@ -122,7 +122,7 @@ mod dialog {
     const EM_LIMITTEXT: u32 = 0xc5;
 
     /// The dialog's state, behind its user data while it runs.
-    struct Entry {
+    pub(super) struct Entry {
         max: u32,
         typed: Option<String>,
     }
@@ -185,6 +185,25 @@ mod dialog {
         entry.typed
     }
 
+    /// Computes the UTF-16 buffer length (including NUL) from `GetWindowTextLengthW`,
+    /// safely handling negative error returns without `usize` wrap-around.
+    pub(super) fn text_buffer_len(raw_len: i32) -> usize {
+        usize::try_from(raw_len).unwrap_or(0).saturating_add(1)
+    }
+
+    /// Decodes UTF-16 dialog text returned by `GetWindowTextW`, clamping negative
+    /// or out-of-bounds counts to `buffer.len()`.
+    pub(super) fn decode_dialog_text(buffer: &[u16], copied: i32) -> String {
+        let len = usize::try_from(copied).unwrap_or(0).min(buffer.len());
+        String::from_utf16_lossy(&buffer[..len])
+    }
+
+    /// Converts a `GWLP_USERDATA` integer back to a non-null `Entry` pointer.
+    pub(super) fn entry_ptr(user_data: isize) -> Option<*mut Entry> {
+        let ptr = user_data as *mut Entry;
+        (!ptr.is_null()).then_some(ptr)
+    }
+
     extern "system" fn procedure(dialog: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> isize {
         // SAFETY: our dialog; its user data is the `Entry` from `ask`,
         // stored at WM_INITDIALOG.
@@ -193,19 +212,27 @@ mod dialog {
             match message {
                 wm::WM_INITDIALOG => {
                     wm::SetWindowLongPtrW(dialog, wm::GWLP_USERDATA, lparam);
-                    let entry = &*(lparam as *const Entry);
-                    wm::SendMessageW(edit, EM_LIMITTEXT, entry.max as WPARAM, 0);
-                    wm::SendMessageW(edit, EM_SETSEL, 0, -1);
-                    SetFocus(edit);
+                    if let Some(ptr) = entry_ptr(lparam) {
+                        let entry = &*ptr;
+                        if !edit.is_null() {
+                            wm::SendMessageW(edit, EM_LIMITTEXT, entry.max as WPARAM, 0);
+                            wm::SendMessageW(edit, EM_SETSEL, 0, -1);
+                            SetFocus(edit);
+                        }
+                    }
                     0 // focus set here
                 }
                 wm::WM_COMMAND => {
-                    let entry = &mut *(wm::GetWindowLongPtrW(dialog, wm::GWLP_USERDATA) as *mut Entry);
                     match (wparam & 0xffff) as i32 {
                         wm::IDOK => {
-                            let mut buffer = vec![0u16; wm::GetWindowTextLengthW(edit) as usize + 1];
-                            let n = wm::GetWindowTextW(edit, buffer.as_mut_ptr(), buffer.len() as i32);
-                            entry.typed = Some(String::from_utf16_lossy(&buffer[..n.max(0) as usize]));
+                            if let Some(ptr) = entry_ptr(wm::GetWindowLongPtrW(dialog, wm::GWLP_USERDATA))
+                                && !edit.is_null()
+                            {
+                                let mut buffer = vec![0u16; text_buffer_len(wm::GetWindowTextLengthW(edit))];
+                                let cap = i32::try_from(buffer.len()).unwrap_or(i32::MAX);
+                                let n = wm::GetWindowTextW(edit, buffer.as_mut_ptr(), cap);
+                                (*ptr).typed = Some(decode_dialog_text(&buffer, n));
+                            }
                             wm::EndDialog(dialog, 1);
                         }
                         wm::IDCANCEL => {
