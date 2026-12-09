@@ -16,7 +16,7 @@
 //!   streaming residency bits cause zero cross-core atomic RFOs.
 
 use std::sync::atomic::{
-    AtomicI64, AtomicU32, AtomicU64, AtomicUsize,
+    AtomicI64, AtomicPtr, AtomicU8, AtomicU32, AtomicU64, AtomicUsize,
     Ordering::{AcqRel, Acquire, Relaxed, Release},
 };
 
@@ -26,6 +26,9 @@ use super::{FunctionTarget, RecompStatus, STATS};
 // Image offsets & verified prologue signatures (game_scarlett_master.exe 1.0.2.1).
 
 pub const CRIT_SECTION_LOCK_RVA: usize = 0x000_4b40;
+pub const CRIT_SECTION_LOCK_FAST_RVA: usize = 0x001_9ba0;
+pub const NODE_SPIN_LOCK_RVA: usize = 0x4f4_b5f0;
+pub const NODE_SPIN_TRY_LOCK_RVA: usize = 0x4f4_b630;
 pub const CRIT_SECTION_UNLOCK_RVA: usize = 0x4d9_dab0;
 pub const MPMC_PRIORITY_POP_RVA: usize = 0x4d9_d9f0;
 pub const MPMC_PRIORITY_PUSH_RVA: usize = 0x4da_41a0;
@@ -62,6 +65,21 @@ const UNLOCKED_STATE: u64 = 0xffff_ffff_0000_0000;
 pub(crate) const CRIT_SECTION_LOCK_PROLOGUE: &[u8] = &[
     0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xec, 0x28,
     0x8b, 0x69, 0x1c, 0x48, 0x8b, 0x19,
+];
+
+pub(crate) const CRIT_SECTION_LOCK_FAST_PROLOGUE: &[u8] = &[
+    0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x28, 0x48, 0x8b, 0x01,
+    0x48, 0x85, 0xc0, 0x74, 0x6c,
+];
+
+pub(crate) const NODE_SPIN_LOCK_PROLOGUE: &[u8] = &[
+    0x56, 0x57, 0x48, 0x83, 0xec, 0x28, 0x89, 0xd6, 0x48, 0x89, 0xcf, 0xe8,
+    0x30, 0x00, 0x00, 0x00,
+];
+
+pub(crate) const NODE_SPIN_TRY_LOCK_PROLOGUE: &[u8] = &[
+    0x48, 0x8b, 0x41, 0x40, 0x89, 0xd2, 0x4c, 0x8b, 0x04, 0xd0, 0x41, 0x80,
+    0xb8, 0xe0, 0x00, 0x00, 0x00, 0x03, 0x75, 0x2c,
 ];
 
 pub(crate) const CRIT_SECTION_UNLOCK_PROLOGUE: &[u8] = &[
@@ -839,6 +857,121 @@ pub extern "win64" fn recomp_rwlock_release_shared_direct(rw: *mut u8) {
     }
 }
 
+/// Core logic of `CriticalSectionLockFast` (`+0x19ba0`): early-returns when
+/// `[lock] == 0` (disabled token), otherwise performs inline TLS read + short
+/// 16-round TTAS spin before falling back to `slow_wait`.
+#[inline(always)]
+unsafe fn critical_section_lock_fast_inner(
+    lock: *mut u8,
+    tid_slot: *mut u32,
+    init_tid: InitTlsTidFn,
+    slow_wait: CritSectionWaitFn,
+) {
+    let state_atomic = unsafe { &*(lock as *const AtomicU64) };
+    let mut state = state_atomic.load(Relaxed);
+    if state == 0 {
+        return;
+    }
+
+    let mut tid = unsafe { tid_slot.read() };
+    if tid == u32::MAX {
+        tid = unsafe { init_tid() };
+        unsafe { tid_slot.write(tid) };
+    }
+
+    if (state >> 32) as u32 == tid {
+        let depth = unsafe { lock.add(0x10) as *mut u32 };
+        unsafe { depth.write(depth.read().wrapping_add(1)) };
+        return;
+    }
+
+    let desired = ((tid as u64) << 32) | 1;
+    for _ in 0..16 {
+        if state == UNLOCKED_STATE
+            && state_atomic
+                .compare_exchange_weak(UNLOCKED_STATE, desired, Acquire, Relaxed)
+                .is_ok()
+        {
+            unsafe { (lock.add(0x10) as *mut u32).write(1) };
+            return;
+        }
+        core::hint::spin_loop();
+        state = state_atomic.load(Relaxed);
+    }
+
+    loop {
+        if state == UNLOCKED_STATE {
+            match state_atomic.compare_exchange(UNLOCKED_STATE, desired, Acquire, Relaxed) {
+                Ok(_) => {
+                    unsafe { (lock.add(0x10) as *mut u32).write(1) };
+                    return;
+                }
+                Err(actual) => {
+                    state = actual;
+                    continue;
+                }
+            }
+        }
+        if unsafe { slow_wait(lock, tid, state) } != 0 {
+            return;
+        }
+        state = state_atomic.load(Relaxed);
+    }
+}
+
+pub extern "win64" fn recomp_critical_section_lock_fast(lock: *mut u8) {
+    // SAFETY: globals and `title_tls_index` initialized once at install before any title thread runs.
+    unsafe {
+        let tls = current_title_tls_block();
+        let tid_slot = tls.add(TLS_TID_OFFSET) as *mut u32;
+        let init_tid: InitTlsTidFn = std::mem::transmute(INIT_TLS_TID_ADDR.load(Relaxed));
+        let slow_wait: CritSectionWaitFn = std::mem::transmute(CRIT_SECTION_WAIT_ADDR.load(Relaxed));
+        critical_section_lock_fast_inner(lock, tid_slot, init_tid, slow_wait);
+    }
+}
+
+/// TTAS replacement for `+0x4f4b630`: tests `[node + 0xe0] == 3` and performs a
+/// shared read of `[node + 0xf0] == 0` BEFORE issuing `LOCK CMPXCHG`, avoiding
+/// cross-core L3 cache-line invalidation storms across recording workers.
+///
+/// Uses `AtomicPtr`/`AtomicU8` `Acquire` loads (NOT non-atomic `.read()`) so
+/// LLVM cannot hoist the state check out of [`recomp_node_spin_lock`]'s loop.
+#[inline(always)]
+pub extern "win64" fn recomp_node_spin_try_lock(mgr: *mut u8, idx: u32) -> u8 {
+    // SAFETY: matches `+0x4f4b630` layout (`[mgr+0x40]` node table, `[mgr+0xb0]` refcount).
+    unsafe {
+        let table = (&*(mgr.add(0x40) as *const AtomicPtr<*mut u8>)).load(Acquire);
+        let node = (&*(table.add(idx as usize) as *const AtomicPtr<u8>)).load(Acquire);
+        if (&*(node.add(0xe0) as *const AtomicU8)).load(Acquire) != 3 {
+            return 0;
+        }
+        let lock_word = &*(node.add(0xf0) as *const AtomicU32);
+        if lock_word.load(Relaxed) != 0 {
+            return 0;
+        }
+        if lock_word.compare_exchange(0, 1, Acquire, Relaxed).is_err() {
+            return 0;
+        }
+        let ref_word = &*(mgr.add(0xb0) as *const AtomicU32);
+        let old = ref_word.fetch_add(1, AcqRel);
+        if old.wrapping_sub(1) >= 0xffff_fffe {
+            ref_word.fetch_sub(1, AcqRel);
+            let _ = lock_word.compare_exchange(1, 0, Release, Relaxed);
+            return 0;
+        }
+        1
+    }
+}
+
+/// Inlined TTAS spinlock replacement for `+0x4f4b5f0`: eliminates both
+/// out-of-line `call +0x4f4b630` and out-of-line `call +0x4f4b620` (`PAUSE; RET`)
+/// inside every spin iteration.
+pub extern "win64" fn recomp_node_spin_lock(mgr: *mut u8, idx: u32) {
+    while recomp_node_spin_try_lock(mgr, idx) == 0 {
+        core::hint::spin_loop();
+    }
+}
+
 /// Initializes image-base globals used by cross-module callers (e.g. `lookup`,
 /// `core_rt`, `stream_gc`) even when `VICTORY_RECOMP_SYNC=0`.
 #[cfg(windows)]
@@ -859,6 +992,24 @@ pub(crate) unsafe fn apply(base: usize, size: usize, pool: &mut super::DetourPoo
             offset: CRIT_SECTION_LOCK_RVA,
             prologue: CRIT_SECTION_LOCK_PROLOGUE,
             replacement: recomp_critical_section_lock as *const () as usize,
+        },
+        FunctionTarget {
+            name: "CriticalSectionLockFast",
+            offset: CRIT_SECTION_LOCK_FAST_RVA,
+            prologue: CRIT_SECTION_LOCK_FAST_PROLOGUE,
+            replacement: recomp_critical_section_lock_fast as *const () as usize,
+        },
+        FunctionTarget {
+            name: "NodeSpinLock",
+            offset: NODE_SPIN_LOCK_RVA,
+            prologue: NODE_SPIN_LOCK_PROLOGUE,
+            replacement: recomp_node_spin_lock as *const () as usize,
+        },
+        FunctionTarget {
+            name: "NodeSpinTryLock",
+            offset: NODE_SPIN_TRY_LOCK_RVA,
+            prologue: NODE_SPIN_TRY_LOCK_PROLOGUE,
+            replacement: recomp_node_spin_try_lock as *const () as usize,
         },
         FunctionTarget {
             name: "SYNC_UnlockCriticalSection",
@@ -934,8 +1085,17 @@ pub(crate) unsafe fn apply(base: usize, size: usize, pool: &mut super::DetourPoo
         },
     ];
 
+    let tls_verified = larp_loader::title_tls_index().is_some();
     let mut replaced = 0usize;
     for t in &targets {
+        if matches!(t.offset, CRIT_SECTION_LOCK_RVA | CRIT_SECTION_LOCK_FAST_RVA) && !tls_verified {
+            tracing::warn!(
+                func = t.name,
+                offset = format_args!("{:#x}", t.offset),
+                "surgical recomp [sync]: title TLS slot index not verified, skipped"
+            );
+            continue;
+        }
         let status = unsafe { super::install_detour(base, size, pool, t) };
         match status {
             RecompStatus::Done => {

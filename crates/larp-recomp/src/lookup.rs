@@ -157,6 +157,10 @@ fn murmur3_fmix32(mut h: u32) -> u32 {
 /// pairs `(packed_key, val)` for `(packed_key >> 2) == (key & 0x3fff_ffff)`,
 /// and returns `1` as soon as a valid entry (`(packed_key & 3) == 0` and
 /// `val != u32::MAX`) is found.
+///
+/// Uses AVX-512 (8 pairs / 64 B per step, fault-suppressing masked tail) or
+/// AVX2 (4 pairs / 32 B per step) with next-entry prefetch.
+#[allow(clippy::incompatible_msrv)]
 pub extern "win64" fn recomp_lookup_shader_param(
     array: *const *const *const u8,
     count: u16,
@@ -168,23 +172,175 @@ pub extern "win64" fn recomp_lookup_shader_param(
     let needle = key & 0x3fff_ffff;
     // SAFETY: `array` holds `count` valid double-indirected parameter tables.
     unsafe {
-        for i in 0..usize::from(count) {
-            let obj = *(*array.add(i));
-            let table = (obj.add(0xc98) as *const *const u8).read().add(8);
-            let n = table.add(3).read() as usize;
-            if n == 0 {
-                continue;
+        #[cfg(target_arch = "x86_64")]
+        {
+            if std::arch::is_x86_feature_detected!("avx512f") {
+                return lookup_shader_param_avx512(array, usize::from(count), needle);
             }
-            let off = (table.add(0x0e) as *const u16).read() as usize;
-            let pairs = table.add(off) as *const u32;
-            for j in 0..n {
-                let packed = pairs.add(j * 2).read();
+            if std::arch::is_x86_feature_detected!("avx2") {
+                return lookup_shader_param_avx2(array, usize::from(count), needle);
+            }
+        }
+        lookup_shader_param_scalar(array, usize::from(count), needle)
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f")]
+#[allow(clippy::incompatible_msrv)]
+unsafe fn lookup_shader_param_avx512(
+    array: *const *const *const u8,
+    count: usize,
+    needle: u32,
+) -> u8 {
+    use std::arch::x86_64::{
+        _MM_HINT_T0, __m512i, _mm_prefetch, _mm512_loadu_si512, _mm512_mask_cmpeq_epi32_mask,
+        _mm512_maskz_loadu_epi32, _mm512_set1_epi32, _mm512_srli_epi32,
+    };
+
+    let needle_vec = _mm512_set1_epi32(needle as i32);
+    for i in 0..count {
+        if i + 1 < count {
+            let next_slot = unsafe { *array.add(i + 1) };
+            _mm_prefetch(next_slot as *const i8, _MM_HINT_T0);
+        }
+        let obj = unsafe { *(*array.add(i)) };
+        let table = unsafe { (obj.add(0xc98) as *const *const u8).read().add(8) };
+        let n = unsafe { table.add(3).read() } as usize;
+        if n == 0 {
+            continue;
+        }
+        let off = unsafe { (table.add(0x0e) as *const u16).read() } as usize;
+        let pairs = unsafe { table.add(off) as *const u32 };
+
+        let mut j = 0usize;
+        let mut terminated = false;
+        while j + 8 <= n {
+            let base = unsafe { pairs.add(j * 2) };
+            if j + 16 <= n {
+                unsafe { _mm_prefetch(base.add(16) as *const i8, _MM_HINT_T0) };
+            }
+            let v = unsafe { _mm512_loadu_si512(base as *const __m512i) };
+            let shifted = _mm512_srli_epi32::<2>(v);
+            let m = _mm512_mask_cmpeq_epi32_mask(0x5555, shifted, needle_vec);
+            if m != 0 {
+                let lane = m.trailing_zeros() as usize;
+                let packed = unsafe { base.add(lane).read() };
+                if (packed & 3) == 0 && unsafe { base.add(lane + 1).read() } != u32::MAX {
+                    return 1;
+                }
+                terminated = true;
+                break;
+            }
+            j += 8;
+        }
+
+        if !terminated && j < n {
+            let rem = n - j;
+            let elem_mask = ((1u32 << (rem * 2)) - 1) as u16;
+            let key_lanes = elem_mask & 0x5555;
+            let base = unsafe { pairs.add(j * 2) };
+            let v = unsafe { _mm512_maskz_loadu_epi32(elem_mask, base as *const i32) };
+            let shifted = _mm512_srli_epi32::<2>(v);
+            let m = _mm512_mask_cmpeq_epi32_mask(key_lanes, shifted, needle_vec);
+            if m != 0 {
+                let lane = m.trailing_zeros() as usize;
+                let packed = unsafe { base.add(lane).read() };
+                if (packed & 3) == 0 && unsafe { base.add(lane + 1).read() } != u32::MAX {
+                    return 1;
+                }
+            }
+        }
+    }
+    0
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn lookup_shader_param_avx2(
+    array: *const *const *const u8,
+    count: usize,
+    needle: u32,
+) -> u8 {
+    use std::arch::x86_64::{
+        _MM_HINT_T0, __m256i, _mm_prefetch, _mm256_castsi256_ps, _mm256_cmpeq_epi32,
+        _mm256_loadu_si256, _mm256_movemask_ps, _mm256_set1_epi32, _mm256_srli_epi32,
+    };
+
+    let needle_vec = _mm256_set1_epi32(needle as i32);
+    for i in 0..count {
+        if i + 1 < count {
+            let next_slot = unsafe { *array.add(i + 1) };
+            _mm_prefetch(next_slot as *const i8, _MM_HINT_T0);
+        }
+        let obj = unsafe { *(*array.add(i)) };
+        let table = unsafe { (obj.add(0xc98) as *const *const u8).read().add(8) };
+        let n = unsafe { table.add(3).read() } as usize;
+        if n == 0 {
+            continue;
+        }
+        let off = unsafe { (table.add(0x0e) as *const u16).read() } as usize;
+        let pairs = unsafe { table.add(off) as *const u32 };
+
+        let mut j = 0usize;
+        let mut terminated = false;
+        while j + 4 <= n {
+            let base = unsafe { pairs.add(j * 2) };
+            let v = unsafe { _mm256_loadu_si256(base as *const __m256i) };
+            let shifted = _mm256_srli_epi32::<2>(v);
+            let m = (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(
+                shifted, needle_vec,
+            ))) as u32)
+                & 0x55;
+            if m != 0 {
+                let lane = m.trailing_zeros() as usize;
+                let packed = unsafe { base.add(lane).read() };
+                if (packed & 3) == 0 && unsafe { base.add(lane + 1).read() } != u32::MAX {
+                    return 1;
+                }
+                terminated = true;
+                break;
+            }
+            j += 4;
+        }
+
+        if !terminated {
+            while j < n {
+                let packed = unsafe { pairs.add(j * 2).read() };
                 if (packed >> 2) == needle {
-                    if (packed & 3) == 0 && pairs.add(j * 2 + 1).read() != u32::MAX {
+                    if (packed & 3) == 0 && unsafe { pairs.add(j * 2 + 1).read() } != u32::MAX {
                         return 1;
                     }
                     break;
                 }
+                j += 1;
+            }
+        }
+    }
+    0
+}
+
+unsafe fn lookup_shader_param_scalar(
+    array: *const *const *const u8,
+    count: usize,
+    needle: u32,
+) -> u8 {
+    for i in 0..count {
+        let obj = unsafe { *(*array.add(i)) };
+        let table = unsafe { (obj.add(0xc98) as *const *const u8).read().add(8) };
+        let n = unsafe { table.add(3).read() } as usize;
+        if n == 0 {
+            continue;
+        }
+        let off = unsafe { (table.add(0x0e) as *const u16).read() } as usize;
+        let pairs = unsafe { table.add(off) as *const u32 };
+        for j in 0..n {
+            let packed = unsafe { pairs.add(j * 2).read() };
+            if (packed >> 2) == needle {
+                if (packed & 3) == 0 && unsafe { pairs.add(j * 2 + 1).read() } != u32::MAX {
+                    return 1;
+                }
+                break;
             }
         }
     }
@@ -193,6 +349,9 @@ pub extern "win64" fn recomp_lookup_shader_param(
 
 /// Replaces `FUN_140047dc0`: open-addressed power-of-two `u32 -> u32` lookup
 /// with direct-index / single-element fast paths when `[map + 0x1c] == 0`.
+///
+/// Uses AVX-512 (8 buckets / 64 B) or AVX2 (4 buckets / 32 B) SIMD probing.
+#[allow(clippy::incompatible_msrv)]
 pub extern "win64" fn recomp_open_hash_lookup_u32(
     map: *const u8,
     key: u32,
@@ -208,20 +367,17 @@ pub extern "win64" fn recomp_open_hash_lookup_u32(
             if cap == 0 {
                 return 0;
             }
-            let mask = cap.wrapping_sub(1);
             let entries = (map.add(0x20) as *const *const u32).read();
-            let mut idx = key & mask;
-            loop {
-                let k = entries.add((idx as usize) * 2).read();
-                if k == u32::MAX {
-                    return 0;
+            #[cfg(target_arch = "x86_64")]
+            {
+                if std::arch::is_x86_feature_detected!("avx512f") {
+                    return open_hash_probe_avx512(entries, cap, key, out_val);
                 }
-                if k == key {
-                    out_val.write(entries.add((idx as usize) * 2 + 1).read());
-                    return 1;
+                if std::arch::is_x86_feature_detected!("avx2") {
+                    return open_hash_probe_avx2(entries, cap, key, out_val);
                 }
-                idx = idx.wrapping_add(1) & mask;
             }
+            return open_hash_probe_scalar(entries, cap, key, out_val);
         }
 
         // Direct-indexed / single-entry mode (`[map + 0x1c] == 0`).
@@ -243,6 +399,138 @@ pub extern "win64" fn recomp_open_hash_lookup_u32(
             return 1;
         }
         0
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f")]
+#[allow(clippy::incompatible_msrv)]
+unsafe fn open_hash_probe_avx512(
+    entries: *const u32,
+    cap: u32,
+    key: u32,
+    out_val: *mut u32,
+) -> u8 {
+    use std::arch::x86_64::{
+        __m512i, _mm512_loadu_si512, _mm512_mask_cmpeq_epi32_mask, _mm512_maskz_loadu_epi32,
+        _mm512_set1_epi32,
+    };
+
+    let mask = cap.wrapping_sub(1);
+    let cap_usize = cap as usize;
+    let key_vec = _mm512_set1_epi32(key as i32);
+    let empty_vec = _mm512_set1_epi32(-1);
+    let mut idx = key & mask;
+
+    loop {
+        let idx_usize = idx as usize;
+        let base = unsafe { entries.add(idx_usize * 2) };
+        if idx_usize + 8 <= cap_usize {
+            let v = unsafe { _mm512_loadu_si512(base as *const __m512i) };
+            let key_mask = _mm512_mask_cmpeq_epi32_mask(0x5555, v, key_vec);
+            let empty_mask = _mm512_mask_cmpeq_epi32_mask(0x5555, v, empty_vec);
+            if (key_mask | empty_mask) != 0 {
+                if key_mask.trailing_zeros() < empty_mask.trailing_zeros() {
+                    let lane = key_mask.trailing_zeros() as usize;
+                    unsafe { out_val.write(base.add(lane + 1).read()) };
+                    return 1;
+                }
+                return 0;
+            }
+            idx = idx.wrapping_add(8) & mask;
+        } else {
+            let rem = cap_usize - idx_usize;
+            let elem_mask = ((1u32 << (rem * 2)) - 1) as u16;
+            let key_lanes = elem_mask & 0x5555;
+            let v = unsafe { _mm512_maskz_loadu_epi32(elem_mask, base as *const i32) };
+            let key_mask = _mm512_mask_cmpeq_epi32_mask(key_lanes, v, key_vec);
+            let empty_mask = _mm512_mask_cmpeq_epi32_mask(key_lanes, v, empty_vec);
+            if (key_mask | empty_mask) != 0 {
+                if key_mask.trailing_zeros() < empty_mask.trailing_zeros() {
+                    let lane = key_mask.trailing_zeros() as usize;
+                    unsafe { out_val.write(base.add(lane + 1).read()) };
+                    return 1;
+                }
+                return 0;
+            }
+            idx = idx.wrapping_add(rem as u32) & mask;
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn open_hash_probe_avx2(
+    entries: *const u32,
+    cap: u32,
+    key: u32,
+    out_val: *mut u32,
+) -> u8 {
+    use std::arch::x86_64::{
+        __m256i, _mm256_castsi256_ps, _mm256_cmpeq_epi32, _mm256_loadu_si256,
+        _mm256_movemask_ps, _mm256_set1_epi32,
+    };
+
+    let mask = cap.wrapping_sub(1);
+    let cap_usize = cap as usize;
+    let key_vec = _mm256_set1_epi32(key as i32);
+    let empty_vec = _mm256_set1_epi32(-1);
+    let mut idx = key & mask;
+
+    loop {
+        let idx_usize = idx as usize;
+        let base = unsafe { entries.add(idx_usize * 2) };
+        if idx_usize + 4 <= cap_usize {
+            let v = unsafe { _mm256_loadu_si256(base as *const __m256i) };
+            let key_mask = (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(
+                v, key_vec,
+            ))) as u32)
+                & 0x55;
+            let empty_mask = (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(
+                v, empty_vec,
+            ))) as u32)
+                & 0x55;
+            if (key_mask | empty_mask) != 0 {
+                if key_mask.trailing_zeros() < empty_mask.trailing_zeros() {
+                    let lane = key_mask.trailing_zeros() as usize;
+                    unsafe { out_val.write(base.add(lane + 1).read()) };
+                    return 1;
+                }
+                return 0;
+            }
+            idx = idx.wrapping_add(4) & mask;
+        } else {
+            let k = unsafe { base.read() };
+            if k == u32::MAX {
+                return 0;
+            }
+            if k == key {
+                unsafe { out_val.write(base.add(1).read()) };
+                return 1;
+            }
+            idx = idx.wrapping_add(1) & mask;
+        }
+    }
+}
+
+unsafe fn open_hash_probe_scalar(
+    entries: *const u32,
+    cap: u32,
+    key: u32,
+    out_val: *mut u32,
+) -> u8 {
+    let mask = cap.wrapping_sub(1);
+    let mut idx = key & mask;
+    loop {
+        let k = unsafe { entries.add((idx as usize) * 2).read() };
+        if k == u32::MAX {
+            return 0;
+        }
+        if k == key {
+            unsafe { out_val.write(entries.add((idx as usize) * 2 + 1).read()) };
+            return 1;
+        }
+        idx = idx.wrapping_add(1) & mask;
     }
 }
 

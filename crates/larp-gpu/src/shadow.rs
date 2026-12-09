@@ -847,6 +847,9 @@ const PIECE: usize = 64 << 10;
 // own copies write title memory and not the copy, and the card runs the
 // lists only afterwards).
 
+mod wide_small;
+pub(crate) use wide_small::Work;
+
 type Job = Box<dyn FnOnce() + Send>;
 
 /// Threads kept for [`wide`]: what they are to do, a batch to each call
@@ -895,6 +898,12 @@ fn next_job(batches: &mut Vec<WideBatch>) -> Option<Job> {
     job
 }
 
+fn wide_threads() -> usize {
+    std::thread::available_parallelism()
+        .map_or(4, |n| n.get() / 4)
+        .clamp(2, 6)
+}
+
 fn workers() -> &'static Workers {
     static WORKERS: std::sync::OnceLock<Workers> = std::sync::OnceLock::new();
     static STARTED: std::sync::Once = std::sync::Once::new();
@@ -903,7 +912,7 @@ fn workers() -> &'static Workers {
         more: std::sync::Condvar::new(),
     });
     STARTED.call_once(|| {
-        let n = std::thread::available_parallelism().map_or(4, |n| n.get() / 4).clamp(2, 6);
+        let n = wide_threads();
         for i in 0..n {
             let _ = std::thread::Builder::new().name(format!("larp-wide-{i}")).spawn(move || {
                 crate::host::frame_thread();
@@ -928,16 +937,24 @@ fn workers() -> &'static Workers {
     workers
 }
 
-/// Runs `jobs` on the kept threads and on this one, and returns when all
-/// of them are done. The jobs copy and compare memory; they do not panic.
-fn wide(jobs: Vec<Job>) {
+/// Runs `jobs` (about `work` in all) on the kept threads and on this one,
+/// and returns when all of them are done. The jobs copy and compare memory;
+/// they do not panic. With `LARP_WIDE_SMALL` (default ON), work below the
+/// fan-out threshold runs inline and larger work wakes only as many helpers
+/// as the estimate justifies.
+fn wide(work: Work, jobs: Vec<Job>) {
+    wide_with(wide_small::on(), work, jobs);
+}
+
+fn wide_with(small: bool, work: Work, jobs: Vec<Job>) {
     let _zone = larp_tracy::zone!("refreshes spread over threads");
-    if jobs.len() < 2 {
+    let threads = wide_threads();
+    let wide_small::Plan::Wake(wake) = wide_small::plan(small, work, jobs.len(), threads) else {
         for job in jobs {
             job();
         }
         return;
-    }
+    };
     static CALLS: AtomicU64 = AtomicU64::new(0);
     let id = CALLS.fetch_add(1, Ordering::Relaxed);
     let behind = WIDE_BEHIND.with(|b| b.get());
@@ -962,7 +979,9 @@ fn wide(jobs: Vec<Job>) {
             .collect();
         queue.push(WideBatch { id, jobs });
     }
-    workers.more.notify_all();
+    for _ in 0..wake {
+        workers.more.notify_one();
+    }
     loop {
         let job = {
             let mut queue = workers.jobs.lock().unwrap_or_else(|e| e.into_inner());
@@ -997,8 +1016,8 @@ fn wide(jobs: Vec<Job>) {
 
 /// [`wide`], for the host's own work on host copies (a submission's
 /// refreshes, the merge of what shaders wrote to card copies).
-pub(crate) fn wide_run(jobs: Vec<Box<dyn FnOnce() + Send>>) {
-    wide(jobs);
+pub(crate) fn wide_run(work: Work, jobs: Vec<Box<dyn FnOnce() + Send>>) {
+    wide(work, jobs);
 }
 
 /// About this many bytes to a piece of work for [`wide`].
@@ -1021,7 +1040,8 @@ pub(crate) fn take_snapshots() {
     let _timed = Timed(std::time::Instant::now(), 9);
     #[cfg(feature = "diagnostics")]
     SNAP_STATS[8].fetch_add(1, Ordering::Relaxed);
-    wide(copy_jobs(snaps));
+    let work = Work::bytes(snaps.len(), snaps.iter().map(|s| s.2).sum());
+    wide(work, copy_jobs(snaps));
 }
 
 /// Diagnostics, since the last frame-rate line: refreshes around declared
@@ -1198,6 +1218,7 @@ fn find_pieces(scans: Vec<(usize, usize, usize, usize, usize)>) -> Vec<Vec<(usiz
         }));
     };
     let count = scans.len();
+    let work = Work::bytes(count, scans.iter().map(|s| s.4.saturating_sub(s.3)).sum());
     for (which, (data, before, start, from, to)) in scans.into_iter().enumerate() {
         let (mut at, mut place) = (from, 0);
         while at < to {
@@ -1221,7 +1242,7 @@ fn find_pieces(scans: Vec<(usize, usize, usize, usize, usize)>) -> Vec<Vec<(usiz
         }
     }
     flush(&mut group, &mut jobs);
-    wide(jobs);
+    wide(work, jobs);
     let mut found = std::mem::take(&mut *found.lock().unwrap_or_else(|e| e.into_inner()));
     found.sort_unstable_by_key(|f| (f.0, f.1));
     let mut out = vec![Vec::new(); count];
