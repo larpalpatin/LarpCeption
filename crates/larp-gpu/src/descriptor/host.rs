@@ -588,10 +588,11 @@ impl HostHeap {
         };
         // A slot never written is undefined: shaders reading one (a slot
         // the title wrote in a way we do not know, or a table entry no
-        // used-resource entry names) read a wild address. Every slot starts
-        // null instead.
+        // used-resource entry names) read a wild address. Every title slot
+        // starts null instead (a sampler heap keeps the linear samplers
+        // written past the title's slots above).
         let started = std::time::Instant::now();
-        if let Err(e) = h.fill_null(kind, size) {
+        if let Err(e) = h.fill_null(kind, null_fill_count(sampler, count, size)) {
             tracing::warn!(error = %e, "host descriptor heap: its slots not made null");
         }
         tracing::debug!(ms = started.elapsed().as_millis(), "host descriptor heap: its slots made null");
@@ -609,14 +610,17 @@ impl HostHeap {
     /// Makes the first `total` slots null: one null slot in a CPU-side heap,
     /// doubled by copies to a block, the block copied over the heap.
     fn fill_null(&self, kind: D3D12_DESCRIPTOR_HEAP_TYPE, total: u32) -> windows::core::Result<()> {
-        const BLOCK: u32 = 1 << 16;
+        let block_size = null_fill_block_size(total);
+        if block_size == 0 {
+            return Ok(());
+        }
         let Some(host) = host() else { return Ok(()) };
         // SAFETY: plain heap creation and copies inside live heaps.
         unsafe {
             let block: ID3D12DescriptorHeap =
                 host.device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
                     Type: kind,
-                    NumDescriptors: BLOCK,
+                    NumDescriptors: block_size,
                     ..Default::default()
                 })?;
             let start = block.GetCPUDescriptorHandleForHeapStart();
@@ -629,14 +633,14 @@ impl HostHeap {
                 null_view(start);
             }
             let mut filled = 1;
-            while filled < BLOCK {
-                let n = filled.min(BLOCK - filled);
+            while filled < block_size {
+                let n = filled.min(block_size - filled);
                 host.device.CopyDescriptorsSimple(n, at(filled), start, kind);
                 filled += n;
             }
             let mut done = 0;
             while done < total {
-                let n = BLOCK.min(total - done);
+                let n = block_size.min(total - done);
                 host.device.CopyDescriptorsSimple(n, self.cpu(done), start, kind);
                 done += n;
             }
@@ -649,6 +653,19 @@ impl HostHeap {
     fn null_sampler(&self, index: u32) {
         null_sampler(self.cpu(index));
     }
+}
+
+/// How many slots from the first `fill_null` makes null: a view heap's
+/// every slot; a sampler heap's title slots only, as `count..size` already
+/// holds the linear samplers written when the heap is made.
+fn null_fill_count(sampler: bool, count: u32, size: u32) -> u32 {
+    if sampler { count.min(size) } else { size }
+}
+
+/// The slots of `fill_null`'s CPU-side block: at most 64K, and no more than
+/// it fills (a 2,048-slot sampler heap gets a 2,048-slot block).
+fn null_fill_block_size(total: u32) -> u32 {
+    total.min(1 << 16)
 }
 
 /// A plain point sampler at `at`.
@@ -1042,23 +1059,7 @@ impl HostHeap {
         let enough = self.free.load(std::sync::atomic::Ordering::Relaxed) >= n
             && n < self.too_long.load(std::sync::atomic::Ordering::Relaxed);
         let n = n as usize;
-        // Search from `next` on, then from the start.
-        let starts = (*next as usize..self.dynamic as usize).chain(0..*next as usize);
-        let mut run = 0;
-        let mut found = None;
-        let mut last = usize::MAX;
-        for at in starts.take(if enough { self.dynamic as usize } else { 0 }) {
-            // A run cannot wrap past the end.
-            if at != last.wrapping_add(1) {
-                run = 0;
-            }
-            last = at;
-            run = if taken[at] { 0 } else { run + 1 };
-            if run == n {
-                found = Some(at + 1 - n);
-                break;
-            }
-        }
+        let found = if enough { free_run(taken, *next as usize, n) } else { None };
         let Some(first) = found else {
             if enough {
                 self.too_long.fetch_min(n as u32, std::sync::atomic::Ordering::Relaxed);
@@ -5607,5 +5608,101 @@ mod tests {
         // SAFETY: a valid slot of a live heap.
         unsafe { host.device.CreateShaderResourceView(None::<&ID3D12Resource>, None, heap.cpu(0)) };
         assert!(host.log_messages().is_some(), "the debug layer is not on: the test told nothing");
+    }
+
+    #[test]
+    fn null_fill_keeps_sampler_fallbacks_and_caps_the_block() {
+        assert_eq!(null_fill_count(true, 128, 2048), 128);
+        assert_eq!(null_fill_count(true, 0, 2048), 0);
+        assert_eq!(null_fill_count(false, 1024, 131_072), 131_072);
+
+        assert_eq!(null_fill_block_size(0), 0);
+        assert_eq!(null_fill_block_size(128), 128);
+        assert_eq!(null_fill_block_size(2048), 2048);
+        assert_eq!(null_fill_block_size(1_000_000), 1 << 16);
+    }
+}
+
+/// The first of `n` free slots in a row in `taken`, searched from `next`
+/// round the ring (a run does not wrap past the end).
+fn free_run(taken: &[bool], next: usize, n: usize) -> Option<usize> {
+    let len = taken.len();
+    if n == 0 || n > len {
+        return None;
+    }
+    let (mut run, mut last) = (0, usize::MAX);
+    for at in search_order(len, next, n) {
+        if at != last.wrapping_add(1) {
+            run = 0;
+        }
+        last = at;
+        run = if taken[at] { 0 } else { run + 1 };
+        if run == n {
+            return Some(at + 1 - n);
+        }
+    }
+    None
+}
+
+/// The slots [`free_run`] looks at, in order: from `next` to the end, then
+/// from the start up to `n - 1` slots past `next`, so a free run that lies
+/// across `next` is found too.
+fn search_order(len: usize, next: usize, n: usize) -> impl Iterator<Item = usize> {
+    let next = next.min(len);
+    let back = if next == 0 { 0 } else { (next + n - 1).min(len) };
+    (next..len).chain(0..back)
+}
+
+#[cfg(test)]
+mod free_run_tests {
+    use super::{free_run, search_order};
+
+    fn ring(taken: &str) -> Vec<bool> {
+        taken.bytes().map(|b| b == b'x').collect()
+    }
+
+    #[test]
+    fn finds_the_first_run_from_next() {
+        let t = ring("x..x...x");
+        assert_eq!(free_run(&t, 0, 2), Some(1));
+        assert_eq!(free_run(&t, 3, 2), Some(4));
+        assert_eq!(free_run(&t, 3, 3), Some(4));
+    }
+
+    #[test]
+    fn wraps_to_the_start() {
+        let t = ring("..xxxx.x");
+        assert_eq!(free_run(&t, 4, 2), Some(0));
+    }
+
+    #[test]
+    fn finds_a_run_across_next() {
+        let t = ring("xx....xx");
+        assert_eq!(free_run(&t, 4, 4), Some(2));
+        assert_eq!(free_run(&t, 3, 3), Some(3));
+        assert_eq!(free_run(&t, 3, 4), Some(2));
+    }
+
+    #[test]
+    fn a_run_does_not_wrap_past_the_end() {
+        let t = ring("..xxxx..");
+        assert_eq!(free_run(&t, 6, 3), None);
+        assert_eq!(free_run(&t, 6, 2), Some(6));
+    }
+
+    #[test]
+    fn from_zero_each_slot_is_looked_at_once() {
+        assert!(search_order(8, 0, 3).eq(0..8));
+        assert_eq!(free_run(&ring(".x.x.x.x"), 0, 3), None);
+        assert!(search_order(8, 5, 3).eq((5..8).chain(0..7)));
+        assert!(search_order(8, 9, 3).eq(0..8));
+    }
+
+    #[test]
+    fn nothing_free_or_too_long() {
+        assert_eq!(free_run(&ring("xxxx"), 1, 1), None);
+        assert_eq!(free_run(&ring("...."), 0, 5), None);
+        assert_eq!(free_run(&ring("...."), 0, 0), None);
+        assert_eq!(free_run(&ring("...."), 9, 4), Some(0));
     }
 }

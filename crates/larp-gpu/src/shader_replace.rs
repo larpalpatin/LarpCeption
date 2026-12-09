@@ -311,15 +311,73 @@ fn candidates(at: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Replacements left out when the host GPU is NVIDIA's, with what goes
+/// wrong: the translation of the title's program is used instead.
+///
+/// Note: `191ecaed66eea3b1` (`CS_ShadowRenderTiledCascades`) is intentionally NOT
+/// listed here because [`nvidia_shadow_policy`] handles Blackwell `-Od` selection
+/// while preserving `-O3` on Ada/Ampere/Turing.
+const NOT_ON_NVIDIA: &[(&str, &str)] = &[
+    // The projected-decal programs: with these on NVIDIA, car paint took
+    // stripes and ribs of other decals, specks, and blocky ground tyre marks.
+    // Leaving only these four out restores clean paint while keeping smooth shadows.
+    ("1f1fbd86759b3da2", DECALS), // CS_ProjDecalReduceClassification_Scalarized
+    ("b96880482a17f632", DECALS), // CS_ProjDecalReduceClassification_Vectorized
+    ("c4183d3cbee28e8e", DECALS), // CS_ProjDecalResolve_Vectorized
+    ("e4a9f58e3acfcf7b", DECALS), // CS_ProjDecalResolve_Scalarized
+];
+
+const DECALS: &str = "projected decals came out on the wrong surfaces: striped or green car paint, blocky tyre marks";
+
+/// `LARP_SHADER_REPLACE_NVIDIA=all`: [`NOT_ON_NVIDIA`] is used on NVIDIA
+/// too, to try them with another driver.
+fn keep_all_on_nvidia() -> bool {
+    std::env::var("LARP_SHADER_REPLACE_NVIDIA").is_ok_and(|v| v.trim().eq_ignore_ascii_case("all"))
+}
+
+/// Whether the GPU the host device is made on is NVIDIA's: DXGI's first
+/// adapter, which `D3D12CreateDevice` takes with no adapter given.
+fn nvidia_host() -> bool {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+    // SAFETY: read-only DXGI queries.
+    unsafe {
+        CreateDXGIFactory1::<IDXGIFactory1>()
+            .and_then(|factory| factory.EnumAdapters1(0))
+            .and_then(|adapter| adapter.GetDesc1())
+            .is_ok_and(|desc| desc.VendorId == 0x10de)
+    }
+}
+
 fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
     let mut files = HashMap::new();
     let mut refused = 0u64;
+    let mut excluded: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    if nvidia_host() && !keep_all_on_nvidia() {
+        for &(hash, what) in NOT_ON_NVIDIA {
+            if excluded.insert(hash) {
+                tracing::info!(
+                    hash,
+                    "shader replacement left out on an NVIDIA GPU: {what}; the translation is used \
+                     (LARP_SHADER_REPLACE_NVIDIA=all keeps it)"
+                );
+            }
+        }
+    }
     let entries = std::fs::read_dir(dir)
         .map_err(|e| format!("the replacement shaders' folder {} cannot be read: {e}", dir.display()))?;
     let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
     paths.sort();
     // The names as this pass saw them, for the warning below (no second listing).
     let names = file_names(&paths);
+    if !excluded.is_empty() {
+        paths.retain(|p| {
+            let prefix = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.split('.').next());
+            !prefix.is_some_and(|h| excluded.contains(h))
+        });
+    }
     let (declarations, paths): (Vec<PathBuf>, Vec<PathBuf>) =
         paths.into_iter().partition(|p| p.extension().is_some_and(|e| e == "views"));
     let (interfaces, paths): (Vec<PathBuf>, Vec<PathBuf>) =

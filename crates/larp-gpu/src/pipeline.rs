@@ -62,6 +62,8 @@ pub(crate) struct Shader {
     pub(crate) hash: String,
     /// Part of the title's culling chain, by its program's name (`crate::cullfirst`).
     pub(crate) cull: bool,
+    /// Draws the title's shadows, by its program's name (`crate::cullfirst::shadow_container`).
+    pub(crate) shadow: bool,
     container: Vec<u8>,
     translated: OnceLock<Option<Translated>>,
     /// A pixel program's quad mask variant ([`Shader::quad_translated`]).
@@ -112,6 +114,7 @@ fn shader_hashed(stage: &'static str, bytes: &[u8], full: blake3::Hash) -> Arc<S
                 stage,
                 hash: full.to_hex()[..16].to_owned(),
                 cull: crate::cullfirst::of_container(stage, bytes),
+                shadow: crate::cullfirst::shadow_container(bytes),
                 container: bytes.to_vec(),
                 translated: OnceLock::new(),
                 quad: OnceLock::new(),
@@ -381,6 +384,7 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         // (not a program's hash: nothing is found by it)
         hash: format!("{}-quad-mask", first.hash),
         cull: first.cull,
+        shadow: first.shadow,
         container: Vec::new(),
         translated,
         quad: OnceLock::new(),
@@ -547,6 +551,9 @@ struct Pipeline {
     quad: OnceLock<Arc<make::Pending>>,
     /// One of the ray-tracing structure builder's ([`of_builder`]): never made nor run.
     builder: bool,
+    /// One of its shaders is in `LARP_SKIP_PIPELINES` ([`skipped_shader`]),
+    /// decided once at creation rather than scanning on every draw/dispatch.
+    skipped: bool,
 }
 const _: () = assert!(offset_of!(Pipeline, packet) == 0x10);
 
@@ -657,7 +664,7 @@ fn skipped_shader(shaders: &[Arc<Shader>]) -> Option<&str> {
 }
 
 pub(crate) fn is_skipped(this: This) -> bool {
-    !this.is_null() && skipped_shader(&pipeline(this).shaders).is_some()
+    !this.is_null() && pipeline(this).skipped
 }
 
 /// Counts a draw or dispatch of `this` intentionally skipped or dropped
@@ -755,12 +762,14 @@ fn hand_out(
         make::created(host)
     };
     let quad = OnceLock::new();
+    let skipped = skipped_shader(&shaders).is_some();
     let pipeline = Box::new(Pipeline {
         object: Object::new(&FUNCTIONS),
         packet: [0; 8],
         host,
         quad,
         builder,
+        skipped,
         shaders,
         bound: std::sync::atomic::AtomicBool::new(false),
     });

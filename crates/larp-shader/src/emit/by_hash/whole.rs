@@ -88,6 +88,12 @@
     // of values made of scalars (0x268, 0x670, 0x3d84; be6c 0x64c, 0x1380, 0x13a4, 0x1de0).
     (0x922e1d0ee1e19a85, Rule::LanePairs), // CS_ShadowRenderTiledCascadesAlphaCB
     (0xbe6ce5d849d51127, Rule::LanePairs), // CS_ShadowRenderTiledCascadesCB
+    // The same family without CB: Cascades, CascadesAlpha and CascadesAlphaPPPC. On a host of
+    // 32-lane waves without a replacement, their stripped forms ([`STRIPPED_GONE`]) let each
+    // half-wave pick its own filter: the sun's shadows on the ground came out in blocks.
+    (0x191ecaed66eea3b1, Rule::LanePairs), // CS_ShadowRenderTiledCascades
+    (0xab5455fc6abb804f, Rule::LanePairs), // CS_ShadowRenderTiledCascadesAlpha
+    (0xd7db57731ada919b, Rule::LanePairs), // CS_ShadowRenderTiledCascadesAlphaPPPC
     // CS_ProjDecalResolve_Vectorized (64 x 1 x 1: an 8 x 8 pixel tile). 0x398: s80 is the
     // number of lanes inside the target (`s_bcnt1_i32_b64` of EXEC after the bounds test).
     // Each round of the decal loop (0x1c30) takes the lowest decal of every lane's own mask
@@ -283,4 +289,12 @@
     // this program's group grid, one host wave's tiles of one list, differing from frame to
     // frame. Under vkd3d-proton the same form lost none.
     (0x1aa2_47ed_3653_b616, Rule::LocalWaves),
+    // CS_RayPrePass_Opaque_SSR and CS_RayPrePass_Alpha, the screen-space reflections' ray
+    // pre-passes (car paint and glass). Both run in their stripped forms on a host of 32-lane
+    // waves ([`STRIPPED_GONE`]: 54 and 20 skips left out), and their masks came out in 4x4
+    // stair-steps that showed as small square blocks in the reflections on paint and glass.
+    // Run as the console runs them, every skip kept and the two host waves exchanging, the
+    // squares are gone on 32-lane hosts.
+    (0x7168_dd78_1ca7_efb9, Rule::WaveWide),
+    (0xd2b1_69b8_2f67_ec5b, Rule::WaveWide),
 ]

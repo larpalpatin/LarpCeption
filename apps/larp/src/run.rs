@@ -235,6 +235,10 @@ pub fn run(
     crate::hooks::audio_mix_unlock(&hash, image.base());
     crate::hooks::capacities(&hash, image.base());
     crate::hooks::range_allocator(&hash, image.base());
+    // More parallel-for batch contexts (prevents `int3` at title+0x8F67E7, LARP_JOBPOOL_SCALE=4)
+    // and vehicle pool free-list cycle/OOB guards (prevents 30 s watchdog freeze, LARP_VEH_FREELIST_GUARD).
+    crate::jobpool::install(&hash, image.base());
+    crate::vehfree::install(&hash, image.base(), image.info().size_of_image as usize);
     crate::pieces::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
     crate::hooks::stream_pager(&hash, image.base(), stream_budget.map(|mb| mb << 20)).map_err(anyhow::Error::msg)?;
     crate::mips::install(&hash, image.base()).map_err(anyhow::Error::msg)?;

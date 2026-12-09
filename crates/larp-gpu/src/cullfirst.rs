@@ -62,6 +62,33 @@ pub(crate) fn of_container(stage: &str, container: &[u8]) -> bool {
     matches!(stage, "compute" | "pixel") && program_name(container).is_some_and(in_chain)
 }
 
+/// Whether a program draws the title's shadows, by its name (`CS_`/`MS_`/`VS_`/`PS_` programs of
+/// cascaded, cached, local and tiled shadows): its pipeline is waited for, never skipped while it is made
+/// ([`shadow_wait`]).
+pub(crate) fn shadow_container(container: &[u8]) -> bool {
+    program_name(container).is_some_and(|n| n.contains("Shadow"))
+}
+
+/// `LARP_SHADOW_WAIT` (on by default; `0`/`off` disables): a draw of the title's shadows whose
+/// pipeline is still being made waits for it instead of being skipped (`LARP_COMPILE_ASYNC`).
+/// Cached far cascades keep a skipped caster missing until redrawn, causing shadow flicker.
+pub(crate) fn shadow_wait() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = !std::env::var("LARP_SHADOW_WAIT").is_ok_and(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "0" | "off" | "false" | "no"
+            )
+        });
+        tracing::info!(
+            on,
+            "pipelines: shadow draws wait for their pipeline, never skipped while it is made (LARP_SHADOW_WAIT)"
+        );
+        on
+    })
+}
+
 /// `LARP_CULL_FIRST` (on by default; `0`/`off` disables).
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();

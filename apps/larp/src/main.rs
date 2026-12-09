@@ -12,6 +12,7 @@ mod hooks;
 mod host_name;
 mod hud_virtual;
 mod inspect;
+mod jobpool;
 mod mips;
 mod mods;
 #[cfg(windows)]
@@ -21,6 +22,7 @@ mod run;
 mod shader;
 mod subrender;
 mod translate;
+mod vehfree;
 mod ziplogs;
 
 use std::path::PathBuf;

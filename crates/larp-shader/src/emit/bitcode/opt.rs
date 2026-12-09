@@ -2726,12 +2726,50 @@ impl Module {
         Some(Key::BufferRead(region, f, args.to_vec()))
     }
 
+    /// Per instruction: how the handles `createHandleFromHeap` makes with it as their index
+    /// take it (`1` = uniform, `2` = non-uniform, `0` = none).
+    ///
+    /// Keeps a `getDimensions` non-uniform handle's index separate from a uniform load handle's
+    /// index in [`Self::merge`] so AMD's `amdxc64` does not crash (`+0x861b9f`, read `0x8`,
+    /// LarpCity `#1723`).
+    fn heap_index_kinds(&self) -> Vec<u8> {
+        const UNIFORM_INDEX: u8 = 1;
+        const NON_UNIFORM_INDEX: u8 = 2;
+        let mut kinds = vec![0u8; self.insts.len()];
+        for blk in &self.blocks {
+            for &id in &blk.body {
+                let Some(inst) = self.insts.get(id as usize) else { continue };
+                let Op::Call(f, args) = &inst.op else { continue };
+                let Some(func) = self.funcs.get(*f as usize) else { continue };
+                if !func.name.starts_with("dx.op.createHandleFromHeap") {
+                    continue;
+                }
+                let (Some(&V::Inst(index)), Some(&flag)) = (args.get(1), args.get(3)) else {
+                    continue;
+                };
+                if let Some(slot) = kinds.get_mut(index as usize) {
+                    *slot |= match self.int_k(flag) {
+                        Some((_, 0)) => UNIFORM_INDEX,
+                        _ => NON_UNIFORM_INDEX,
+                    };
+                }
+            }
+        }
+        kinds
+    }
+
     /// [`FOLD`], [`REUSE`], [`FACTS`] and [`LOADS`]: one walk over the
     /// dominator tree. Returns whether anything changed.
     fn merge(&mut self, passes: u32) -> bool {
         if self.blocks.is_empty() {
             return false;
         }
+        let mut index_kinds = self.heap_index_kinds();
+        let kinds_apart = |kinds: &[u8], i: u32, first: V| {
+            let V::Inst(f) = first else { return false };
+            let (a, b) = (kinds[i as usize], kinds[f as usize]);
+            a != 0 && b != 0 && a != b
+        };
         let effects = self.effects();
         let tree = self.dominator_tree();
         let escaped = if passes & BARRIERS != 0 {
@@ -2848,10 +2886,14 @@ impl Module {
                     // that of another.
                     key.push((ty.0 as usize, V::Global(u32::MAX)));
                     match joins.get(&key) {
-                        Some(&first) => {
+                        Some(&first) if !kinds_apart(&index_kinds, p, first) => {
+                            if let V::Inst(f) = first {
+                                index_kinds[f as usize] |= index_kinds[p as usize];
+                            }
                             repl[p as usize] = Some(first);
                             changed = true;
                         }
+                        Some(_) => {}
                         None => {
                             joins.insert(key, V::Inst(p));
                         }
@@ -2902,12 +2944,18 @@ impl Module {
                 };
                 if let Some(key) = across {
                     if let Some(&first) = known.get(&key) {
-                        repl[i as usize] = Some(first);
-                        changed = true;
-                        continue;
+                        if !kinds_apart(&index_kinds, i, first) {
+                            if let V::Inst(f) = first {
+                                index_kinds[f as usize] |= index_kinds[i as usize];
+                            }
+                            repl[i as usize] = Some(first);
+                            changed = true;
+                            continue;
+                        }
+                    } else {
+                        known.insert(key.clone(), V::Inst(i));
+                        added.push(key);
                     }
-                    known.insert(key.clone(), V::Inst(i));
-                    added.push(key);
                 }
                 // Reads of memory, and wave operations (the same lanes run
                 // the whole block): the block's own earlier one.
@@ -2916,11 +2964,17 @@ impl Module {
                     && let Some(key) = self.key(i)
                 {
                     if let Some(&first) = read.get(&key) {
-                        repl[i as usize] = Some(first);
-                        changed = true;
-                        continue;
+                        if !kinds_apart(&index_kinds, i, first) {
+                            if let V::Inst(f) = first {
+                                index_kinds[f as usize] |= index_kinds[i as usize];
+                            }
+                            repl[i as usize] = Some(first);
+                            changed = true;
+                            continue;
+                        }
+                    } else {
+                        read.insert(key, V::Inst(i));
                     }
-                    read.insert(key, V::Inst(i));
                 }
                 if class == Effect::Writes {
                     region = self.blocks.len() + i as usize;
@@ -4653,6 +4707,32 @@ impl Module {
     /// across loop exits (ReVIctory `0a66c95`).
     fn fold_uniform_wave_reads(&mut self) -> bool {
         let uni = self.wave_uniform_set();
+        // Keep `nonUniformIndex = true` on handles that feed `dx.op.getDimensions`
+        // (directly or via `annotateHandle`) to prevent AMD `amdxc64.dll+0x861b9f` crashes.
+        let mut keep_nu = vec![false; self.insts.len()];
+        for blk in &self.blocks {
+            for &id in &blk.body {
+                let Some(inst) = self.insts.get(id as usize) else { continue };
+                if let Op::Call(f, args) = &inst.op
+                    && self.funcs.get(*f as usize).is_some_and(|func| func.name == "dx.op.getDimensions")
+                    && let Some(&V::Inst(mut h)) = args.get(1)
+                {
+                    if let Some(slot) = keep_nu.get_mut(h as usize) {
+                        *slot = true;
+                    }
+                    if let Some(h_inst) = self.insts.get(h as usize)
+                        && let Op::Call(af, aargs) = &h_inst.op
+                        && self.funcs.get(*af as usize).is_some_and(|func| func.name == "dx.op.annotateHandle")
+                        && let Some(&V::Inst(inner)) = aargs.get(1)
+                    {
+                        h = inner;
+                        if let Some(slot) = keep_nu.get_mut(h as usize) {
+                            *slot = true;
+                        }
+                    }
+                }
+            }
+        }
         let mut repl: Vec<Option<V>> = vec![None; self.insts.len()];
         let mut clear_nu: Vec<usize> = Vec::new();
         let mut any_repl = false;
@@ -4698,7 +4778,9 @@ impl Module {
                             if let Some(&idx) = args.get(1)
                                 && is_u(idx, &local_uni)
                             {
-                                if args.get(3).is_some_and(|&nu| self.int_k(nu) == Some((1, 1))) {
+                                if !keep_nu[id as usize]
+                                    && args.get(3).is_some_and(|&nu| self.int_k(nu) == Some((1, 1)))
+                                {
                                     clear_nu.push(id as usize);
                                 }
                                 local_uni.insert(id);
@@ -6311,12 +6393,13 @@ impl Module {
             .map(|(i, f)| (f.name.clone(), i as u32))
             .collect();
         // Instructions that left their block keep a stale number: nothing
-        // reads them again.
-        for inst in &mut self.insts {
-            if let Op::Call(f, _) = &mut inst.op
-                && used[*f as usize]
-            {
-                *f = new[*f as usize];
+        // reads them again; only remap calls still live in blocks so a later
+        // drop pass never indexes past the shortened `used` vector.
+        for blk in &self.blocks {
+            for &i in blk.phis.iter().chain(&blk.body) {
+                if let Op::Call(f, _) = &mut self.insts[i as usize].op {
+                    *f = new[*f as usize];
+                }
             }
         }
         for md in &mut self.mds {

@@ -1193,8 +1193,8 @@ impl Shader {
             features |= 0x4_0000;
         }
         let sfi0 = features.to_le_bytes();
-        let isg1 = container::signature(&self.inputs, true);
-        let osg1 = container::signature(&self.outputs, false);
+        let isg1 = program_signature(&self.inputs, true);
+        let osg1 = program_signature(&self.outputs, false);
         let flag = if self.pixel {
             self.outputs.iter().any(|o| (17..=19).contains(&o.kind))
         } else {
@@ -1213,7 +1213,7 @@ impl Shader {
             wave_size: self.wave_size,
         });
         let hash = [0u8; 20];
-        let psg1 = container::signature(&self.prims, false);
+        let psg1 = program_signature(&self.prims, false);
         let mut parts: Vec<(&[u8; 4], &[u8])> =
             vec![(b"SFI0", &sfi0), (b"ISG1", &isg1), (b"OSG1", &osg1)];
         if self.mesh.is_some() {
@@ -1270,6 +1270,59 @@ impl Shader {
             list.push(Some(self.m.md_node(ops)));
         }
         Some(self.m.md_node(list))
+    }
+}
+
+fn program_signature(elements: &[SigElement], input: bool) -> Vec<u8> {
+    let mut signature = container::signature(elements, input);
+    const HEADER_SIZE: usize = 8;
+    const ROW_SIZE: usize = 32;
+    let rows = &mut signature[HEADER_SIZE..HEADER_SIZE + elements.len() * ROW_SIZE];
+    let (rows, []) = rows.as_chunks_mut::<ROW_SIZE>() else {
+        unreachable!()
+    };
+    // The validator orders elements packed in the same register by their
+    // semantic-name offsets. The names themselves stay in metadata order.
+    rows.sort_by_key(|row| {
+        let field = |start| u32::from_le_bytes(row[start..start + 4].try_into().unwrap());
+        (field(20), field(4))
+    });
+    signature
+}
+
+#[cfg(test)]
+#[test]
+fn packed_signature_rows_follow_semantic_name_offsets() {
+    let element = |name: &str, row, col| SigElement {
+        name: name.into(),
+        index: 0,
+        kind: 0,
+        comp: 9,
+        interp: 2,
+        row: Some(row),
+        col,
+        cols: 1,
+        usage: 1,
+        half: false,
+    };
+    let elements = [
+        element("COLUMN_Y", 1, 1),
+        element("LATER_REGISTER", 2, 0),
+        element("COLUMN_X", 1, 0),
+    ];
+    for input in [true, false] {
+        let sig = program_signature(&elements, input);
+        let name_start = 8 + 32 * elements.len();
+        let mask = |row: usize| sig[8 + 32 * row + 24];
+        let name_offset = |row: usize| {
+            let at = 8 + 32 * row + 4;
+            u32::from_le_bytes(sig[at..at + 4].try_into().unwrap()) as usize
+        };
+        assert_eq!([mask(0), mask(1), mask(2)], [2, 1, 1]);
+        assert_eq!(name_offset(0), name_start);
+        assert_eq!(name_offset(1), name_start + 9 + 15);
+        assert_eq!(name_offset(2), name_start + 9);
+        assert_eq!(&sig[name_start..], b"COLUMN_Y\0LATER_REGISTER\0COLUMN_X\0");
     }
 }
 
