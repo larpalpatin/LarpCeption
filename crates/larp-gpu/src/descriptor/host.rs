@@ -85,6 +85,12 @@ pub(crate) struct HostHeap {
     stripes: Stripes,
     made_locks: Box<[MadeStripe]>,
     made: Box<[std::sync::atomic::AtomicU64]>,
+    /// Reverse index from `VIEWS` table entry index (`key as u32`) to the
+    /// shader-visible `(slot_index, key)` pairs written from that entry (#2640).
+    by_table_entry: Mutex<std::collections::HashMap<u32, Vec<(u32, u64)>>>,
+    /// Deduplicated `(slot_index, expected_key)` pairs whose view has ended
+    /// but whose unmake was deferred because `texevents::linger_over` was false.
+    deferred_ended: Mutex<Vec<(u32, u64)>>,
     /// Per-slot null descriptor kind (protected by the same stripe)
     /// so repeated `By::Write` buffer views skip redundant `null_for` driver calls.
     null_kind: Box<[std::sync::atomic::AtomicU8]>,
@@ -542,6 +548,8 @@ impl HostHeap {
             made: (0..count as usize)
                 .map(|_| std::sync::atomic::AtomicU64::new(0))
                 .collect(),
+            by_table_entry: Mutex::new(std::collections::HashMap::new()),
+            deferred_ended: Mutex::new(Vec::new()),
             null_kind: (0..count as usize)
                 .map(|_| std::sync::atomic::AtomicU8::new(if sampler { NULL_KIND_OTHER } else { NULL_KIND_DEFAULT_SRV }))
                 .collect(),
@@ -1226,6 +1234,159 @@ impl HostHeap {
         self.kept.get(index as usize).is_some_and(|k| k.lock().unwrap_or_else(|e| e.into_inner()).is_some())
     }
 
+    fn update_reverse_index(
+        map: &Mutex<std::collections::HashMap<u32, Vec<(u32, u64)>>>,
+        index: u32,
+        prev_key: u64,
+        new_key: u64,
+    ) {
+        if prev_key == new_key {
+            return;
+        }
+        let prev_tracked = prev_key != 0 && super::is_table_generation((prev_key >> 32) as u32);
+        let new_tracked = new_key != 0 && super::is_table_generation((new_key >> 32) as u32);
+        if !prev_tracked && !new_tracked {
+            return;
+        }
+        let mut map = map.lock().unwrap_or_else(|e| e.into_inner());
+        if prev_tracked {
+            let bucket_key = prev_key as u32;
+            if let Some(slots) = map.get_mut(&bucket_key) {
+                slots.retain(|&(s, k)| !(s == index && k == prev_key));
+                if slots.is_empty() {
+                    map.remove(&bucket_key);
+                }
+            }
+        }
+        if new_tracked {
+            let slots = map.entry(new_key as u32).or_default();
+            if !slots.contains(&(index, new_key)) {
+                slots.push((index, new_key));
+            }
+        }
+    }
+
+    fn take_ended_candidates(
+        map: &Mutex<std::collections::HashMap<u32, Vec<(u32, u64)>>>,
+        ended_entries: Option<&[u32]>,
+        filter: impl FnOnce(&[(u32, u32, u32)]) -> Vec<(u32, u64)>,
+    ) -> Vec<(u32, u64)> {
+        let tracked: Vec<(u32, u32, u32)> = {
+            let map = map.lock().unwrap_or_else(|e| e.into_inner());
+            match ended_entries {
+                Some(entries) => {
+                    if entries.is_empty() {
+                        return Vec::new();
+                    }
+                    let mut seen_buckets = std::collections::HashSet::with_capacity(entries.len());
+                    let mut out = Vec::new();
+                    for &entry in entries {
+                        if seen_buckets.insert(entry)
+                            && let Some(slots) = map.get(&entry)
+                        {
+                            out.extend(slots.iter().map(|&(slot, key)| (slot, key as u32, (key >> 32) as u32)));
+                        }
+                    }
+                    out
+                }
+                None => map
+                    .values()
+                    .flat_map(|v| v.iter().copied())
+                    .map(|(slot, key)| (slot, key as u32, (key >> 32) as u32))
+                    .collect(),
+            }
+        };
+        if tracked.is_empty() {
+            return Vec::new();
+        }
+        let ended = filter(&tracked);
+        if ended.is_empty() {
+            return Vec::new();
+        }
+        let mut by_bucket: std::collections::HashMap<u32, std::collections::HashSet<(u32, u64)>> =
+            std::collections::HashMap::new();
+        for &(slot, key) in &ended {
+            by_bucket.entry(key as u32).or_default().insert((slot, key));
+        }
+        let mut map = map.lock().unwrap_or_else(|e| e.into_inner());
+        for (bucket_key, remove_set) in by_bucket {
+            if let Some(slots) = map.get_mut(&bucket_key) {
+                slots.retain(|pair| !remove_set.contains(pair));
+                if slots.is_empty() {
+                    map.remove(&bucket_key);
+                }
+            }
+        }
+        ended
+    }
+
+    fn process_ended_candidates(
+        deferred_queue: &Mutex<Vec<(u32, u64)>>,
+        newly_ended: Vec<(u32, u64)>,
+        mut try_unmake: impl FnMut(u32, u64) -> Option<bool>,
+    ) -> (usize, bool) {
+        let mut candidates = {
+            let mut q = deferred_queue.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut *q)
+        };
+        if !newly_ended.is_empty() {
+            let mut seen: std::collections::HashSet<(u32, u64)> = candidates.iter().copied().collect();
+            for pair in newly_ended {
+                if seen.insert(pair) {
+                    candidates.push(pair);
+                }
+            }
+        }
+        if candidates.is_empty() {
+            return (0, false);
+        }
+        let mut count = 0;
+        let mut still_deferred = Vec::new();
+        for (index, expected_key) in candidates {
+            match try_unmake(index, expected_key) {
+                Some(true) => count += 1,
+                Some(false) => still_deferred.push((index, expected_key)),
+                None => {}
+            }
+        }
+        let has_deferred = !still_deferred.is_empty();
+        if has_deferred {
+            let mut q = deferred_queue.lock().unwrap_or_else(|e| e.into_inner());
+            let mut seen: std::collections::HashSet<(u32, u64)> = q.iter().copied().collect();
+            for pair in still_deferred {
+                if seen.insert(pair) {
+                    q.push(pair);
+                }
+            }
+        }
+        (count, has_deferred)
+    }
+
+    pub(crate) fn unmake_ended_views(&self, base: u64, step: u64, ended_entries: Option<&[u32]>) -> (usize, bool) {
+        let newly_ended = Self::take_ended_candidates(&self.by_table_entry, ended_entries, super::filter_ended_entries);
+        Self::process_ended_candidates(&self.deferred_ended, newly_ended, |index, expected_key| {
+            let handle = base + u64::from(index) * step;
+            let _stripe = self.made_locks[self.stripes.at(index)]
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if !self
+                .made
+                .get(index as usize)
+                .is_some_and(|s| s.load(std::sync::atomic::Ordering::Relaxed) == expected_key)
+            {
+                return None;
+            }
+            if !crate::texevents::linger_over(handle) {
+                return Some(false);
+            }
+            self.unmake(index);
+            crate::texevents::not_shown(handle);
+            crate::texevents::nulled();
+            Some(true)
+        })
+    }
+
     /// Runs `f`, a write of a slot's record, under the lock every making
     /// holds over its read of the record and its judgement
     /// (`super::event_record`).
@@ -1253,6 +1414,7 @@ impl HostHeap {
         if key == 0 {
             return;
         }
+        Self::update_reverse_index(&self.by_table_entry, index, key, 0);
         match view_at(key as u32, (key >> 32) as u32) {
             Some(view) => {
                 null_for(&view, self.cpu(index));
@@ -1688,6 +1850,8 @@ impl HostHeap {
             }
             return None;
         }
+        // `LARP_BUFFER_AHEAD`: mark draw-time making for buffer-fetch accounting.
+        let _drawing = if for_draw { crate::bufahead::drawing() } else { None };
         let stripe = &self.made_locks[self.stripes.at(index)].0;
         #[cfg(not(feature = "diagnostics"))]
         let _made_guard = stripe.lock().unwrap_or_else(|e| e.into_inner());
@@ -1900,7 +2064,16 @@ impl HostHeap {
                 }
             }
             let later = !for_draw && (view.is_buffer() || waiting.is_some());
-            self.made[index as usize].store(if later { 0 } else { key }, std::sync::atomic::Ordering::Relaxed);
+            if later
+                && view.is_buffer()
+                && crate::bufahead::on()
+                && let Some((address, len)) = ahead_range(&view)
+            {
+                crate::bufahead::written(address, len);
+            }
+            let new_made = if later { 0 } else { key };
+            let prev_key = self.made[index as usize].swap(new_made, std::sync::atomic::Ordering::Relaxed);
+            Self::update_reverse_index(&self.by_table_entry, index, prev_key, new_made);
             #[cfg(feature = "diagnostics")]
             let _making = for_draw.then(|| {
                 drawstat::add(drawstat::MADE_BUFFERS, u64::from(view.is_buffer()));
@@ -2839,11 +3012,14 @@ fn buffer_srv(
     desc: D3D12_SHADER_RESOURCE_VIEW_DESC,
     at: D3D12_CPU_DESCRIPTOR_HANDLE,
 ) -> Option<(Kept, u32)> {
-    let Some(shadow) = (if copy_memo() {
+    let ahead = crate::bufahead::fetch_begin();
+    let shadow = if copy_memo() {
         find_in_list(address, len).map(crate::shadow::Found::Shared)
     } else {
         crate::shadow::found(address, len)
-    }) else {
+    };
+    crate::bufahead::fetch_end(ahead, address, len, shadow.as_ref().map_or(0, |s| std::sync::Arc::as_ptr(&**s) as usize));
+    let Some(shadow) = shadow else {
         null_buffer(buffer_null::NO_COPY);
         return None;
     };
@@ -3060,11 +3236,14 @@ fn buffer_uav(
     at: D3D12_CPU_DESCRIPTOR_HANDLE,
 ) -> Option<(Kept, u32)> {
     use buffer_null as w;
-    let Some(shadow) = (if copy_memo() {
+    let ahead = crate::bufahead::fetch_begin();
+    let shadow = if copy_memo() {
         find_in_list(address, len).map(crate::shadow::Found::Shared)
     } else {
         crate::shadow::found(address, len)
-    }) else {
+    };
+    crate::bufahead::fetch_end(ahead, address, len, shadow.as_ref().map_or(0, |s| std::sync::Arc::as_ptr(&**s) as usize));
+    let Some(shadow) = shadow else {
         null_buffer(w::NO_COPY);
         return None;
     };
@@ -3417,12 +3596,37 @@ fn constant_bytes(size: u32) -> u32 {
 /// the title's view (`raw_window`; 0 for any other view), which the slot's
 /// entry in its heap's table of shifts must say ([`HostHeap::set_shift`]);
 /// or `None` if it cannot.
+/// Buffer range `[address, address + len)` that `LARP_BUFFER_AHEAD` pre-creates
+/// when the title writes a buffer view record (`By::Write`).
+fn ahead_range(view: &View) -> Option<(u64, u64)> {
+    match view {
+        &View::Constant(address, size) => Some((address, u64::from(size))),
+        View::Shader(r, Some(_)) | View::Unordered(r, _, Some(_)) => {
+            let r = *r as crate::object::This;
+            if crate::resource::host_resource(r).is_some() {
+                return None;
+            }
+            crate::resource::buffer_bytes(r).map(|(data, len)| (data as u64, len))
+        }
+        View::Placed(_, resource, _) if resource[0] == 1 => buffer_extent(view),
+        _ => None,
+    }
+}
+
 pub(super) fn make(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<(Kept, u32)> {
     let host = host()?;
     let device = &host.device;
     match view {
         &View::Constant(address, size) => {
-            let shadow = find_in_list(address, u64::from(size))?;
+            let ahead = crate::bufahead::fetch_begin();
+            let shadow = find_in_list(address, u64::from(size));
+            crate::bufahead::fetch_end(
+                ahead,
+                address,
+                u64::from(size),
+                shadow.as_ref().map_or(0, |s| std::sync::Arc::as_ptr(s) as usize),
+            );
+            let shadow = shadow?;
             let gpu = shadow.gpu(address);
             if gpu % 256 != 0 {
                 once!(

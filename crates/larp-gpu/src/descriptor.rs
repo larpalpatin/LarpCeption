@@ -309,6 +309,66 @@ pub(crate) fn unmake_shown(handle: u64, texture: &windows::Win32::Graphics::Dire
     }
 }
 
+/// Set when any shader-visible heap still has deferred ended-view candidates
+/// waiting for `texevents::linger_over` to clear.
+static HAS_DEFERRED_ENDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn has_deferred_ended() -> bool {
+    HAS_DEFERRED_ENDED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Unmakes any shader-visible descriptor slots across all live heaps whose
+/// view table entry has ended (`forget`, because its title `Resource` was
+/// released) since `after` up to `upto`, releasing both alias-pool and
+/// committed texture/buffer references in O(ended) time (#2640).
+pub(crate) fn unmake_ended_views(after: u64, upto: u64) -> usize {
+    let ended = if upto > after { ended_in(after, upto) } else { Some(Vec::new()) };
+    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    let mut total = 0;
+    let mut any_deferred = false;
+    for &(start, _, h) in heaps.iter() {
+        // SAFETY: registered heaps are live (removed in Drop under SHADER_HEAPS write lock).
+        let heap = unsafe { &*(h as *const Heap) };
+        let Some(step) = increment(heap.desc.kind) else {
+            continue;
+        };
+        if let Some(Some(host)) = heap.host.get() {
+            let (unmade, still_deferred) = host.unmake_ended_views(start, u64::from(step), ended.as_deref());
+            total += unmade;
+            any_deferred |= still_deferred;
+        }
+    }
+    HAS_DEFERRED_ENDED.store(any_deferred, std::sync::atomic::Ordering::Relaxed);
+    total
+}
+
+/// Whether `generation` names a view table entry (a view of a title `Resource`
+/// object, as opposed to an inline constant/placed/mip view).
+pub(super) fn is_table_generation(generation: u32) -> bool {
+    generation >> KIND_SHIFT == 0
+}
+
+/// Returns the slot indices and keys from `candidates` (`(slot_index, table_index, generation)`)
+/// whose view table entry has ended (`VIEWS` generation mismatch).
+pub(super) fn filter_ended_entries(candidates: &[(u32, u32, u32)]) -> Vec<(u32, u64)> {
+    let views = VIEWS.read().unwrap_or_else(|e| e.into_inner());
+    filter_ended_in_list(&views.list, candidates)
+}
+
+fn filter_ended_in_list(list: &[(View, u32)], candidates: &[(u32, u32, u32)]) -> Vec<(u32, u64)> {
+    let mut ended = Vec::new();
+    for &(slot, i, generation) in candidates {
+        let alive = list
+            .get(i as usize)
+            .is_some_and(|(_, current)| *current == generation);
+        if !alive {
+            let key = (u64::from(generation) << 32) | u64::from(i);
+            ended.push((slot, key));
+        }
+    }
+    ended
+}
+
 /// Gives back dynamic slots of the host heap behind the title heap at
 /// `heap`, if that heap still exists.
 pub(crate) fn release_dynamic(heap: usize, first: u32, n: u32) {

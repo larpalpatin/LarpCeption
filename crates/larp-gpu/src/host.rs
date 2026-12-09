@@ -805,6 +805,73 @@ pub(crate) fn references(object: &impl Interface) -> u32 {
     }
 }
 
+/// Non-blocking guard ensuring only one submission thread runs [`sweep`] at a
+/// time outside `Host.submitted`.
+fn try_enter_sweep(flag: &std::sync::atomic::AtomicBool) -> Option<SweepGuard<'_>> {
+    if flag.swap(true, Ordering::Acquire) {
+        None
+    } else {
+        Some(SweepGuard(flag))
+    }
+}
+
+struct SweepGuard<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl Drop for SweepGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+fn ended_view_sweep_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = !std::env::var("LARP_ENDED_VIEW_SWEEP")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false"));
+        tracing::info!(on, "host: O(ended) ended-view descriptor sweep (LARP_ENDED_VIEW_SWEEP)");
+        on
+    })
+}
+
+fn sweep_ended_views(flying: bool, now: u64) {
+    if !ended_view_sweep_on() || flying {
+        return;
+    }
+    static LAST_ENDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static LAST_ENDED_SWEEP_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let ended_now = crate::descriptor::ended_count();
+    let last_ended = LAST_ENDED.load(Ordering::Relaxed);
+    let last_ms = LAST_ENDED_SWEEP_MS.load(Ordering::Relaxed);
+    let has_deferred = crate::descriptor::has_deferred_ended();
+    let should = has_deferred
+        || (ended_now > last_ended && (ended_now >= last_ended + 32 || now >= last_ms + 5000));
+    if should {
+        LAST_ENDED.store(ended_now, Ordering::Relaxed);
+        LAST_ENDED_SWEEP_MS.store(now, Ordering::Relaxed);
+        let ended_n = crate::descriptor::unmake_ended_views(last_ended, ended_now);
+        if ended_n > 0 {
+            tracing::debug!(ended_n, "sweep: unmade descriptor slots for ended views");
+        }
+    }
+}
+
+fn sweep_before_submit(late: bool) {
+    tick();
+    let is_flying = flying();
+    let behind = late && is_flying;
+    static SWEPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static SWEEPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let now = now_ms();
+    if (!behind || now > SWEPT.load(Ordering::Relaxed) + SWEEP_SETTLE_MS)
+        && let Some(_guard) = try_enter_sweep(&SWEEPING)
+    {
+        sweep();
+        sweep_ended_views(is_flying, now);
+        SWEPT.store(now_ms(), Ordering::Relaxed);
+    }
+}
+
 /// Once a second, before a submission starts: lets go of what nothing
 /// names any more (copies of windows of title memory).
 fn sweep() {
@@ -9928,6 +9995,9 @@ impl Host {
         let _fed = crate::heapfeed::Submitting::to(queue);
         // The profiler's zones of the stages from here to the return.
         let _zones = crate::submitzones::submission();
+        crate::submitzones::to(crate::submitzones::Place::Sweep);
+        sweep_before_submit(late);
+        crate::submitzones::to(crate::submitzones::Place::Lock);
         #[cfg(feature = "diagnostics")]
         let called = std::time::Instant::now();
         #[cfg(feature = "diagnostics")]
@@ -9965,24 +10035,6 @@ impl Host {
             } else {
                 self.settle(&mut submitted, why);
             }
-        }
-        crate::submitzones::to(crate::submitzones::Place::Sweep);
-        tick();
-        let behind = late && flying();
-        // Before this submission counts as started: what the sweep lets go
-        // of is named by no list, and nothing runs now (behind flights the
-        // sweep waits for a submission that finds none in the air: there is
-        // one at every present).
-        static SWEPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        if !behind {
-            sweep();
-            SWEPT.store(now_ms(), Ordering::Relaxed);
-        } else if now_ms() > SWEPT.load(Ordering::Relaxed) + SWEEP_SETTLE_MS {
-            // Run sweep without draining the GPU pipeline: stage::sweep and
-            // shadow::let_go_idle guard in-flight resources via IDLE_FRAMES,
-            // refcounts, and deferred retirement (`retire_release`).
-            sweep();
-            SWEPT.store(now_ms(), Ordering::Relaxed);
         }
         crate::submitzones::to(crate::submitzones::Place::Begin);
         let behind = late && flying();

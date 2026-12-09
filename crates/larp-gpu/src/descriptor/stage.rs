@@ -124,7 +124,7 @@
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::hash::{BuildHasherDefault, Hasher};
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering::AcqRel, Ordering::Acquire, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering::AcqRel, Ordering::Acquire, Ordering::Relaxed};
 use std::sync::atomic::{Ordering::Release, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
@@ -417,6 +417,20 @@ struct Order {
 static ORDER: Mutex<Order> = Mutex::new(Order { serial: 0, live: BTreeSet::new(), ended: VecDeque::new() });
 
 impl Order {
+    /// Stamps and records `ended` under `ORDER`, returning any entries whose
+    /// stamp is already below every live list's serial.
+    fn retire_batch(&mut self, ended: impl IntoIterator<Item = Ended>) -> Vec<Ended> {
+        let stamp = self.serial;
+        for ended in ended {
+            count(match ended {
+                Ended::Kept(_) => N::EndedViews,
+                Ended::Set(_) => N::EndedSets,
+            });
+            self.ended.push_back((stamp, ended));
+        }
+        self.ready()
+    }
+
     /// What may be given back now: what ended with a stamp below every
     /// live list's serial (no list that could have found it is live).
     fn ready(&mut self) -> Vec<Ended> {
@@ -479,15 +493,7 @@ fn retire(ended: Ended) {
 fn retire_all(ended: impl IntoIterator<Item = Ended>) {
     let ready = {
         let mut order = ORDER.lock().unwrap_or_else(|e| e.into_inner());
-        let stamp = order.serial;
-        for ended in ended {
-            count(match ended {
-                Ended::Kept(_) => N::EndedViews,
-                Ended::Set(_) => N::EndedSets,
-            });
-            order.ended.push_back((stamp, ended));
-        }
-        let ready = order.ready();
+        let ready = order.retire_batch(ended);
         // (A list that stays live holds back everything that ends after
         // it: said once.)
         if order.ended.len() > WAITING_MOST {
@@ -2121,55 +2127,93 @@ fn range(view: &View) -> Option<(u64, u64)> {
     }
 }
 
+/// Sweeps up to `ceil(allocated / 4)` allocated pages of `table` starting at
+/// `*cursor` (wrapping around `0..PAGES`), collecting expired `Ended::Kept`
+/// entries into `retired` outside `e.kept` locks while synchronizing
+/// `ranged.remove()` under `e.kept` only when `kept.range.is_some()`.
+fn sweep_table_incremental(
+    table: &Table,
+    ranged: &Mutex<Option<Ranged<u32, u32>>>,
+    let_go: N,
+    cursor: &AtomicUsize,
+    now: u64,
+    retired: &mut Vec<Ended>,
+) -> usize {
+    let alloc_count = table.0.iter().filter(|p| p.get().is_some()).count();
+    if alloc_count == 0 {
+        return 0;
+    }
+    let budget = alloc_count.div_ceil(4);
+    let start = cursor.load(Relaxed) % PAGES;
+    let mut swept = 0usize;
+    let mut next_cursor = start;
+    for offset in 0..PAGES {
+        let p = (start + offset) % PAGES;
+        next_cursor = (p + 1) % PAGES;
+        let Some(page) = table.0[p].get() else { continue };
+        for (n, e) in page.iter().enumerate() {
+            let used = e.used.load(Relaxed);
+            if used == 0 {
+                continue;
+            }
+            let key = e.key.load(Acquire);
+            if key != 0 && (used + IDLE_FRAMES >= now || e.key.compare_exchange(key, 0, AcqRel, Relaxed).is_err()) {
+                continue;
+            }
+            if key != 0 {
+                moved_now();
+            }
+            // (Busy: a making; looked at again next time.)
+            let Ok(mut held) = e.kept.try_lock() else { continue };
+            if e.key.load(Acquire) != 0 {
+                continue;
+            }
+            e.used.store(0, Relaxed);
+            // Its key cleared, then its place: it answers no more, and
+            // ends.
+            e.view.store(std::ptr::null_mut(), Release);
+            if let Some(kept) = held.take() {
+                count(let_go);
+                if kept.range.is_some()
+                    && let Some(ranged) = ranged.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
+                {
+                    ranged.remove((p * PAGE + n) as u32);
+                }
+                retired.push(Ended::Kept(kept));
+            }
+        }
+        swept += 1;
+        if swept >= budget {
+            break;
+        }
+    }
+    cursor.store(next_cursor, Relaxed);
+    swept
+}
+
 /// Every [`SWEEP_FRAMES`] frames: lets go of the kept views no list used
 /// for [`IDLE_FRAMES`] frames and of those that answer no more, and ends
 /// the sets of threads that make views no more. Called before a submission
 /// starts, by the thread that submits.
 pub(crate) fn sweep() {
     static SWEPT: AtomicU64 = AtomicU64::new(0);
+    static TABLE_CURSOR: AtomicUsize = AtomicUsize::new(0);
+    static PLACED_CURSOR: AtomicUsize = AtomicUsize::new(0);
     let frame = crate::frame::current();
     let last = SWEPT.load(Relaxed);
     if frame < last + SWEEP_FRAMES || SWEPT.compare_exchange(last, frame, Relaxed, Relaxed).is_err() {
         return;
     }
     let now = frame + 1;
-    for (table, ranged, let_go) in [(&TABLE, &RANGED, N::LetGo), (&PLACED_TABLE, &RANGED_ENTRIES, N::LetGoPlaced)] {
-        for (p, page) in table.0.iter().enumerate() {
-            let Some(page) = page.get() else { continue };
-            for (n, e) in page.iter().enumerate() {
-                let used = e.used.load(Relaxed);
-                if used == 0 {
-                    continue;
-                }
-                let key = e.key.load(Acquire);
-                if key != 0 && (used + IDLE_FRAMES >= now || e.key.compare_exchange(key, 0, AcqRel, Relaxed).is_err()) {
-                    continue;
-                }
-                if key != 0 {
-                    moved_now();
-                }
-                // (Busy: a making; looked at again next time.)
-                let Ok(mut held) = e.kept.try_lock() else { continue };
-                if e.key.load(Acquire) != 0 {
-                    continue;
-                }
-                e.used.store(0, Relaxed);
-                // Its key cleared, then its place: it answers no more, and
-                // ends.
-                e.view.store(std::ptr::null_mut(), Release);
-                if let Some(kept) = held.take() {
-                    count(let_go);
-                    retire(Ended::Kept(kept));
-                }
-                // Under the entry's lock: a making of it inserts its range so.
-                if let Some(ranged) = ranged.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-                    ranged.remove((p * PAGE + n) as u32);
-                }
-            }
-        }
+    let mut retired: Vec<Ended> = Vec::new();
+    for (table, ranged, let_go, cursor) in [
+        (&TABLE, &RANGED, N::LetGo, &TABLE_CURSOR),
+        (&PLACED_TABLE, &RANGED_ENTRIES, N::LetGoPlaced, &PLACED_CURSOR),
+    ] {
+        sweep_table_incremental(table, ranged, let_go, cursor, now, &mut retired);
     }
     for shared in &SHARED {
-        // (Retired and let go after the locks.)
+        // (Retired and let go after the locks, batched with table sweeps.)
         let mut gone: Vec<Arc<Kept>> = Vec::new();
         let mut unindexed: Vec<Arc<Kept>> = Vec::new();
         if let Some(shared) = shared.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
@@ -2186,9 +2230,13 @@ pub(crate) fn sweep() {
             }
             count_n(N::LetGoPlaced, gone.len() as u64);
         }
-        // Out of their map and its index, they end.
-        retire_all(gone.into_iter().map(Ended::Kept));
+        // Out of their map and its index, move into `retired` before dropping `unindexed`
+        // so the last `Arc` ref stays alive until the batched `retire_all` below.
+        retired.extend(gone.into_iter().map(Ended::Kept));
         drop(unindexed);
+    }
+    if !retired.is_empty() {
+        retire_all(retired);
     }
     // Threads that make views of per-frame memory no more: their sets end.
     let mines: Vec<Arc<Mutex<Mine>>> = MINES.lock().unwrap_or_else(|e| e.into_inner()).clone();

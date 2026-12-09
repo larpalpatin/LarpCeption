@@ -73,6 +73,9 @@ unsafe impl Send for Made {}
 
 /// Set by [`prime`] where the order matters (NVIDIA, native Windows).
 static MADE: OnceLock<Mutex<Made>> = OnceLock::new();
+/// Set once [`prime`] created every entry in [`TITLE`] in order, enabling
+/// lock-free [`TITLE`] lookups in [`places`].
+static PRIMED_TITLE_OK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Makes the title's samplers in their order. Called right after the device
 /// is made, before anything else has a static sampler.
@@ -94,7 +97,20 @@ pub(crate) fn prime(device: &ID3D12Device) {
         }
     }
     tracing::info!(samplers = roots.len(), "static samplers: made first, in a fixed order (NVIDIA)");
-    let _ = MADE.set(Mutex::new(Made { samplers: TITLE.to_vec(), _roots: roots }));
+    if MADE.set(Mutex::new(Made { samplers: TITLE.to_vec(), _roots: roots })).is_ok() {
+        PRIMED_TITLE_OK.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+fn places_from_title_fast(samplers: &[StaticSampler]) -> Option<Vec<u8>> {
+    let mut name = Vec::with_capacity(14 + samplers.len() * 4);
+    name.extend_from_slice(b"sampler places");
+    for s in samplers {
+        let w = words(s);
+        let place = TITLE.iter().position(|m| *m == w)?;
+        name.extend((place as u32).to_le_bytes());
+    }
+    Some(name)
 }
 
 /// What the name of a blob takes besides its root signature: the places of
@@ -106,6 +122,11 @@ pub(crate) fn places(device: &ID3D12Device, samplers: &[StaticSampler]) -> Vec<u
     let Some(made) = MADE.get().filter(|_| !samplers.is_empty()) else {
         return Vec::new();
     };
+    if PRIMED_TITLE_OK.load(std::sync::atomic::Ordering::Acquire)
+        && let Some(name) = places_from_title_fast(samplers)
+    {
+        return name;
+    }
     let mut made = made.lock().unwrap_or_else(|e| e.into_inner());
     let mut name = b"sampler places".to_vec();
     for s in samplers {

@@ -180,6 +180,8 @@ static WITHOUT: AtomicU64 = AtomicU64::new(0);
 
 /// The programs whose replacement in use picks structures from the view heap, by hash.
 static HEAP: std::sync::Mutex<Vec<ReplacementHash>> = std::sync::Mutex::new(Vec::new());
+/// Fast-path flag: false while [`HEAP`] is empty so [`heap_structures`] avoids locking and hex-parsing.
+static HEAP_NONEMPTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// What `<hash>.<stage>.interface` declares, one per line (`#` begins a comment):
 /// - `user <index> group-base`: user-data dword `index` is the number of the first thread
@@ -973,6 +975,7 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
         if !heap.contains(&hash) {
             heap.push(hash);
         }
+        HEAP_NONEMPTY.store(true, std::sync::atomic::Ordering::Release);
     }
     tracing::info!(
         hash,
@@ -1124,6 +1127,9 @@ pub fn without_translation(hash: &str, stage: &str, native: &NativeProgram) -> O
 /// Whether the replacement in use for program `hash` picks structures from
 /// the view heap (its `.views` file's `heap` line).
 pub fn heap_structures(hash: &str) -> bool {
+    if !HEAP_NONEMPTY.load(std::sync::atomic::Ordering::Acquire) {
+        return false;
+    }
     ReplacementHash::parse(hash).is_some_and(|hash| {
         HEAP.lock()
             .unwrap_or_else(|e| e.into_inner())
