@@ -31,8 +31,12 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::SystemTime;
 
+#[path = "src/replace_build_flags.rs"]
+mod replace_build_flags;
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=src/replace_build_flags.rs");
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKVersion,DATA");
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKPath,DATA");
@@ -108,6 +112,7 @@ fn compile(
     profile: &str,
     heap_size: Option<u32>,
     opt_flag: &str,
+    extra: &[&str],
 ) -> Result<(), String> {
     let part = to.with_extension("dxil.part");
     let mut command = Command::new(dxc);
@@ -123,6 +128,7 @@ fn compile(
         "-Qstrip_reflect",
         "-Qstrip_debug",
     ]);
+    command.args(extra);
     if std::env::var_os("CARGO_FEATURE_DIAGNOSTICS").is_none() {
         command.arg("-DLARP_DISABLE_RT_POSITION_TELEMETRY");
     }
@@ -170,7 +176,7 @@ fn replacements() {
     let mut include = None;
     newest_include(&shaders, &mut include);
     let mut failed: Vec<String> = Vec::new();
-    let mut jobs: Vec<(&Path, PathBuf, &'static str, Option<u32>, &'static str)> = Vec::new();
+    let mut jobs: Vec<(&Path, PathBuf, &'static str, Option<u32>, &'static str, &'static [&'static str])> = Vec::new();
     for path in &files {
         let (Some(name), Some(kind)) =
             (path.file_stem().and_then(|s| s.to_str()), path.extension().and_then(|e| e.to_str()))
@@ -195,6 +201,7 @@ fn replacements() {
             continue;
         }
         let source = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let extra = replace_build_flags::extra_flags(&source);
         let uses_layout = source.lines().any(|line| line.trim() == "#include \"view_heap_layout.hlsli\"");
         let needs_nvidia_od = name == "191ecaed66eea3b1.compute";
         let variants: Vec<(PathBuf, Option<u32>, &str)> = [
@@ -213,7 +220,7 @@ fn replacements() {
             if modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
                 continue;
             }
-            jobs.push((path.as_path(), to, profile, heap_size, opt_flag));
+            jobs.push((path.as_path(), to, profile, heap_size, opt_flag, extra));
         }
     }
     if !jobs.is_empty() {
@@ -223,9 +230,9 @@ fn replacements() {
         const HEAVY_SHADER_BYTES: u64 = 150 * 1024;
         let (serial_jobs, parallel_jobs_list): (Vec<_>, Vec<_>) = jobs
             .into_iter()
-            .partition(|(from, _, _, _, _)| std::fs::metadata(from).is_ok_and(|m| m.len() > HEAVY_SHADER_BYTES));
-        for (from, to, profile, heap_size, opt_flag) in serial_jobs {
-            if let Err(e) = compile(&compiler, from, &to, profile, heap_size, opt_flag) {
+            .partition(|(from, _, _, _, _, _)| std::fs::metadata(from).is_ok_and(|m| m.len() > HEAVY_SHADER_BYTES));
+        for (from, to, profile, heap_size, opt_flag, extra) in serial_jobs {
+            if let Err(e) = compile(&compiler, from, &to, profile, heap_size, opt_flag, extra) {
                 failed.push(e);
             }
         }
@@ -238,10 +245,10 @@ fn replacements() {
                     scope.spawn(|| {
                         loop {
                             let index = next.fetch_add(1, Ordering::Relaxed);
-                            let Some(&(from, ref to, profile, heap_size, opt_flag)) = parallel_jobs_list.get(index) else {
+                            let Some(&(from, ref to, profile, heap_size, opt_flag, extra)) = parallel_jobs_list.get(index) else {
                                 break;
                             };
-                            if let Err(e) = compile(&compiler, from, to, profile, heap_size, opt_flag) {
+                            if let Err(e) = compile(&compiler, from, to, profile, heap_size, opt_flag, extra) {
                                 compile_failed.lock().unwrap().push((index, e));
                             }
                         }

@@ -498,6 +498,10 @@ impl Module {
         self.pixel = pixel;
     }
 
+    pub(crate) fn block_count(&self) -> usize {
+        self.blocks.len()
+    }
+
     #[cfg(all(test, windows))]
     pub(super) fn typed_buffer_accesses(&self) -> impl Iterator<Item = (&str, [i64; 2], Option<i64>)> {
         self.insts.iter().filter_map(move |inst| {

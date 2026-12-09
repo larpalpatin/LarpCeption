@@ -922,10 +922,32 @@ fn nvidia_shadow_policy(
     NvidiaShadowPolicy::UseO3
 }
 
+fn skipped_by_env(hash: &str) -> bool {
+    static SKIP: OnceLock<Vec<String>> = OnceLock::new();
+    let list = SKIP.get_or_init(|| {
+        std::env::var("LARP_SHADER_REPLACE_SKIP")
+            .unwrap_or_default()
+            .split(|c: char| c == ',' || c.is_ascii_whitespace())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.trim_start_matches("0x").trim_start_matches("0X").to_ascii_lowercase())
+            .collect()
+    });
+    !list.is_empty() && list.iter().any(|h| h == hash)
+}
+
 /// Puts the replacement for program `hash` of `stage`, if the folder has a
 /// usable one, in place of `host`'s code, with the structure views it
 /// declares added to the interface. The file's path when it did.
 pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static Path> {
+    if skipped_by_env(hash) {
+        return None;
+    }
+    // `f8425d3c03df62a0` is compiled with `-enable-16bit-types` (native SM 6.2 fp16);
+    // skip on GPUs without Native16BitShaderOps so they fall back to the translated shader.
+    if stage == "compute" && hash == "f8425d3c03df62a0" && !larp_shader::emit::host_native_16bit() {
+        tracing::info!(hash, "shader replacement skipped: host lacks SM 6.2 native 16-bit ops");
+        return None;
+    }
     let base = entry(hash, stage)?;
     let o3_variant = pick_heap_variant(base);
     let od_variant = base.od.as_deref().and_then(pick_heap_variant);

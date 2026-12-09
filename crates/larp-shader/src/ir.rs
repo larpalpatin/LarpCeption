@@ -1236,18 +1236,46 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
             }
             false
         };
-        let reads_lanes = (0..n).filter(|&x| inside[x]).any(|x| {
-            p.blocks[x]
-                .insts
-                .iter()
-                .any(|i| i.name().starts_with("v_readfirstlane") || i.name().starts_with("v_readlane"))
+        let lane_read = |i: &Inst| i.name().starts_with("v_readfirstlane") || i.name().starts_with("v_readlane");
+        // The values a lane read of the region reaches: through any instruction or join that
+        // reads one, and, once a scalar or memory store takes one, through every scalar load
+        // of the region (the store may be read back). (`R14 ab8ba75` C3 stall-guard precision.)
+        let mut steered: HashSet<Value> = HashSet::new();
+        let mut loads_too = false;
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for x in (0..n).filter(|&x| inside[x]) {
+                let block = &p.blocks[x];
+                for phi in &block.phis {
+                    if phi.args.iter().any(|a| steered.contains(a)) {
+                        changed |= steered.insert(phi.value);
+                    }
+                }
+                for inst in &block.insts {
+                    let name = inst.name();
+                    let reached = lane_read(inst)
+                        || inst.reads.iter().any(|r| steered.contains(&r.1))
+                        || loads_too && (name.starts_with("s_load") || name.starts_with("s_buffer_load"));
+                    if !reached {
+                        continue;
+                    }
+                    if inst.writes.is_empty() && !matches!(inst.fields, Fields::Sopp { .. }) {
+                        changed |= !loads_too;
+                        loads_too = true;
+                    }
+                    for w in &inst.writes {
+                        changed |= steered.insert(w.1);
+                    }
+                }
+            }
+        }
+        let lanes_steer = (0..n).filter(|&x| inside[x]).any(|x| {
+            matches!(p.blocks[x].exit, Exit::Branch { .. } | Exit::Indirect)
+                && p.blocks[x].insts.last().is_some_and(|last| last.reads.iter().any(|r| steered.contains(&r.1)))
         });
         let start: State = (first, b, facts);
-        // A loop that provably never ends for a wave with no lane is always guarded. The
-        // second test (a region that reads lanes and has any loop at all) is a cautious one
-        // that also holds for loops bounded by scalar counters, which end on any wave; it is
-        // left out under `stall_guard_off`.
-        decided_cycle(start.clone()) || !stall_guard_off() && reads_lanes && any_cycle(start)
+        decided_cycle(start.clone()) || !stall_guard_off() && lanes_steer && any_cycle(start)
     };
     // The region a skip of `b` to `target` leaves out, if it is a pure skip.
     let skipped = |b: usize, target: usize, first: usize| -> Option<Vec<bool>> {

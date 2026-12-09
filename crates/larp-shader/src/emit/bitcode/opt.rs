@@ -42,6 +42,7 @@ use std::collections::{HashMap, HashSet};
 mod bounded_loops;
 mod flm3;
 mod guarded_facts;
+mod vodka_passes;
 
 use super::{
     Attr, Bin, Cast, Const, Func, Inst, MdDef, Module, Op, Term, Ty, TypeDef, V,
@@ -477,6 +478,14 @@ impl Module {
                     if !changed {
                         break;
                     }
+                }
+            }
+            if passes & (FOLD | DEAD) == (FOLD | DEAD) && !self.blocks.is_empty() {
+                self.drop_dead();
+                let mut post = self.remove_guarded_selects();
+                post |= self.retype_float_joins();
+                if post {
+                    self.merge(passes);
                 }
             }
             if passes & LOADS != 0 && passes & DEAD != 0 {
@@ -3163,12 +3172,17 @@ impl Module {
                     changed = true;
                     continue;
                 }
-                if passes & FOLD != 0
-                    && let Some(v) = self.simplify(i, &mut changed)
-                {
-                    repl[i as usize] = Some(v);
-                    changed = true;
-                    continue;
+                if passes & FOLD != 0 {
+                    if let Some(v) = self.simplify(i, &mut changed) {
+                        repl[i as usize] = Some(v);
+                        changed = true;
+                        continue;
+                    }
+                    if let Some(v) = self.simplify_integer(i, &mut changed) {
+                        repl[i as usize] = Some(v);
+                        changed = true;
+                        continue;
+                    }
                 }
                 if passes & FACTS != 0
                     && let Some(v) = self.fold_with_facts(&facts, i, yes)
@@ -6394,6 +6408,17 @@ impl Module {
             }
         }
 
+        let cap_handle_hoist = self.pixel;
+        let is_handle_call = |inst: &Inst, funcs: &[Func]| -> bool {
+            matches!(
+                &inst.op,
+                Op::Call(f, _)
+                    if matches!(
+                        funcs[*f as usize].name.as_str(),
+                        "dx.op.createHandleFromHeap" | "dx.op.annotateHandle"
+                    )
+            )
+        };
         let mut any_changed = false;
         for _ in 0..8 {
             let tree = self.dominator_tree();
@@ -6448,6 +6473,22 @@ impl Module {
                 }
             }
 
+            let mut handles_in_blk = vec![0usize; n];
+            if cap_handle_hoist {
+                for &b in &tree.order {
+                    handles_in_blk[b] = self.blocks[b]
+                        .body
+                        .iter()
+                        .filter(|&&id| {
+                            matches!(
+                                &self.insts[id as usize].op,
+                                Op::Call(f, _) if self.funcs[*f as usize].name == "dx.op.createHandleFromHeap"
+                            )
+                        })
+                        .count();
+                }
+            }
+
             let mut move_out = vec![false; self.insts.len()];
             let mut repl: Vec<Option<V>> = vec![None; self.insts.len()];
             let mut hoist_to: Vec<Vec<u32>> = vec![Vec::new(); n];
@@ -6466,6 +6507,19 @@ impl Module {
                     continue;
                 }
                 let rep = occs[0].1;
+                if cap_handle_hoist && is_handle_call(&self.insts[rep as usize], &self.funcs) {
+                    // Only hoist across immediate sibling branches (depth delta <= 2)
+                    // and never flood Block 0 / a single dominator past 6 long-lived
+                    // heap handles in pixel shaders (prevents SGPR spills; `R10 fd58300`).
+                    let max_delta = occs
+                        .iter()
+                        .map(|&(b, _)| depth[b].saturating_sub(depth[lca]))
+                        .max()
+                        .unwrap_or(0);
+                    if lca == 0 || max_delta > 2 || handles_in_blk[lca] >= 6 {
+                        continue;
+                    }
+                }
                 let mut ready = true;
                 for_each_operand(&self.insts[rep as usize].op, |v| {
                     if let V::Inst(op) = v {
@@ -6477,6 +6531,14 @@ impl Module {
                 });
                 if !ready {
                     continue;
+                }
+                if cap_handle_hoist
+                    && matches!(
+                        &self.insts[rep as usize].op,
+                        Op::Call(f, _) if self.funcs[*f as usize].name == "dx.op.createHandleFromHeap"
+                    )
+                {
+                    handles_in_blk[lca] += 1;
                 }
                 move_out[rep as usize] = true;
                 hoist_to[lca].push(rep);
