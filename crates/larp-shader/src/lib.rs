@@ -54,11 +54,15 @@ pub fn sources() -> &'static [&'static str] {
         include_str!("emit/alike.rs"),
         include_str!("emit/bitcode.rs"),
         include_str!("emit/bitcode/opt.rs"),
+        include_str!("emit/bitcode/opt/guarded_facts.rs"),
         include_str!("emit/bitcode/pairs.rs"),
+        include_str!("emit/bitcode/reuse.rs"),
+        include_str!("emit/bitcode/uniformity.rs"),
         include_str!("emit/buffer_tests.rs"),
         include_str!("emit/by_hash.rs"),
         include_str!("emit/container.rs"),
         include_str!("emit/counted.rs"),
+        include_str!("emit/f16native.rs"),
         include_str!("emit/halves.rs"),
         include_str!("emit/host.rs"),
         include_str!("emit/interphigh.rs"),
@@ -95,6 +99,7 @@ pub fn sources() -> &'static [&'static str] {
 /// what a kept translation was made with.
 pub const SWITCHES: &[&str] = &[
     "LARP_INTERP_HIGH_HALF",
+    "LARP_LICM_CBUF",
     "LARP_LOOP_REPORT",
     "LARP_MESH_EDGE_FLAGS",
     "LARP_SHADER_LOOP_LIMIT",

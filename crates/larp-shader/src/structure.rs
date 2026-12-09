@@ -97,6 +97,9 @@ pub struct Bools {
     /// Reverse-postorder index of the block that defines each atom.
     born: Vec<usize>,
     ids: Map<Atom, u32>,
+    /// Memo of forced literals per BDD node: `(start, len)` in `forced_pool` (`FORCED_NONE` = unsat).
+    forced: Map<Bool, (u32, u32)>,
+    forced_pool: Vec<(u32, bool)>,
     overflow: bool,
 }
 
@@ -134,6 +137,8 @@ impl Hasher for Fx {
 
 const TERMINAL: u32 = u32::MAX;
 const MAX_NODES: usize = 1 << 21;
+const FORCED_NONE: (u32, u32) = (u32::MAX, 0);
+const MAX_FORCED: usize = 1 << 24;
 /// Case splits [`Bools::meet`] makes before it gives up.
 const MAX_MEET: usize = 1 << 16;
 /// Conditions [`Meets`] keeps; past that, they are searched anew.
@@ -179,6 +184,8 @@ impl Bools {
             atoms: Vec::new(),
             born: Vec::new(),
             ids: Map::default(),
+            forced: Map::default(),
+            forced_pool: Vec::new(),
             overflow: false,
         }
     }
@@ -195,6 +202,8 @@ impl Bools {
         self.atoms.clear();
         self.born.clear();
         self.ids.clear();
+        self.forced.clear();
+        self.forced_pool.clear();
         self.overflow = false;
     }
 
@@ -218,6 +227,8 @@ impl Bools {
             atoms: self.atoms.clone(),
             born: self.born.clone(),
             ids: self.ids.clone(),
+            forced: Map::default(),
+            forced_pool: Vec::new(),
             overflow: self.overflow,
         }
     }
@@ -565,21 +576,100 @@ impl Bools {
         go(self, b, gone, &mut Map::default())
     }
 
-    /// `b` with each atom that `known` decides replaced by its value.
-    fn given(&mut self, mut b: Bool, known: Bool) -> Bool {
-        let mut memo: Map<Bool, Bool> = Map::default();
-        for v in self.vars(b) {
-            let x = self.mk(v, Bool::FALSE, Bool::TRUE);
-            let nx = self.not(x);
-            if self.implies(known, x) {
-                memo.clear();
-                b = self.restrict(b, v, true, &mut memo);
-            } else if self.implies(known, nx) {
-                memo.clear();
-                b = self.restrict(b, v, false, &mut memo);
-            }
+    /// The literals that hold in every lane satisfying `b`, as `(start, len)` in `forced_pool`
+    /// in variable order, or `FORCED_NONE` when `b` is unsatisfiable (Leonida `Bools::forced`).
+    fn forced(&mut self, b: Bool) -> (u32, u32) {
+        if b == Bool::FALSE {
+            return FORCED_NONE;
         }
-        b
+        if b == Bool::TRUE {
+            return (0, 0);
+        }
+        if let Some(&r) = self.forced.get(&b) {
+            return r;
+        }
+        let (v, lo, hi) = self.nodes[b.0 as usize];
+        let (l, h) = (self.forced(lo), self.forced(hi));
+        let start = self.forced_pool.len();
+        match (l == FORCED_NONE, h == FORCED_NONE) {
+            (true, false) => {
+                self.forced_pool.push((v, true));
+                self.forced_pool.extend_from_within(h.0 as usize..(h.0 + h.1) as usize);
+            }
+            (false, true) => {
+                self.forced_pool.push((v, false));
+                self.forced_pool.extend_from_within(l.0 as usize..(l.0 + l.1) as usize);
+            }
+            (false, false) => {
+                let (mut i, mut j) = (l.0 as usize, h.0 as usize);
+                let (iend, jend) = (i + l.1 as usize, j + h.1 as usize);
+                while i < iend && j < jend {
+                    let (a, c) = (self.forced_pool[i], self.forced_pool[j]);
+                    match a.0.cmp(&c.0) {
+                        std::cmp::Ordering::Less => i += 1,
+                        std::cmp::Ordering::Greater => j += 1,
+                        std::cmp::Ordering::Equal => {
+                            if a.1 == c.1 {
+                                self.forced_pool.push(a);
+                            }
+                            i += 1;
+                            j += 1;
+                        }
+                    }
+                }
+            }
+            (true, true) => return FORCED_NONE,
+        }
+        let r = (start as u32, (self.forced_pool.len() - start) as u32);
+        self.forced.insert(b, r);
+        r
+    }
+
+    /// `b` with all literals of `forced_pool[start..start + len]` applied in one pass.
+    fn restrict_forced(&mut self, b: Bool, start: usize, len: usize, memo: &mut Map<Bool, Bool>) -> Bool {
+        let (bv, lo, hi) = self.nodes[b.0 as usize];
+        if bv == TERMINAL || bv > self.forced_pool[start + len - 1].0 {
+            return b;
+        }
+        if let Some(&r) = memo.get(&b) {
+            return r;
+        }
+        let r = match self.forced_pool[start..start + len].binary_search_by_key(&bv, |l| l.0) {
+            Ok(k) => {
+                let child = if self.forced_pool[start + k].1 { hi } else { lo };
+                self.restrict_forced(child, start, len, memo)
+            }
+            Err(_) => {
+                let l = self.restrict_forced(lo, start, len, memo);
+                let h = self.restrict_forced(hi, start, len, memo);
+                self.mk(bv, l, h)
+            }
+        };
+        memo.insert(b, r);
+        r
+    }
+
+    /// `b` with each atom that `known` decides replaced by its value.
+    fn given(&mut self, b: Bool, known: Bool) -> Bool {
+        if b == Bool::FALSE || b == Bool::TRUE {
+            return b;
+        }
+        if self.forced_pool.len() > MAX_FORCED {
+            self.forced.clear();
+            self.forced_pool.clear();
+        }
+        let (start, len) = self.forced(known);
+        if (start, len) == FORCED_NONE {
+            let mut cur = b;
+            while cur != Bool::FALSE && cur != Bool::TRUE {
+                cur = self.nodes[cur.0 as usize].2;
+            }
+            return cur;
+        }
+        if len == 0 {
+            return b;
+        }
+        self.restrict_forced(b, start as usize, len as usize, &mut Map::default())
     }
 }
 
