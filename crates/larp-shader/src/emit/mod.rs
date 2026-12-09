@@ -228,6 +228,27 @@ pub(crate) fn native_f16() -> bool {
     allow && host_native_16bit()
 }
 
+/// Whether `FLM3` non-finite taint analysis and post-guard `FMad` fusion for
+/// `v_mul_legacy_f32`/`v_mad_legacy_f32`/`v_mac_legacy_f32` are enabled.
+/// Default ON; set `LARP_FLM3=0` to disable.
+pub(crate) fn flm3_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        !std::env::var("LARP_FLM3")
+            .is_ok_and(|v| matches!(v.trim(), "0" | "off" | "false" | "no"))
+    })
+}
+
+/// Whether provably bounded single-latch natural loop guard elimination is enabled.
+/// Default ON; set `LARP_BOUNDED_LOOPS=0` to disable.
+pub(crate) fn bounded_loops_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        !std::env::var("LARP_BOUNDED_LOOPS")
+            .is_ok_and(|v| matches!(v.trim(), "0" | "off" | "false" | "no"))
+    })
+}
+
 pub fn shader_opt() -> u32 {
     static PASSES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *PASSES.get_or_init(|| parse_shader_opt(std::env::var("LARP_SHADER_OPT").ok().as_deref()))

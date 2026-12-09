@@ -5409,13 +5409,58 @@ impl<'a> Lower<'a> {
     /// where the host's compare flushes it), and there `x × x` is +0 too (a denormal's
     /// square is below half the least denormal, so +0 to nearest whether the host
     /// flushes or not); everywhere else the legacy product is the plain one.
-    fn legacy_mul(&mut self, inst: &Inst, a: V, b: V) -> V {
+    /// Whether `legacy_mul(inst, a, b, guard)` can safely use a plain `fmul` (or fuse into `FMad`).
+    fn legacy_mul_is_plain(&self, inst: &Inst, a: V, b: V, guard: Option<V>) -> bool {
+        if self.same_fsrc(inst, 0, 1) || self.s.m.same_float_val(a, b, guard) {
+            return true;
+        }
+        let not_zero = |x: V| self.s.m.float_k(x).is_some_and(|k| k != 0.0 && k.is_finite());
+        if not_zero(a) || not_zero(b) {
+            return true;
+        }
+        if !super::flm3_enabled() {
+            return false;
+        }
+        let fa = !self.s.m.may_produce_nonfinite(a, 64, guard);
+        let fb = !self.s.m.may_produce_nonfinite(b, 64, guard);
+        (fa && fb)
+            || (fa && self.s.m.is_nonzero_float(a, 6, guard))
+            || (fb && self.s.m.is_nonzero_float(b, 6, guard))
+    }
+
+    fn legacy_mul(&mut self, inst: &Inst, a: V, b: V, guard: Option<V>) -> V {
         let c = self.cur;
         if self.same_fsrc(inst, 0, 1) {
             return self.s.m.bin(c, Bin::Mul, a, a);
         }
         let m = self.s.m.bin(c, Bin::Mul, a, b);
+        let not_zero = |x: V| self.s.m.float_k(x).is_some_and(|k| k != 0.0 && k.is_finite());
+        if self.s.m.same_float_val(a, b, guard) || not_zero(a) || not_zero(b) {
+            return m;
+        }
         let zero = self.s.m.f32(0);
+        if super::flm3_enabled() {
+            let fa = !self.s.m.may_produce_nonfinite(a, 64, guard);
+            let fb = !self.s.m.may_produce_nonfinite(b, 64, guard);
+            if (fa && fb)
+                || (fa && self.s.m.is_nonzero_float(a, 6, guard))
+                || (fb && self.s.m.is_nonzero_float(b, 6, guard))
+            {
+                return m;
+            }
+            let asked = match (fa, fb) {
+                (true, _) => a,
+                (_, true) => b,
+                _ => {
+                    let (aa, bb) = (self.unary(6, a), self.unary(6, b));
+                    self.binary(36, aa, bb)
+                }
+            };
+            let z = self.s.m.cmp(c, pred::OEQ, asked, zero);
+            let sel = self.s.m.select(c, z, zero, m);
+            self.s.m.mark_legacy_mul_guard(sel);
+            return sel;
+        }
         let az = self.s.m.cmp(c, pred::OEQ, a, zero);
         let bz = self.s.m.cmp(c, pred::OEQ, b, zero);
         let z = self.s.m.bin(c, Bin::Or, az, bz);
@@ -10665,7 +10710,7 @@ impl<'a> Lower<'a> {
                     "v_sub_f32" => self.s.m.bin(c, Bin::Sub, a, bb),
                     "v_subrev_f32" => self.s.m.bin(c, Bin::Sub, bb, a),
                     "v_mul_f32" => self.s.m.bin(c, Bin::Mul, a, bb),
-                    "v_mul_legacy_f32" => self.legacy_mul(inst, a, bb),
+                    "v_mul_legacy_f32" => self.legacy_mul(inst, a, bb, guard),
                     "v_max_f32" => self.max_min(true, a, bb),
                     _ => self.max_min(false, a, bb),
                 };
@@ -10841,23 +10886,31 @@ impl<'a> Lower<'a> {
                 };
                 let r = match name {
                     "v_fmac_f32" | "v_mac_f32" => self.fmad(a, bb, acc),
-                    _ if self.same_fsrc(inst, 0, 1) => self.fmad(a, a, acc),
+                    _ if self.legacy_mul_is_plain(inst, a, bb, guard) => self.fmad(a, bb, acc),
                     _ => {
-                        let m = self.legacy_mul(inst, a, bb);
-                        self.s.m.bin(c, Bin::Add, m, acc)
+                        let m = self.legacy_mul(inst, a, bb, guard);
+                        let add = self.s.m.bin(c, Bin::Add, m, acc);
+                        if super::flm3_enabled() {
+                            self.s.m.mark_fmad_candidate(add);
+                        }
+                        add
                     }
                 };
                 float(self, r)
             }
             "v_mad_f32" | "v_madak_f32" | "v_madmk_f32" | "v_mad_legacy_f32" => {
                 let (a, bb, cc) = (f(self, 0)?, f(self, 1)?, f(self, 2)?);
-                let r = if name != "v_mad_legacy_f32" {
+                let r = if name != "v_mad_legacy_f32"
+                    || self.legacy_mul_is_plain(inst, a, bb, guard)
+                {
                     self.fmad(a, bb, cc)
-                } else if self.same_fsrc(inst, 0, 1) {
-                    self.fmad(a, a, cc)
                 } else {
-                    let m = self.legacy_mul(inst, a, bb);
-                    self.s.m.bin(c, Bin::Add, m, cc)
+                    let m = self.legacy_mul(inst, a, bb, guard);
+                    let add = self.s.m.bin(c, Bin::Add, m, cc);
+                    if super::flm3_enabled() {
+                        self.s.m.mark_fmad_candidate(add);
+                    }
+                    add
                 };
                 float(self, r)
             }
@@ -15129,6 +15182,8 @@ impl<'a> Lower<'a> {
             let offset = self.x.p.blocks[to].offset as u32;
             self.s.report_loop(self.cur, super::by_hash::current_hash(), offset);
             self.end_guarded(at, &[]);
+        } else {
+            self.s.m.mark_loop_limit_guard(over);
         }
         self.counters
             .get_mut(&to)

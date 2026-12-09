@@ -39,6 +39,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+mod bounded_loops;
+mod flm3;
 mod guarded_facts;
 
 use super::{
@@ -108,6 +110,8 @@ pub(crate) struct Usage {
     pub heap_samplers: bool,
     /// A 64-bit atomic.
     pub atomic64: bool,
+    /// Native 16-bit types (`half` or `i16`).
+    pub native_16bit: bool,
 }
 
 /// What makes two instructions without an effect the same value.
@@ -445,6 +449,34 @@ impl Module {
                 }
                 if self.hoist_heap_handles() {
                     self.merge(passes);
+                }
+            }
+            // Phase 3: post-FACTS/FOLD domain passes (FLM3 legacy-mul guard removal,
+            // FMad fusion, and provably-bounded loop guard elimination).
+            let mut phase3_changed = false;
+            if crate::emit::flm3_enabled() && passes & (FOLD | FACTS) == (FOLD | FACTS) {
+                let (guards_changed, simplified_muls) = self.simplify_legacy_mul_guards();
+                let fused = self.fuse_fmad_candidates(&simplified_muls);
+                phase3_changed |= guards_changed || fused;
+            }
+            if crate::emit::bounded_loops_enabled() && passes & (FOLD | DEAD) == (FOLD | DEAD) {
+                phase3_changed |= self.strip_bounded_loop_guards();
+            }
+            if phase3_changed {
+                for _ in 0..4 {
+                    let mut changed = self.merge(passes);
+                    if passes & FOLD != 0 {
+                        changed |= self.retype_float_phis();
+                        changed |= self.simplify_guarded_uses();
+                        changed |= self.prune();
+                        if passes & DEAD != 0 {
+                            self.drop_dead_insts();
+                        }
+                        changed |= self.simplify_cfg();
+                    }
+                    if !changed {
+                        break;
+                    }
                 }
             }
             if passes & LOADS != 0 && passes & DEAD != 0 {
@@ -6134,6 +6166,7 @@ impl Module {
         let mut u = Usage::default();
         let reached = self.reached();
         let wide = |ty: Ty| self.types[ty.0 as usize] == TypeDef::Int(64);
+        let narrow16 = |ty: Ty| matches!(self.types[ty.0 as usize], TypeDef::Half | TypeDef::Int(16));
         // The first field of a handle's annotation: its kind, with the UAV
         // bit; the second: the component type and count.
         let annotation = |h: V| -> Option<(i64, i64)> {
@@ -6162,7 +6195,12 @@ impl Module {
             for &i in blk.phis.iter().chain(&blk.body) {
                 let inst = &self.insts[i as usize];
                 u.int64 |= wide(inst.ty);
-                for_each_operand(&inst.op, |v| u.int64 |= wide(self.type_of(v)));
+                u.native_16bit |= narrow16(inst.ty);
+                for_each_operand(&inst.op, |v| {
+                    let t = self.type_of(v);
+                    u.int64 |= wide(t);
+                    u.native_16bit |= narrow16(t);
+                });
                 let Op::Call(f, args) = &inst.op else {
                     continue;
                 };

@@ -311,6 +311,16 @@ pub(crate) struct Module {
     blocks: Vec<Block>,
     mds: Vec<MdDef>,
     named: Vec<(String, Vec<Md>)>,
+    /// `Select` instruction ids emitted by `Lower::legacy_mul` eligible for post-FACTS
+    /// elimination in `Module::simplify_legacy_mul_guards`.
+    legacy_mul_guards: Vec<u32>,
+    /// `Bin::Add` instruction ids emitted by `v_mad_legacy_f32`/`v_mac_legacy_f32` eligible
+    /// for post-guard `FMad` fusion in `Module::fuse_fmad_candidates`.
+    fmad_candidates: Vec<u32>,
+    /// Synthetic `LOOP_LIMIT` compare instruction ids eligible for `Module::strip_bounded_loop_guards`.
+    loop_limit_guards: Vec<u32>,
+    /// Whether this module is a pixel shader (helper lanes restrict `WaveReadLaneFirst` waterfalls).
+    pixel: bool,
 }
 
 impl Module {
@@ -456,6 +466,28 @@ impl Module {
             },
             _ => None,
         }
+    }
+
+    pub(crate) fn mark_legacy_mul_guard(&mut self, v: V) {
+        if let V::Inst(i) = v {
+            self.legacy_mul_guards.push(i);
+        }
+    }
+
+    pub(crate) fn mark_fmad_candidate(&mut self, v: V) {
+        if let V::Inst(i) = v {
+            self.fmad_candidates.push(i);
+        }
+    }
+
+    pub(crate) fn mark_loop_limit_guard(&mut self, v: V) {
+        if let V::Inst(i) = v {
+            self.loop_limit_guards.push(i);
+        }
+    }
+
+    pub(crate) fn set_pixel(&mut self, pixel: bool) {
+        self.pixel = pixel;
     }
 
     #[cfg(all(test, windows))]
