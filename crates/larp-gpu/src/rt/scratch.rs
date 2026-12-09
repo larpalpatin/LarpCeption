@@ -23,10 +23,12 @@ pub(super) fn on() -> bool {
     })
 }
 
-/// An instance table of `record_jobs` (job index, (instances buffer, holds, ranges)).
-pub(super) type Table = (usize, (ID3D12Resource, Arc<Holds>, Arc<Vec<Arc<Range>>>));
+/// An instance table of `record_jobs` (job index, (instances GPU VA, holds, ranges)).
+pub(super) type Table = (usize, (u64, Arc<Holds>, Arc<Vec<Arc<Range>>>));
 /// A build of `record_jobs` (description, job index, compacted size qword slot).
 pub(super) type Desc = (D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC, usize, Option<u32>);
+/// Per-build scratch location, scratch byte size, and result byte size (`BuildBatch`).
+pub(super) type BuildMem = (Result<u64, u64>, u64, u64);
 /// A top level built (dest, buffer, address, span, holds).
 pub(super) type Top = (u64, ID3D12Resource, u64, Option<Arc<Span>>, Option<Arc<Holds>>);
 
@@ -37,7 +39,7 @@ pub(super) struct Lists {
     pub(super) tables: Vec<Table>,
     pub(super) barriers: Vec<D3D12_RESOURCE_BARRIER>,
     pub(super) descs: Vec<Desc>,
-    pub(super) scratch_at: Vec<Result<u64, u64>>,
+    pub(super) scratch_at: Vec<BuildMem>,
     pub(super) writes: Vec<(usize, Arc<Range>)>,
     pub(super) tops: Vec<Top>,
 }
@@ -65,7 +67,7 @@ impl Lists {
         tables: Vec<Table>,
         barriers: Vec<D3D12_RESOURCE_BARRIER>,
         descs: Vec<Desc>,
-        scratch_at: Vec<Result<u64, u64>>,
+        scratch_at: Vec<BuildMem>,
         writes: Vec<(usize, Arc<Range>)>,
         tops: Vec<Top>,
     ) {

@@ -263,15 +263,15 @@ pub(super) fn live_lean() -> Option<Arc<super::Live>> {
     if !switches().lean {
         return None;
     }
-    let mut kept = super::LIVE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut kept = super::LIVE.write().unwrap_or_else(|e| e.into_inner());
     let m = super::map_read();
-    let at = super::BOTTOMS.load(Ordering::Relaxed);
+    let at = super::BOTTOMS.load(Ordering::Acquire);
     if let Some((made_at, live)) = kept.as_ref()
         && *made_at == at
     {
         return Some(live.clone());
     }
-    let n = kept.as_ref().map_or(0, |k| k.1.offsets.len() + 64);
+    let n = kept.as_ref().map_or(0, |k| k.1.entries as usize + 64);
     let mut table = Vec::with_capacity(2 * n);
     let mut offsets = Vec::with_capacity(n);
     let mut ranges = Vec::with_capacity(n);
@@ -301,14 +301,18 @@ pub(super) fn live_lean() -> Option<Arc<super::Live>> {
     }
     drop(m);
     buffers.sort_unstable_by_key(|r| r.as_raw() as usize);
+    let entries = (table.len() / 2) as u32;
     let live = Arc::new(super::Live {
         table,
         offsets,
+        entries,
         holds: Arc::new(super::Holds { buffers, leases, spans }),
         ranges: Arc::new(ranges),
     });
     super::TABLES.fetch_add(1, Ordering::Relaxed);
-    *kept = Some((at, live.clone()));
+    let old = kept.replace((at, live.clone()));
+    drop(kept);
+    drop(old);
     Some(live)
 }
 
