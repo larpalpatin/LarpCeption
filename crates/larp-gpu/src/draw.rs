@@ -4724,22 +4724,23 @@ impl State {
         // frame.
         // shortcut: what the title writes into such buffers between lists
         // of one frame is seen a frame late.
-        static FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
+        // Publish `DONE_FRAME` only after mirroring changed buffer descriptors
+        // and queueing shadow refreshes under `HEAP_PICKS`, so concurrent
+        // recording threads cannot record `BatchCullMeshlets` against stale
+        // descriptors while another thread is mid-pass.
+        static DONE_FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
         let frame = crate::frame::current();
         if crate::heapahead::made_in_order(heap, host, frame) {
             return Some(gpu);
         }
-        let last = FRAME.load(Ordering::Relaxed);
+        let last = DONE_FRAME.load(Ordering::Acquire);
         if last == frame {
             return Some(gpu);
         }
         if DEFER_HEAP_PASS.with(|d| d.get()) && last != u64::MAX && frame <= last.saturating_add(1) {
             return Some(gpu);
         }
-        if FRAME.swap(frame, Ordering::Relaxed) == frame {
-            return Some(gpu);
-        }
-        Self::heap_buffers_pass(list, heap, host, frame);
+        Self::heap_buffers_pass_with_done(list, heap, host, frame, Some(&DONE_FRAME));
         Some(gpu)
     }
 
@@ -4751,6 +4752,17 @@ impl State {
         heap: &crate::descriptor::Heap,
         host: &crate::descriptor::host::HostHeap,
         frame: u64,
+    ) {
+        Self::heap_buffers_pass_with_done(list, heap, host, frame, None);
+    }
+
+    #[inline(never)]
+    fn heap_buffers_pass_with_done(
+        list: &HostList,
+        heap: &crate::descriptor::Heap,
+        host: &crate::descriptor::host::HostHeap,
+        frame: u64,
+        done_frame: Option<&AtomicU64>,
     ) {
         let started = std::time::Instant::now();
         let fast = fast_heap_pass();
@@ -4765,6 +4777,9 @@ impl State {
         // At a heap's first pass, and after more releases or changes than
         // their logs keep, it looks at all of them.
         let mut kept = HEAP_PICKS.lock().unwrap_or_else(|e| e.into_inner());
+        if done_frame.is_some_and(|d| d.load(Ordering::Acquire) == frame) {
+            return;
+        }
         let picks = kept
             .get_or_insert_with(Default::default)
             .entry(std::ptr::from_ref(host) as usize)
@@ -4957,15 +4972,24 @@ impl State {
             #[cfg(not(feature = "diagnostics"))]
             if heap_held_snap_enabled() {
                 let snap = picks.held_snapshot();
-                drop(kept);
                 list.refresh_heap_held(&snap, frame);
+                if let Some(d) = done_frame {
+                    d.store(frame, Ordering::Release);
+                }
+                drop(kept);
             } else {
                 list.refresh_heap_spans(&picks.spans_vec, frame);
+                if let Some(d) = done_frame {
+                    d.store(frame, Ordering::Release);
+                }
                 drop(kept);
             }
             #[cfg(feature = "diagnostics")]
             {
                 list.refresh_heap_spans(&picks.spans_vec, frame);
+                if let Some(d) = done_frame {
+                    d.store(frame, Ordering::Release);
+                }
                 drop(kept);
             }
             (len, bytes)
@@ -4983,7 +5007,6 @@ impl State {
                     arc
                 }
             };
-            drop(kept);
             let bytes: u64 = if tracing::enabled!(tracing::Level::DEBUG) {
                 spans.iter().map(|s| s.2 - s.1).sum()
             } else {
@@ -4997,24 +5020,30 @@ impl State {
             // into the opening cutscene; with every frame it ran on). The pass
             // costs some 30 ms a frame this way.
             static WHOLE: std::sync::Mutex<Option<crate::host::FastMap<usize, u64>>> = std::sync::Mutex::new(None);
-            let mut whole = WHOLE.lock().unwrap_or_else(|e| e.into_inner());
-            let whole = whole.get_or_insert_with(Default::default);
-            for (shadow, from, to) in spans.iter() {
-                if shadow.unwatched() {
-                    // By the copy's number: a copy made where one let go was
-                    // (`shadow::let_go_idle`) has never been refreshed.
-                    let key = shadow.id() as usize;
-                    // At most one whole refresh of it a frame.
-                    const EVERY: u64 = 1;
-                    match whole.get(&key) {
-                        Some(&last) if frame < last + EVERY => continue,
-                        _ => {
-                            whole.insert(key, frame);
+            {
+                let mut whole_guard = WHOLE.lock().unwrap_or_else(|e| e.into_inner());
+                let whole = whole_guard.get_or_insert_with(Default::default);
+                for (shadow, from, to) in spans.iter() {
+                    if shadow.unwatched() {
+                        // By the copy's number: a copy made where one let go was
+                        // (`shadow::let_go_idle`) has never been refreshed.
+                        let key = shadow.id() as usize;
+                        // At most one whole refresh of it a frame.
+                        const EVERY: u64 = 1;
+                        match whole.get(&key) {
+                            Some(&last) if frame < last + EVERY => continue,
+                            _ => {
+                                whole.insert(key, frame);
+                            }
                         }
                     }
+                    shadow.refresh(list, *from, to - from, Ask::sized(Who::HeapViews, to - from));
                 }
-                shadow.refresh(list, *from, to - from, Ask::sized(Who::HeapViews, to - from));
             }
+            if let Some(d) = done_frame {
+                d.store(frame, Ordering::Release);
+            }
+            drop(kept);
             (spans.len(), bytes)
         };
         HEAP_PASS_VIEWS[0].fetch_add(slots.len() as u64, Ordering::Relaxed);

@@ -2621,6 +2621,12 @@ pub(crate) struct HostList {
     /// addresses (from, to), for the order between the host queues
     /// ([`Touch`]).
     card_reads: Mutex<Vec<(usize, usize, usize)>>,
+    /// Whether this list recorded ray-tracing traversal reads (`rt::structure`
+    /// or `rt::heap_structures`) or acceleration-structure/positions writes
+    /// (`rt::record_jobs`, `rt::copied`, or `rt::compact_own`), for cross-queue
+    /// ordering in [`Touch`].
+    rt_read: std::sync::atomic::AtomicBool,
+    rt_write: std::sync::atomic::AtomicBool,
     /// What the title's list holds that this host list does not show, as
     /// [`Repeat`] bits; set when a submission takes it ([`HostList::mark`]).
     repeat: std::sync::atomic::AtomicU8,
@@ -4908,6 +4914,10 @@ struct Touch {
     card: FastSet<usize>,
     /// The host copies the fills of [`fill_late`] read in the preludes.
     fills: FastSet<usize>,
+    /// Whether any list in this submission read or wrote host ray-tracing
+    /// acceleration structures / positions pools.
+    rt_read: bool,
+    rt_write: bool,
     /// The value of its host queue's fence signalled last before its
     /// lists: its marks (the signals behind its groups,
     /// [`Host::send_groups`]) and its fence are above it, and no other
@@ -4926,6 +4936,8 @@ impl Touch {
             to.entry(shadow).or_default().push((from, end));
         };
         for list in runs {
+            t.rt_read |= list.rt_read.load(Ordering::Relaxed);
+            t.rt_write |= list.rt_write.load(Ordering::Relaxed);
             for (&key, n) in list.named.lock().unwrap_or_else(|e| e.into_inner()).iter() {
                 t.textures.entry(key).or_insert(TexUse { write: false, bracket: false }).write |= n.write;
             }
@@ -5064,6 +5076,11 @@ fn meet(a: &Touch, b: &Touch) -> Shared {
         }
     }
     if !a.card.is_empty() && !b.card.is_empty() {
+        s.order = true;
+    }
+    // Order cross-queue ray-tracing structure/positions writes against any RT
+    // read or write on the other queue (non-RT compute still overlaps freely).
+    if (a.rt_write && (b.rt_read || b.rt_write)) || (b.rt_write && a.rt_read) {
         s.order = true;
     }
     s.held = a.held.iter().any(|k| b.names(*k))
@@ -7203,6 +7220,8 @@ impl Host {
                 indirect_args: Mutex::default(),
                 card_constants: Mutex::default(),
                 card_reads: Mutex::default(),
+                rt_read: std::sync::atomic::AtomicBool::new(false),
+                rt_write: std::sync::atomic::AtomicBool::new(false),
                 repeat: std::sync::atomic::AtomicU8::new(0),
                 hudless: std::sync::atomic::AtomicU64::new(0),
                 card_fills: Mutex::default(),
@@ -11740,6 +11759,8 @@ impl HostList {
         self.twins.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.pass_state.store(false, Ordering::Relaxed);
         self.card_reads.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.rt_read.store(false, Ordering::Relaxed);
+        self.rt_write.store(false, Ordering::Relaxed);
         self.repeat.store(0, Ordering::Relaxed);
         self.hudless.store(0, Ordering::Relaxed);
         if let Some(c) = self.card_constants.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
@@ -11755,6 +11776,20 @@ impl HostList {
             // scratch memory any more, and the next list to ask takes it.
             give_chunks(std::mem::take(&mut scratch.chunks));
         }
+    }
+
+    /// Notes that this list recorded a ray-tracing traversal read so cross-queue
+    /// submissions carrying RT structure/positions writes are ordered against it.
+    pub(crate) fn note_rt_read(&self) {
+        self.rt_read.store(true, Ordering::Relaxed);
+        self.dirty.store(true, Ordering::Relaxed);
+    }
+
+    /// Notes that this list recorded a ray-tracing structure/positions write so
+    /// cross-queue submissions carrying RT reads or writes are ordered against it.
+    pub(crate) fn note_rt_write(&self) {
+        self.rt_write.store(true, Ordering::Relaxed);
+        self.dirty.store(true, Ordering::Relaxed);
     }
 
     /// A command of the title's about to be recorded uses title texture
@@ -17046,6 +17081,28 @@ mod lazy_touch_and_submit_tests {
     #[test]
     fn clone_step_shadow_returns_none_for_out_of_bounds() {
         assert!(clone_step_shadow(&[], 0, 0).is_none());
+    }
+
+    #[test]
+    fn meet_orders_cross_queue_rt_writes_without_serializing_non_rt_work() {
+        let none = Touch::default();
+        let read = Touch { rt_read: true, ..Touch::default() };
+        let write = Touch { rt_write: true, ..Touch::default() };
+        let both = Touch { rt_read: true, rt_write: true, ..Touch::default() };
+
+        // RT write meets RT read or RT write in either direction.
+        assert!(meet(&write, &read).order);
+        assert!(meet(&read, &write).order);
+        assert!(meet(&write, &write).order);
+        assert!(meet(&both, &read).order);
+        assert!(meet(&read, &both).order);
+
+        // Concurrent RT reads and non-RT compute still overlap freely.
+        assert!(!meet(&read, &read).order);
+        assert!(!meet(&write, &none).order);
+        assert!(!meet(&none, &write).order);
+        assert!(!meet(&read, &none).order);
+        assert!(!meet(&none, &none).order);
     }
 }
 

@@ -74,52 +74,76 @@ float2 mA(int2 q) { return mv_of(mvA, clamp(q, int2(0, 0), int2(rszA) - 1), vsca
     const int2 o = int2(id.xy);
     if (o.x >= int(rsz.x) || o.y >= int(rsz.y))
         return;
+    float ds3[9];
     float bd = -1.0;
-    float2 bm = float2(0.0, 0.0);
+    int2 best_q = o;
+    [unroll]
     for (int dy = -1; dy <= 1; ++dy)
+        [unroll]
         for (int dx = -1; dx <= 1; ++dx)
         {
             const int2 q = o + int2(dx, dy);
             const float d = rzB(q);
+            ds3[(dy + 1) * 3 + (dx + 1)] = d;
             if (d > bd)
             {
                 bd = d;
-                bm = mB(q);
+                best_q = q;
             }
         }
+    float2 bm = (bd > -1.0) ? mB(best_q) : float2(0.0, 0.0);
     // An object's edge texels carry a mix of its motion and the background's; they scattered half-way into the gap
     // beside it as a streak in the object's color. Where something clearly farther is within 2 texels, take, of the
     // texels about as near as the nearest, the one whose motion differs most from that farther thing's.
     if (bd > 0.0 && (flags & F_NOEDGE) == 0u)
     {
         const int2 DIRS[8] = { int2(1, 0), int2(1, 1), int2(0, 1), int2(-1, 1), int2(-1, 0), int2(-1, -1), int2(0, -1), int2(1, -1) };
-        float2 ms[17];
+        const int MAP3[9] = { 4, 5, 8, 7, 6, 3, 0, 1, 2 };
         float ds[17];
         float fd = 1e30;
-        float2 fm = float2(0.0, 0.0);
-        for (int i = 0; i < 17; ++i)
+        int far_i = 0;
+        [unroll]
+        for (int i = 0; i < 9; ++i)
         {
-            const int2 q = o + (i == 0 ? int2(0, 0) : DIRS[(i - 1) & 7] * (1 + ((i - 1) >> 3)));
-            ms[i] = mB(q);
-            ds[i] = rzB(q);
-            if (i > 0 && max(ds[i], 0.0) < fd)
+            const float d = ds3[MAP3[i]];
+            ds[i] = d;
+            const float cd = max(d, 0.0);
+            if (i > 0 && cd < fd)
             {
-                fd = max(ds[i], 0.0);
-                fm = ms[i];
+                fd = cd;
+                far_i = i;
+            }
+        }
+        [unroll]
+        for (int i2 = 9; i2 < 17; ++i2)
+        {
+            const float d = rzB(o + DIRS[i2 - 9] * 2);
+            ds[i2] = d;
+            const float cd = max(d, 0.0);
+            if (cd < fd)
+            {
+                fd = cd;
+                far_i = i2;
             }
         }
         const float zn = meters(bd), zf = meters(fd);
         if (zf > zn * 1.2 + 0.1)
         {
-            float best = -1.0;
+            const float2 fm = (far_i > 0) ? mB(o + DIRS[(far_i - 1) & 7] * (1 + ((far_i - 1) >> 3))) : float2(0.0, 0.0);
+            const float near_d = bd * 0.9;
+            float best2 = -1.0;
+            [unroll]
             for (int j = 0; j < 17; ++j)
-                if (ds[j] > bd * 0.9)
+                if (ds[j] > near_d)
                 {
-                    const float e = length(ms[j] - fm);
-                    if (e > best)
+                    const int2 q = o + (j == 0 ? int2(0, 0) : DIRS[(j - 1) & 7] * (1 + ((j - 1) >> 3)));
+                    const float2 mj = mB(q);
+                    const float2 diff = mj - fm;
+                    const float e2 = dot(diff, diff);
+                    if (e2 > best2)
                     {
-                        best = e;
-                        bm = ms[j];
+                        best2 = e2;
+                        bm = mj;
                     }
                 }
         }
@@ -250,10 +274,12 @@ float4 out_of(float3 c, float a)
 // carries its color: soft edges)
 bool near_edge(bool inA_, int2 q, float zP)
 {
+    const float zLim = zP * 0.8 - 0.1;
+    [unroll]
     for (int k = 0; k < 4; ++k)
     {
         const int2 n = q + (k == 0 ? int2(1, 0) : k == 1 ? int2(-1, 0) : k == 2 ? int2(0, 1) : int2(0, -1));
-        if (meters(inA_ ? rzA(n) : rzB(n)) < zP * 0.8 - 0.1)
+        if (meters(inA_ ? rzA(n) : rzB(n)) < zLim)
             return true;
     }
     return false;
@@ -356,12 +382,13 @@ bool near_edge(bool inA_, int2 q, float zP)
     float softA = 1.0; // A's share, lowered step by step as A's own motion disagrees (a hard switch showed as outlines)
     float2 mA_land = float2(1e4, 1e4); // A's own motion where the A sample lands (unknown: huge)
     const bool visB0 = !hole && inB;
+    const float zP = meters(v.z);
     if (visA)
     {
         // is the point hidden in A by something nearer, or did A show something much farther there?
         const int2 ra = clamp(int2(qA / scA), int2(0, 0), int2(rszA) - 1);
         mA_land = mA(ra);
-        const float zA = meters(rzA(ra)), zP = meters(v.z);
+        const float zA = meters(rzA(ra));
         // the far limit grows with the motion: a road rushing at the camera is 2-3 m farther in A than in B
         const float far_k = (flags & F_NOCORE) == 0u ? length(m) / 150.0 : 0.0;
         visA = zA > zP * 0.97 - 0.05 && zA < zP * (1.3 + far_k) + 1.0;
@@ -378,9 +405,8 @@ bool near_edge(bool inA_, int2 q, float zP)
     // the character in its frame and carries the soft edge; the other frame has a clean sample: use that one alone
     if (visA && visB && (flags & F_NOFRINGE) == 0u)
     {
-        const float zE = meters(v.z);
-        const bool eA = near_edge(true, int2(qA / scA), zE);
-        const bool eB = near_edge(false, int2(qB / sc), zE);
+        const bool eA = near_edge(true, int2(qA / scA), zP);
+        const bool eB = near_edge(false, int2(qB / sc), zP);
         if (eA && !eB)
             visA = false;
         else if (eB && !eA)
@@ -416,7 +442,7 @@ bool near_edge(bool inA_, int2 q, float zP)
             want = kdis > 0.0;
         }
         else if (wA <= 0.05 && !hole && inA && inB)
-            want = length(mA_land) * sc.x < 16.0;
+            want = dot(mA_land, mA_land) * (sc.x * sc.x) < 256.0;
         else if (wA >= 0.95 && hole && inA)
         {
             want = !inB;
@@ -448,15 +474,19 @@ bool near_edge(bool inA_, int2 q, float zP)
     }
     // B's part is past the frame edge and A, where the sample lands, shows something that stands still on screen (the
     // car): neither frame has this place, so the same place in both
-    if (offB && inA && length(mA_land) * sc.x < 24.0 && length(mA_land - v.xy) > 0.6 * length(v.xy))
-        o = a0 * (1.0 - t) + b0 * t;
+    if (offB && inA && dot(mA_land, mA_land) * (sc.x * sc.x) < 576.0)
+    {
+        const float2 md = mA_land - v.xy;
+        if (dot(md, md) > 0.36 * dot(v.xy, v.xy))
+            o = a0 * (1.0 - t) + b0 * t;
+    }
     // a thin near thing (a pole, a wire) passing between its places in A and B: both frames show the far background
     const float z0 = min(meters(dA0), meters(rzB(r)));
-    const bool thin = visA && visB && z0 > 15.0 && meters(v.z) < z0 * 0.9;
+    const bool thin = visA && visB && z0 > 15.0 && zP < z0 * 0.9;
     // text that is not in the title's interface plane (subtitles): the place and at least three of its four neighbors
     // 2 px away unchanged between A and B
     bool text_here = false;
-    if (du < 2.5 && length(m) > 2.0 && !thin)
+    if (du < 2.5 && dot(m, m) > 4.0 && !thin)
     {
         int ns = 0;
         for (int k = 0; k < 4; ++k)

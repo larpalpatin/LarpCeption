@@ -36,7 +36,7 @@ pub const SLOT_STRIDES: u8 = 255;
 /// Dwords of the [`SLOT_STRIDES`] buffer: heap indices are clamped to it.
 pub const SLOT_STRIDES_COUNT: u32 = 1 << 21;
 /// The bits of a [`SLOT_STRIDES`] dword that hold the stride.
-pub const VIEW_STRIDE_BITS: u32 = (1 << 30) - 1;
+pub const VIEW_STRIDE_BITS: u32 = (1 << 29) - 1;
 /// In a [`SLOT_STRIDES`] dword: a typed buffer view of an integer format
 /// (`UINT` or `SINT`), whose 16-bit typed accesses (`_d16`) move the
 /// channels' low 16 bits, not halves converted to and from floats (the
@@ -45,6 +45,13 @@ pub const VIEW_STRIDE_BITS: u32 = (1 << 30) - 1;
 pub const VIEW_INTEGER: u32 = 1 << 31;
 /// With [`VIEW_INTEGER`]: a signed (`SINT`) format.
 pub const VIEW_SIGNED: u32 = 1 << 30;
+/// In a [`SLOT_STRIDES`] dword: a constant buffer view (`CBV`), distinct from
+/// `0` (which marks a live texture `T#`, ray-tracing structure, or null slot).
+/// Programs that pick buffers from the view heap by computed index only run
+/// `cbufferLoad` when this bit is set, so a raced or reused texture slot can
+/// never be read as a `V#` buffer descriptor on AMD RDNA (where `T#.WORD0`
+/// holds `va >> 8` and triggers an immediate GPU page fault).
+pub const VIEW_CONSTANT: u32 = 1 << 29;
 
 /// The root SRV `t<SLOT_SHIFTS>` in [`ROOT_CBV_SPACE`] of a shader that
 /// reads a buffer through a descriptor from a table or the view heap: a raw

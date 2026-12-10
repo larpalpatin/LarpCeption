@@ -1546,6 +1546,11 @@ pub(crate) fn output_resource<'a>(list: &crate::host::HostList, resource: This) 
 /// (`crate::cardzones`).
 pub(crate) const CARD_UPSCALING: &str = "layer: DLSS upscaling";
 
+fn reactive_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_DLSS_REACTIVE").map_or(true, |v| v.trim() != "0"))
+}
+
 /// `ffxDispatch(context, description)`: on an FSR context the runtime's
 /// dispatch ([`crate::fsr::dispatch`]), else DLSS evaluated where the
 /// title's list stands.
@@ -1570,6 +1575,10 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     let resource = |offset: usize| read::<usize>(desc, offset) as This;
     let (color, depth, vectors, exposure, out) =
         (resource(0x18), resource(0x48), resource(0x78), resource(0xA8), resource(0x138));
+    // The title's FSR reactive mask (fog, particles) and the state it names for it
+    // (after the Atlas Package's Loom, GPL-3.0-or-later). `LARP_DLSS_REACTIVE=0`: not passed.
+    let reactive = if reactive_on() { resource(0xD8) } else { std::ptr::null_mut() };
+    let reactive_state: u32 = read(desc, 0xD8 + 0x28);
     let mut jitter: [f32; 2] = [read(desc, 0x168), read(desc, 0x16C)];
     // Sanitize non-finite inputs before DLSS evaluation so a single NaN/Inf
     // cannot poison temporal history (pink/white artifact blobs).
@@ -1723,6 +1732,24 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             return;
         };
         crate::cardzones::own(list, "layer: upscaler (DLSS)");
+        // The reactive mask readable for the evaluation. After the early returns above,
+        // so a transition is never left behind.
+        let reactive_moved = (!reactive.is_null()
+            && crate::resource::host_side(reactive).is_some()
+            && reactive_state & crate::ffx::STATE_COMPUTE_READ == 0)
+            .then(|| {
+                let from = crate::fsr::legacy_state(reactive_state);
+                let to = crate::fsr::legacy_state(crate::ffx::STATE_COMPUTE_READ);
+                crate::barriers::title_transition(list, reactive as usize, u32::MAX, from, to);
+                (from, to)
+            });
+        let mask = input(list, reactive);
+        {
+            static GIVEN: AtomicBool = AtomicBool::new(false);
+            if mask.is_some() && !GIVEN.swap(true, Relaxed) {
+                tracing::info!("DLSS: the title's reactive mask is passed on (LARP_DLSS_REACTIVE=0 turns it off)");
+            }
+        }
         let map = Map { params: feature.params as *mut Params, layout: ngx.layout };
         crate::cardzones::own(list, CARD_UPSCALING);
         let (result, reset) = {
@@ -1743,6 +1770,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             map.set_resource(c"Depth", depth);
             map.set_resource(c"MotionVectors", vectors);
             map.set_resource(c"ExposureTexture", exposure.unwrap_or(std::ptr::null_mut()));
+            map.set_resource(c"DLSS.Input.Bias.Current.Color.Mask", mask.unwrap_or(std::ptr::null_mut()));
             map.set_f32(c"Jitter.Offset.X", jitter[0]);
             map.set_f32(c"Jitter.Offset.Y", jitter[1]);
             map.set_f32(c"MV.Scale.X", if scale[0] == 0.0 { 1.0 } else { scale[0] });
@@ -1759,6 +1787,10 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             feature.history.evaluated(dispatch, result);
             (result, reset)
         };
+        // The mask back to the title's state.
+        if let Some((from, to)) = reactive_moved {
+            crate::barriers::title_transition(list, reactive as usize, u32::MAX, to, from);
+        }
         // NGX left the list in a state of its own.
         state.after_foreign(list);
         // The list's run needs the feature: released only after it.

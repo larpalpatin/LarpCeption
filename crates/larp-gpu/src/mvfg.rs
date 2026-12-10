@@ -672,3 +672,18 @@ pub(crate) fn interface(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_passes_compile() {
+        for pass in 0..PASSES {
+            let source = format!("#define PASS {pass}\n{SOURCE}");
+            let code = crate::host::compile(&source, windows::core::s!("main"), windows::core::s!("cs_5_1"))
+                .unwrap_or_else(|e| panic!("mvfg pass {pass} failed to compile: {e}"));
+            assert!(!code.is_empty(), "mvfg pass {pass} compiled to empty bytecode");
+        }
+    }
+}

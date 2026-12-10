@@ -4632,7 +4632,7 @@ void comp_main()
     uint _252 = 68u + _251;
     uint _256 = min(_243, NULL_SLOT);
     uint _259 = min(((_252 < _251) ? 68u : _252), 2147483584u) >> 2u;
-    float4 _272 = asfloat(uint4(heap_ByteAddressBuffer(_256).Load<uint>(_259 * 4 + 0), heap_ByteAddressBuffer(_256).Load<uint>((_259 + 1u) * 4 + 0), heap_ByteAddressBuffer(_256).Load<uint>((_259 + 2u) * 4 + 0), heap_ByteAddressBuffer(_256).Load<uint>((_259 + 3u) * 4 + 0)));
+    float4 _272 = asfloat(heap_ByteAddressBuffer(_256).Load4(_259 * 4 + 0));
     float _273 = _272.x;
     uint _274 = asuint(_273);
     float _275 = _272.y;
@@ -4671,16 +4671,17 @@ void comp_main()
             uint _354 = min((((_133 + 800u) >> 5u) << 2u), 2147483584u);
             uint _367 = asuint(asfloat(table_lists.Load<uint>((_109 >> 2u) * 4 + 0)));
             uint _368 = min(_367, NULL_SLOT);
+            ByteAddressBuffer _hb_368 = heap_ByteAddressBuffer(_368);
             uint _377 = asuint(asfloat(view_shifts.Load<uint>((min((min(_367, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
             uint _378 = 4u + _377;
-            float _385 = asfloat(heap_ByteAddressBuffer(_368).Load<uint>((min(((_378 < _377) ? 4u : _378), 2147483584u) >> 2u) * 4 + 0));
+            float _385 = asfloat(_hb_368.Load<uint>((min(((_378 < _377) ? 4u : _378), 2147483584u) >> 2u) * 4 + 0));
             uint _386 = 8u + _377;
-            float _393 = asfloat(heap_ByteAddressBuffer(_368).Load<uint>((min(((_386 < _377) ? 8u : _386), 2147483584u) >> 2u) * 4 + 0));
+            float _393 = asfloat(_hb_368.Load<uint>((min(((_386 < _377) ? 8u : _386), 2147483584u) >> 2u) * 4 + 0));
             uint _394 = 12u + _377;
             float4 _402 = heap_Texture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_340 >> 2u) * 4 + 0))), NULL_SLOT)).Load(int3(uint2(_283, _284), 0u));
             float _404 = _402.x;
             uint _408 = asuint(heap_Texture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_354 >> 2u) * 4 + 0))), NULL_SLOT)).Load(int3(uint2(_283, _284), 0u)).y);
-            precise float _409 = asfloat(heap_ByteAddressBuffer(_368).Load<uint>((min(((_394 < _377) ? 12u : _394), 2147483584u) >> 2u) * 4 + 0)) + 1.0f;
+            precise float _409 = asfloat(_hb_368.Load<uint>((min(((_394 < _377) ? 12u : _394), 2147483584u) >> 2u) * 4 + 0)) + 1.0f;
             uint _411 = WaveReadLaneFirst(asuint(_409));
             float _412 = asfloat(_411);
             precise float _413 = _412 - _404;
@@ -4803,9 +4804,11 @@ void comp_main()
                             {
                                 uint _653 = asuint(asfloat(table_lists.Load<uint>((_109 >> 2u) * 4 + 0)));
                                 uint _654 = min(_653, NULL_SLOT);
+                                ByteAddressBuffer _hb_654 = heap_ByteAddressBuffer(_654);
                                 uint _663 = asuint(asfloat(view_shifts.Load<uint>((min((min(_653, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                 uint _684 = asuint(asfloat(table_lists.Load<uint>((min(((_101 >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                 uint _685 = min(_684, NULL_SLOT);
+                                ByteAddressBuffer _hb_685 = heap_ByteAddressBuffer(_685);
                                 uint _694 = asuint(asfloat(view_shifts.Load<uint>((min((min(_684, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                 precise float _695 = 1.0f - _646;
                                 precise float _696 = _545 * (-2.0f);
@@ -4833,42 +4836,43 @@ void comp_main()
                                 bool _801 = (_799 >> 31u) != 0u;
                                 uint _804 = _801 ? (_799 << 4u) : 0u;
                                 uint _805 = min((_801 ? HEAP_VIEW_SLOT : _799), NULL_SLOT);
+                                ByteAddressBuffer _hb_805 = heap_ByteAddressBuffer(_805);
                                 uint _808 = min(_804, 2147483584u) >> 2u;
-                                float3 _819 = asfloat(uint3(heap_ByteAddressBuffer(_805).Load<uint>(_808 * 4 + 0), heap_ByteAddressBuffer(_805).Load<uint>((_808 + 1u) * 4 + 0), heap_ByteAddressBuffer(_805).Load<uint>((_808 + 2u) * 4 + 0)));
+                                float3 _819 = asfloat(_hb_805.Load3(_808 * 4 + 0));
                                 uint _825 = min((_804 + 16u), 2147483584u) >> 2u;
-                                float3 _835 = asfloat(uint3(heap_ByteAddressBuffer(_805).Load<uint>(_825 * 4 + 0), heap_ByteAddressBuffer(_805).Load<uint>((_825 + 1u) * 4 + 0), heap_ByteAddressBuffer(_805).Load<uint>((_825 + 2u) * 4 + 0)));
+                                float3 _835 = asfloat(_hb_805.Load3(_825 * 4 + 0));
                                 uint _841 = min((_804 + 32u), 2147483584u) >> 2u;
-                                float3 _851 = asfloat(uint3(heap_ByteAddressBuffer(_805).Load<uint>(_841 * 4 + 0), heap_ByteAddressBuffer(_805).Load<uint>((_841 + 1u) * 4 + 0), heap_ByteAddressBuffer(_805).Load<uint>((_841 + 2u) * 4 + 0)));
+                                float3 _851 = asfloat(_hb_805.Load3(_841 * 4 + 0));
                                 uint _858 = min((_804 + 48u), 2147483584u) >> 2u;
-                                float3 _868 = asfloat(uint3(heap_ByteAddressBuffer(_805).Load<uint>(_858 * 4 + 0), heap_ByteAddressBuffer(_805).Load<uint>((_858 + 1u) * 4 + 0), heap_ByteAddressBuffer(_805).Load<uint>((_858 + 2u) * 4 + 0)));
+                                float3 _868 = asfloat(_hb_805.Load3(_858 * 4 + 0));
                                 uint _872 = 44u + _663;
                                 uint _881 = 48u + _663;
                                 uint _889 = 272u + _694;
                                 uint _898 = 276u + _694;
                                 uint _907 = 280u + _694;
-                                precise float _916 = asfloat(heap_ByteAddressBuffer(_654).Load<uint>((min(((_712 < _663) ? 20u : _712), 2147483584u) >> 2u) * 4 + 0)) * _698;
-                                precise float _917 = asfloat(heap_ByteAddressBuffer(_654).Load<uint>((min(((_769 < _663) ? 32u : _769), 2147483584u) >> 2u) * 4 + 0)) * _698;
-                                precise float _918 = asfloat(heap_ByteAddressBuffer(_654).Load<uint>((min(((_704 < _663) ? 16u : _704), 2147483584u) >> 2u) * 4 + 0)) * _700;
+                                precise float _916 = asfloat(_hb_654.Load<uint>((min(((_712 < _663) ? 20u : _712), 2147483584u) >> 2u) * 4 + 0)) * _698;
+                                precise float _917 = asfloat(_hb_654.Load<uint>((min(((_769 < _663) ? 32u : _769), 2147483584u) >> 2u) * 4 + 0)) * _698;
+                                precise float _918 = asfloat(_hb_654.Load<uint>((min(((_704 < _663) ? 16u : _704), 2147483584u) >> 2u) * 4 + 0)) * _700;
                                 precise float _919 = _918 + _916;
                                 precise float _920 = _835.y * _695;
                                 precise float _921 = _819.y * _695;
                                 precise float _922 = _851.y * _695;
-                                precise float _923 = asfloat(heap_ByteAddressBuffer(_654).Load<uint>((min(((_730 < _663) ? 28u : _730), 2147483584u) >> 2u) * 4 + 0)) * _700;
+                                precise float _923 = asfloat(_hb_654.Load<uint>((min(((_730 < _663) ? 28u : _730), 2147483584u) >> 2u) * 4 + 0)) * _700;
                                 precise float _924 = _923 + _917;
-                                precise float _925 = asfloat(heap_ByteAddressBuffer(_654).Load<uint>((min(((_872 < _663) ? 44u : _872), 2147483584u) >> 2u) * 4 + 0)) * _698;
+                                precise float _925 = asfloat(_hb_654.Load<uint>((min(((_872 < _663) ? 44u : _872), 2147483584u) >> 2u) * 4 + 0)) * _698;
                                 precise float _926 = _835.x * _638;
                                 precise float _927 = _926 + _920;
                                 precise float _928 = _819.x * _638;
                                 precise float _929 = _928 + _921;
                                 precise float _930 = _851.x * _638;
                                 precise float _931 = _930 + _922;
-                                precise float _932 = asfloat(heap_ByteAddressBuffer(_654).Load<uint>((min(((_777 < _663) ? 36u : _777), 2147483584u) >> 2u) * 4 + 0)) + _924;
-                                precise float _933 = asfloat(heap_ByteAddressBuffer(_654).Load<uint>((min(((_786 < _663) ? 40u : _786), 2147483584u) >> 2u) * 4 + 0)) * _700;
+                                precise float _932 = asfloat(_hb_654.Load<uint>((min(((_777 < _663) ? 36u : _777), 2147483584u) >> 2u) * 4 + 0)) + _924;
+                                precise float _933 = asfloat(_hb_654.Load<uint>((min(((_786 < _663) ? 40u : _786), 2147483584u) >> 2u) * 4 + 0)) * _700;
                                 precise float _934 = _933 + _925;
                                 precise float _935 = _835.z + _927;
                                 precise float _936 = _819.z + _929;
                                 precise float _937 = _851.z + _931;
-                                precise float _938 = asfloat(heap_ByteAddressBuffer(_654).Load<uint>((min(((_721 < _663) ? 24u : _721), 2147483584u) >> 2u) * 4 + 0)) + _919;
+                                precise float _938 = asfloat(_hb_654.Load<uint>((min(((_721 < _663) ? 24u : _721), 2147483584u) >> 2u) * 4 + 0)) + _919;
                                 float _939 = abs(heap_Texture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((min((((_101 + 256u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), NULL_SLOT)).SampleGrad(_65, float2(_631, _634), float2(_757, _759), float2(_758, _760)).x);
                                 precise float _940 = _939 * _935;
                                 precise float _941 = _939 * _936;
@@ -4876,7 +4880,7 @@ void comp_main()
                                 precise float _943 = (-0.0f) - _940;
                                 precise float _944 = _701 * _932;
                                 precise float _945 = _944 + _943;
-                                precise float _946 = asfloat(heap_ByteAddressBuffer(_654).Load<uint>((min(((_881 < _663) ? 48u : _881), 2147483584u) >> 2u) * 4 + 0)) + _934;
+                                precise float _946 = asfloat(_hb_654.Load<uint>((min(((_881 < _663) ? 48u : _881), 2147483584u) >> 2u) * 4 + 0)) + _934;
                                 precise float _947 = (-0.0f) - _941;
                                 precise float _948 = _701 * _938;
                                 precise float _949 = _948 + _947;
@@ -4886,17 +4890,17 @@ void comp_main()
                                 precise float _953 = _701 * _946;
                                 precise float _954 = _953 + _952;
                                 precise float _955 = _868.x + _949;
-                                precise float _956 = asfloat(heap_ByteAddressBuffer(_685).Load<uint>((min(((_898 < _694) ? 276u : _898), 2147483584u) >> 2u) * 4 + 0)) * _951;
+                                precise float _956 = asfloat(_hb_685.Load<uint>((min(((_898 < _694) ? 276u : _898), 2147483584u) >> 2u) * 4 + 0)) * _951;
                                 precise float _957 = _951 * _951;
                                 precise float _958 = _868.z + _954;
-                                precise float _959 = (-0.0f) - asfloat(heap_ByteAddressBuffer(_685).Load<uint>((min(((_889 < _694) ? 272u : _889), 2147483584u) >> 2u) * 4 + 0));
+                                precise float _959 = (-0.0f) - asfloat(_hb_685.Load<uint>((min(((_889 < _694) ? 272u : _889), 2147483584u) >> 2u) * 4 + 0));
                                 precise float _960 = (-0.0f) - _956;
                                 precise float _961 = _955 * _959;
                                 precise float _962 = _961 + _960;
                                 precise float _963 = _955 * _955;
                                 precise float _964 = _963 + _957;
                                 precise float _965 = (-0.0f) - _958;
-                                precise float _966 = asfloat(heap_ByteAddressBuffer(_685).Load<uint>((min(((_907 < _694) ? 280u : _907), 2147483584u) >> 2u) * 4 + 0)) * _965;
+                                precise float _966 = asfloat(_hb_685.Load<uint>((min(((_907 < _694) ? 280u : _907), 2147483584u) >> 2u) * 4 + 0)) * _965;
                                 precise float _967 = _966 + _962;
                                 precise float _968 = _958 * _958;
                                 precise float _969 = _968 + _964;
@@ -4917,6 +4921,7 @@ void comp_main()
                         uint _1002 = min((((_133 + 1664u) >> 5u) << 2u), 2147483584u);
                         uint _1015 = asuint(asfloat(table_lists.Load<uint>((_109 >> 2u) * 4 + 0)));
                         uint _1016 = min(_1015, NULL_SLOT);
+                        ByteAddressBuffer _hb_1016 = heap_ByteAddressBuffer(_1016);
                         uint _1025 = asuint(asfloat(view_shifts.Load<uint>((min((min(_1015, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                         precise float _1026 = _545 * (-2.0f);
                         precise float _1027 = _1026 + 1.0f;
@@ -4924,11 +4929,11 @@ void comp_main()
                         precise float _1029 = _1028 + (-1.0f);
                         float4 _1030 = heap_Texture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_1002 >> 2u) * 4 + 0))), NULL_SLOT)).Load(int3(uint2(_490, _491), 0u));
                         uint _1035 = 40u + _1025;
-                        float _1042 = asfloat(heap_ByteAddressBuffer(_1016).Load<uint>((min(((_1035 < _1025) ? 40u : _1035), 2147483584u) >> 2u) * 4 + 0));
+                        float _1042 = asfloat(_hb_1016.Load<uint>((min(((_1035 < _1025) ? 40u : _1035), 2147483584u) >> 2u) * 4 + 0));
                         uint _1043 = 44u + _1025;
-                        float _1050 = asfloat(heap_ByteAddressBuffer(_1016).Load<uint>((min(((_1043 < _1025) ? 44u : _1043), 2147483584u) >> 2u) * 4 + 0));
+                        float _1050 = asfloat(_hb_1016.Load<uint>((min(((_1043 < _1025) ? 44u : _1043), 2147483584u) >> 2u) * 4 + 0));
                         uint _1051 = 48u + _1025;
-                        float _1058 = asfloat(heap_ByteAddressBuffer(_1016).Load<uint>((min(((_1051 < _1025) ? 48u : _1051), 2147483584u) >> 2u) * 4 + 0));
+                        float _1058 = asfloat(_hb_1016.Load<uint>((min(((_1051 < _1025) ? 48u : _1051), 2147483584u) >> 2u) * 4 + 0));
                         uint _1059 = 16u + _1025;
                         uint _1067 = 20u + _1025;
                         uint _1075 = 24u + _1025;
@@ -4940,14 +4945,15 @@ void comp_main()
                         bool _1118 = (_1116 >> 31u) != 0u;
                         uint _1121 = _1118 ? (_1116 << 4u) : 0u;
                         uint _1122 = min((_1118 ? HEAP_VIEW_SLOT : _1116), NULL_SLOT);
+                        ByteAddressBuffer _hb_1122 = heap_ByteAddressBuffer(_1122);
                         precise float _1151 = _1050 * _1027;
-                        precise float _1152 = asfloat(heap_ByteAddressBuffer(_1016).Load<uint>((min(((_1067 < _1025) ? 20u : _1067), 2147483584u) >> 2u) * 4 + 0)) * _1027;
+                        precise float _1152 = asfloat(_hb_1016.Load<uint>((min(((_1067 < _1025) ? 20u : _1067), 2147483584u) >> 2u) * 4 + 0)) * _1027;
                         precise float _1153 = _1042 * _1029;
                         precise float _1154 = _1153 + _1151;
-                        precise float _1155 = asfloat(heap_ByteAddressBuffer(_1016).Load<uint>((min(((_1059 < _1025) ? 16u : _1059), 2147483584u) >> 2u) * 4 + 0)) * _1029;
+                        precise float _1155 = asfloat(_hb_1016.Load<uint>((min(((_1059 < _1025) ? 16u : _1059), 2147483584u) >> 2u) * 4 + 0)) * _1029;
                         precise float _1156 = _1155 + _1152;
                         precise float _1157 = _1058 + _1154;
-                        precise float _1158 = asfloat(heap_ByteAddressBuffer(_1016).Load<uint>((min(((_1075 < _1025) ? 24u : _1075), 2147483584u) >> 2u) * 4 + 0)) + _1156;
+                        precise float _1158 = asfloat(_hb_1016.Load<uint>((min(((_1075 < _1025) ? 24u : _1075), 2147483584u) >> 2u) * 4 + 0)) + _1156;
                         float _1159 = asfloat(_583);
                         precise float _1160 = _1159 * _1157;
                         precise float _1161 = _1160 + 0.0f;
@@ -4967,15 +4973,15 @@ void comp_main()
                         float _1198 = clamp(((asuint(_1192) & 2147483647u) == 0u) ? _1192 : max(_1192, _1192), 0.0f, 1.0f);
                         precise float _1203 = (-0.0f) - _1198;
                         precise float _1206 = _1186 + ((_317 ? false : (_319 ? false : (_321 ? false : (_322 ? false : (0.0f <= _1186))))) ? _1203 : _1198);
-                        precise float _1212 = asfloat(heap_ByteAddressBuffer(_1016).Load<uint>((min(((_1091 < _1025) ? 32u : _1091), 2147483584u) >> 2u) * 4 + 0)) * _1027;
+                        precise float _1212 = asfloat(_hb_1016.Load<uint>((min(((_1091 < _1025) ? 32u : _1091), 2147483584u) >> 2u) * 4 + 0)) * _1027;
                         bool _1213 = 4294967295u == _582;
                         precise float _1214 = _1184 + ((_317 ? false : (_319 ? false : (_321 ? false : (_322 ? false : (0.0f <= _1184))))) ? _1203 : _1198);
                         precise float _1215 = _1206 * _1206;
-                        precise float _1216 = asfloat(heap_ByteAddressBuffer(_1016).Load<uint>((min(((_1083 < _1025) ? 28u : _1083), 2147483584u) >> 2u) * 4 + 0)) * _1029;
+                        precise float _1216 = asfloat(_hb_1016.Load<uint>((min(((_1083 < _1025) ? 28u : _1083), 2147483584u) >> 2u) * 4 + 0)) * _1029;
                         precise float _1217 = _1216 + _1212;
                         precise float _1218 = _1214 * _1214;
                         precise float _1219 = _1218 + _1215;
-                        precise float _1220 = asfloat(heap_ByteAddressBuffer(_1016).Load<uint>((min(((_1099 < _1025) ? 36u : _1099), 2147483584u) >> 2u) * 4 + 0)) + _1217;
+                        precise float _1220 = asfloat(_hb_1016.Load<uint>((min(((_1099 < _1025) ? 36u : _1099), 2147483584u) >> 2u) * 4 + 0)) + _1217;
                         precise float _1221 = _1191 * _1191;
                         precise float _1222 = _1221 + _1219;
                         precise float _1223 = _1159 * _1220;
@@ -5046,6 +5052,7 @@ void comp_main()
                         {
                             uint _1372 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 288u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                             uint _1373 = min(_1372, NULL_SLOT);
+                            ByteAddressBuffer _hb_1373 = heap_ByteAddressBuffer(_1373);
                             uint _1382 = asuint(asfloat(view_shifts.Load<uint>((min((min(_1372, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                             uint _1383 = 580u + _1382;
                             uint _1392 = 584u + _1382;
@@ -5053,12 +5060,13 @@ void comp_main()
                             bool _1407 = (_1405 >> 31u) != 0u;
                             uint _1410 = _1407 ? (_1405 << 4u) : 0u;
                             uint _1411 = min((_1407 ? HEAP_VIEW_SLOT : _1405), NULL_SLOT);
+                            ByteAddressBuffer _hb_1411 = heap_ByteAddressBuffer(_1411);
                             uint _1416 = min((_1410 + 528u), 2147483584u) >> 2u;
-                            float4 _1429 = asfloat(uint4(heap_ByteAddressBuffer(_1411).Load<uint>(_1416 * 4 + 0), heap_ByteAddressBuffer(_1411).Load<uint>((_1416 + 1u) * 4 + 0), heap_ByteAddressBuffer(_1411).Load<uint>((_1416 + 2u) * 4 + 0), heap_ByteAddressBuffer(_1411).Load<uint>((_1416 + 3u) * 4 + 0)));
+                            float4 _1429 = asfloat(_hb_1411.Load4(_1416 * 4 + 0));
                             uint _1437 = min((_1410 + 544u), 2147483584u) >> 2u;
-                            float4 _1450 = asfloat(uint4(heap_ByteAddressBuffer(_1411).Load<uint>(_1437 * 4 + 0), heap_ByteAddressBuffer(_1411).Load<uint>((_1437 + 1u) * 4 + 0), heap_ByteAddressBuffer(_1411).Load<uint>((_1437 + 2u) * 4 + 0), heap_ByteAddressBuffer(_1411).Load<uint>((_1437 + 3u) * 4 + 0)));
+                            float4 _1450 = asfloat(_hb_1411.Load4(_1437 * 4 + 0));
                             uint _1458 = min((_1410 + 560u), 2147483584u) >> 2u;
-                            float4 _1471 = asfloat(uint4(heap_ByteAddressBuffer(_1411).Load<uint>(_1458 * 4 + 0), heap_ByteAddressBuffer(_1411).Load<uint>((_1458 + 1u) * 4 + 0), heap_ByteAddressBuffer(_1411).Load<uint>((_1458 + 2u) * 4 + 0), heap_ByteAddressBuffer(_1411).Load<uint>((_1458 + 3u) * 4 + 0)));
+                            float4 _1471 = asfloat(_hb_1411.Load4(_1458 * 4 + 0));
                             precise float _1476 = _1429.x * _1228;
                             precise float _1477 = _1450.x * _1228;
                             precise float _1478 = _1471.x * _1228;
@@ -5110,9 +5118,9 @@ void comp_main()
                             float _1560 = ((asuint(_1555) & 2147483647u) == 0u) ? 0.0f : max(0.0f, _1555);
                             uint _1564 = _1548 | asuint(_1560);
                             precise float _1569 = (-1.44269502162933349609375f) * (((_1564 & 2147483647u) == 0u) ? asfloat(_1564) : min(asfloat(_1548), _1560));
-                            precise float _1572 = asfloat(heap_ByteAddressBuffer(_1373).Load<uint>((min(((_1392 < _1382) ? 584u : _1392), 2147483584u) >> 2u) * 4 + 0)) + exp2(_1569);
+                            precise float _1572 = asfloat(_hb_1373.Load<uint>((min(((_1392 < _1382) ? 584u : _1392), 2147483584u) >> 2u) * 4 + 0)) + exp2(_1569);
                             float _1573 = clamp(_1572, 0.0f, 1.0f);
-                            precise float _1574 = asfloat(heap_ByteAddressBuffer(_1373).Load<uint>((min(((_1383 < _1382) ? 580u : _1383), 2147483584u) >> 2u) * 4 + 0)) - _1573;
+                            precise float _1574 = asfloat(_hb_1373.Load<uint>((min(((_1383 < _1382) ? 580u : _1383), 2147483584u) >> 2u) * 4 + 0)) - _1573;
                             precise float _1576 = asfloat(_1549) * _1574;
                             precise float _1577 = _1576 + _1573;
                             _1579 = asuint(_1577);
@@ -5137,8 +5145,9 @@ void comp_main()
                             uint _1615 = asuint(asfloat(table_lists.Load<uint>((_590 >> 2u) * 4 + 0)));
                             bool _1617 = (_1615 >> 31u) != 0u;
                             uint _1621 = min((_1617 ? HEAP_VIEW_SLOT : _1615), NULL_SLOT);
+                            ByteAddressBuffer _hb_1621 = heap_ByteAddressBuffer(_1621);
                             uint _1626 = min(((_1617 ? (_1615 << 4u) : 0u) + 176u), 2147483584u) >> 2u;
-                            float4 _1634 = asfloat(uint4(_1127, _1127, heap_ByteAddressBuffer(_1621).Load<uint>((_1626 + 2u) * 4 + 0), heap_ByteAddressBuffer(_1621).Load<uint>((_1626 + 3u) * 4 + 0)));
+                            float4 _1634 = asfloat(uint4(_1127, _1127, _hb_1621.Load<uint>((_1626 + 2u) * 4 + 0), _hb_1621.Load<uint>((_1626 + 3u) * 4 + 0)));
                             float _1636 = _1634.w;
                             precise float _1637 = _1634.z - _1636;
                             precise float _1639 = asfloat(_1579) * _1637;
@@ -5152,8 +5161,9 @@ void comp_main()
                             uint _1648 = asuint(asfloat(table_lists.Load<uint>((_590 >> 2u) * 4 + 0)));
                             bool _1650 = (_1648 >> 31u) != 0u;
                             uint _1654 = min((_1650 ? HEAP_VIEW_SLOT : _1648), NULL_SLOT);
+                            ByteAddressBuffer _hb_1654 = heap_ByteAddressBuffer(_1654);
                             uint _1659 = min(((_1650 ? (_1648 << 4u) : 0u) + 192u), 2147483584u) >> 2u;
-                            float4 _1667 = asfloat(uint4(_1127, _1127, heap_ByteAddressBuffer(_1654).Load<uint>((_1659 + 2u) * 4 + 0), heap_ByteAddressBuffer(_1654).Load<uint>((_1659 + 3u) * 4 + 0)));
+                            float4 _1667 = asfloat(uint4(_1127, _1127, _hb_1654.Load<uint>((_1659 + 2u) * 4 + 0), _hb_1654.Load<uint>((_1659 + 3u) * 4 + 0)));
                             float _1669 = _1667.w;
                             precise float _1670 = _1667.z - _1669;
                             precise float _1672 = asfloat(_1579) * _1670;
@@ -5226,10 +5236,11 @@ void comp_main()
                         bool _1894 = (_1892 >> 31u) != 0u;
                         uint _1897 = _1894 ? (_1892 << 4u) : 0u;
                         uint _1898 = min((_1894 ? HEAP_VIEW_SLOT : _1892), NULL_SLOT);
+                        ByteAddressBuffer _hb_1898 = heap_ByteAddressBuffer(_1898);
                         uint _1902 = min((_1897 + 208u), 2147483584u) >> 2u;
-                        float3 _1912 = asfloat(uint3(heap_ByteAddressBuffer(_1898).Load<uint>(_1902 * 4 + 0), heap_ByteAddressBuffer(_1898).Load<uint>((_1902 + 1u) * 4 + 0), heap_ByteAddressBuffer(_1898).Load<uint>((_1902 + 2u) * 4 + 0)));
+                        float3 _1912 = asfloat(_hb_1898.Load3(_1902 * 4 + 0));
                         uint _1918 = min((_1897 + 224u), 2147483584u) >> 2u;
-                        float3 _1928 = asfloat(uint3(heap_ByteAddressBuffer(_1898).Load<uint>(_1918 * 4 + 0), heap_ByteAddressBuffer(_1898).Load<uint>((_1918 + 1u) * 4 + 0), heap_ByteAddressBuffer(_1898).Load<uint>((_1918 + 2u) * 4 + 0)));
+                        float3 _1928 = asfloat(_hb_1898.Load3(_1918 * 4 + 0));
                         float _1932 = asfloat(_1775 ? asuint(_1756) : _1754);
                         precise float _1933 = _1932 * ((_1856 == 0.5f) ? 0.0f : sin(_1853));
                         precise float _1934 = _1932 * ((_1856 == 0.25f) ? 0.0f : cos(_1853));
@@ -5249,18 +5260,18 @@ void comp_main()
                         precise float _1948 = _1912.z * _1936;
                         precise float _1949 = _1948 + _1942;
                         float _1950 = sqrt(_1943);
-                        precise float _1951 = (-0.0f) - asfloat(uint3(_1127, _1127, heap_ByteAddressBuffer(_1122).Load<uint>(((min(_1121, 2147483584u) >> 2u) + 2u) * 4 + 0))).z;
+                        precise float _1951 = (-0.0f) - asfloat(uint3(_1127, _1127, _hb_1122.Load<uint>(((min(_1121, 2147483584u) >> 2u) + 2u) * 4 + 0))).z;
                         precise float _1952 = _1951 * _1950;
                         precise float _1953 = _1952 + _1945;
                         uint _1954 = asuint(_1953);
-                        precise float _1955 = (-0.0f) - asfloat(uint3(_1127, _1127, heap_ByteAddressBuffer(_1122).Load<uint>(((min((_1121 + 32u), 2147483584u) >> 2u) + 2u) * 4 + 0))).z;
+                        precise float _1955 = (-0.0f) - asfloat(uint3(_1127, _1127, _hb_1122.Load<uint>(((min((_1121 + 32u), 2147483584u) >> 2u) + 2u) * 4 + 0))).z;
                         precise float _1956 = _1950 * _1955;
                         precise float _1957 = _1956 + _1949;
                         uint _1958 = asuint(_1957);
                         precise float _1959 = 255.0f * heap_Texture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_1795 >> 2u) * 4 + 0))), NULL_SLOT)).Load(int3(uint2(_490, _491), 0u)).w;
                         precise float _1960 = 255.0f * _1862.z;
                         precise float _1961 = 255.0f * _1862.w;
-                        precise float _1966 = (-0.0f) - asfloat(uint3(_1127, _1127, heap_ByteAddressBuffer(_1122).Load<uint>(((min((_1121 + 16u), 2147483584u) >> 2u) + 2u) * 4 + 0))).z;
+                        precise float _1966 = (-0.0f) - asfloat(uint3(_1127, _1127, _hb_1122.Load<uint>(((min((_1121 + 16u), 2147483584u) >> 2u) + 2u) * 4 + 0))).z;
                         precise float _1967 = _1966 * _1950;
                         precise float _1968 = _1967 + _1947;
                         uint _1969 = asuint(_1968);
@@ -5547,29 +5558,30 @@ void comp_main()
                         float4 _2147 = heap_Texture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_2068 >> 2u) * 4 + 0))), NULL_SLOT)).Load(int3(uint2(_490, _491), 0u));
                         uint _2157 = asuint(asfloat(table_lists.Load<uint>((_109 >> 2u) * 4 + 0)));
                         uint _2158 = min(_2157, NULL_SLOT);
+                        ByteAddressBuffer _hb_2158 = heap_ByteAddressBuffer(_2158);
                         uint _2167 = asuint(asfloat(view_shifts.Load<uint>((min((min(_2157, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                         uint _2168 = 8u + _2167;
-                        float _2175 = asfloat(heap_ByteAddressBuffer(_2158).Load<uint>((min(((_2168 < _2167) ? 8u : _2168), 2147483584u) >> 2u) * 4 + 0));
+                        float _2175 = asfloat(_hb_2158.Load<uint>((min(((_2168 < _2167) ? 8u : _2168), 2147483584u) >> 2u) * 4 + 0));
                         uint _2176 = 12u + _2167;
                         uint _2184 = 16u + _2167;
-                        float _2191 = asfloat(heap_ByteAddressBuffer(_2158).Load<uint>((min(((_2184 < _2167) ? 16u : _2184), 2147483584u) >> 2u) * 4 + 0));
+                        float _2191 = asfloat(_hb_2158.Load<uint>((min(((_2184 < _2167) ? 16u : _2184), 2147483584u) >> 2u) * 4 + 0));
                         uint _2192 = 20u + _2167;
-                        float _2199 = asfloat(heap_ByteAddressBuffer(_2158).Load<uint>((min(((_2192 < _2167) ? 20u : _2192), 2147483584u) >> 2u) * 4 + 0));
+                        float _2199 = asfloat(_hb_2158.Load<uint>((min(((_2192 < _2167) ? 20u : _2192), 2147483584u) >> 2u) * 4 + 0));
                         uint _2200 = 24u + _2167;
-                        float _2207 = asfloat(heap_ByteAddressBuffer(_2158).Load<uint>((min(((_2200 < _2167) ? 24u : _2200), 2147483584u) >> 2u) * 4 + 0));
+                        float _2207 = asfloat(_hb_2158.Load<uint>((min(((_2200 < _2167) ? 24u : _2200), 2147483584u) >> 2u) * 4 + 0));
                         uint _2208 = 28u + _2167;
-                        float _2215 = asfloat(heap_ByteAddressBuffer(_2158).Load<uint>((min(((_2208 < _2167) ? 28u : _2208), 2147483584u) >> 2u) * 4 + 0));
+                        float _2215 = asfloat(_hb_2158.Load<uint>((min(((_2208 < _2167) ? 28u : _2208), 2147483584u) >> 2u) * 4 + 0));
                         uint _2216 = 32u + _2167;
-                        float _2223 = asfloat(heap_ByteAddressBuffer(_2158).Load<uint>((min(((_2216 < _2167) ? 32u : _2216), 2147483584u) >> 2u) * 4 + 0));
+                        float _2223 = asfloat(_hb_2158.Load<uint>((min(((_2216 < _2167) ? 32u : _2216), 2147483584u) >> 2u) * 4 + 0));
                         uint _2224 = 36u + _2167;
-                        float _2231 = asfloat(heap_ByteAddressBuffer(_2158).Load<uint>((min(((_2224 < _2167) ? 36u : _2224), 2147483584u) >> 2u) * 4 + 0));
+                        float _2231 = asfloat(_hb_2158.Load<uint>((min(((_2224 < _2167) ? 36u : _2224), 2147483584u) >> 2u) * 4 + 0));
                         precise float _2232 = (-0.0f) - _2139;
                         precise float _2233 = _277 * _2232;
                         precise float _2234 = _2233 + _2126;
                         precise float _2235 = (-0.0f) - _276;
                         precise float _2236 = 0.0f * _2235;
                         precise float _2237 = _2236 + _2106;
-                        precise float _2238 = asfloat(heap_ByteAddressBuffer(_2158).Load<uint>((min(((_2176 < _2167) ? 12u : _2176), 2147483584u) >> 2u) * 4 + 0)) + 1.0f;
+                        precise float _2238 = asfloat(_hb_2158.Load<uint>((min(((_2176 < _2167) ? 12u : _2176), 2147483584u) >> 2u) * 4 + 0)) + 1.0f;
                         precise float _2239 = _2199 * _2141;
                         precise float _2240 = _2223 * _2141;
                         precise float _2241 = _1050 * _2141;
@@ -6065,18 +6077,19 @@ void comp_main()
                                         {
                                             uint _2725 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 480u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                             uint _2726 = min(_2725, NULL_SLOT);
+                                            ByteAddressBuffer _hb_2726 = heap_ByteAddressBuffer(_2726);
                                             uint _2735 = asuint(asfloat(view_shifts.Load<uint>((min((min(_2725, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                             uint _2736 = _2696 * 32u;
                                             uint _2737 = _2736 + _2735;
                                             uint _2741 = min(((_2737 < _2735) ? _2736 : _2737), 2147483584u) >> 2u;
-                                            float3 _2751 = asfloat(uint3(heap_ByteAddressBuffer(_2726).Load<uint>(_2741 * 4 + 0), heap_ByteAddressBuffer(_2726).Load<uint>((_2741 + 1u) * 4 + 0), heap_ByteAddressBuffer(_2726).Load<uint>((_2741 + 2u) * 4 + 0)));
+                                            float3 _2751 = asfloat(_hb_2726.Load3(_2741 * 4 + 0));
                                             float _2752 = _2751.x;
                                             float _2753 = _2751.y;
                                             float _2754 = _2751.z;
                                             uint _2755 = _2736 + 12u;
                                             uint _2756 = _2755 + _2735;
                                             uint _2760 = min(((_2756 < _2735) ? _2755 : _2756), 2147483584u) >> 2u;
-                                            float3 _2770 = asfloat(uint3(heap_ByteAddressBuffer(_2726).Load<uint>(_2760 * 4 + 0), heap_ByteAddressBuffer(_2726).Load<uint>((_2760 + 1u) * 4 + 0), heap_ByteAddressBuffer(_2726).Load<uint>((_2760 + 2u) * 4 + 0)));
+                                            float3 _2770 = asfloat(_hb_2726.Load3(_2760 * 4 + 0));
                                             float _2771 = _2770.x;
                                             uint _2772 = asuint(_2771);
                                             float _2773 = _2770.y;
@@ -6151,8 +6164,9 @@ void comp_main()
                                                 uint _2838 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 2112u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                 bool _2840 = (_2838 >> 31u) != 0u;
                                                 uint _2844 = min((_2840 ? HEAP_VIEW_SLOT : _2838), NULL_SLOT);
+                                                ByteAddressBuffer _hb_2844 = heap_ByteAddressBuffer(_2844);
                                                 uint _2848 = min(((_2840 ? (_2838 << 4u) : 0u) + 48u), 2147483584u) >> 2u;
-                                                float4 _2856 = asfloat(uint4(_1127, _1127, heap_ByteAddressBuffer(_2844).Load<uint>((_2848 + 2u) * 4 + 0), heap_ByteAddressBuffer(_2844).Load<uint>((_2848 + 3u) * 4 + 0)));
+                                                float4 _2856 = asfloat(uint4(_1127, _1127, _hb_2844.Load<uint>((_2848 + 2u) * 4 + 0), _hb_2844.Load<uint>((_2848 + 3u) * 4 + 0)));
                                                 float _2857 = _2856.z;
                                                 float _2858 = _2856.w;
                                                 precise float _2873 = _2858 * asfloat(_2633);
@@ -6306,7 +6320,7 @@ void comp_main()
                                             bool _2997 = (_2995 >> 31u) != 0u;
                                             uint _3001 = min((_2997 ? HEAP_VIEW_SLOT : _2995), NULL_SLOT);
                                             uint _3006 = min(((_2997 ? (_2995 << 4u) : 0u) + 80u), 2147483584u) >> 2u;
-                                            float3 _3016 = asfloat(uint3(heap_ByteAddressBuffer(_3001).Load<uint>(_3006 * 4 + 0), heap_ByteAddressBuffer(_3001).Load<uint>((_3006 + 1u) * 4 + 0), heap_ByteAddressBuffer(_3001).Load<uint>((_3006 + 2u) * 4 + 0)));
+                                            float3 _3016 = asfloat(heap_ByteAddressBuffer(_3001).Load3(_3006 * 4 + 0));
                                             float _3018 = _3016.y;
                                             precise float _3020 = _2978 * _2978;
                                             precise float _3021 = _3020 + _2983;
@@ -6663,7 +6677,7 @@ void comp_main()
                         bool _3260 = (_3258 >> 31u) != 0u;
                         uint _3264 = min((_3260 ? HEAP_VIEW_SLOT : _3258), NULL_SLOT);
                         uint _3268 = min(((_3260 ? (_3258 << 4u) : 0u) + 176u), 2147483584u) >> 2u;
-                        float2 _3275 = asfloat(uint2(heap_ByteAddressBuffer(_3264).Load<uint>(_3268 * 4 + 0), heap_ByteAddressBuffer(_3264).Load<uint>((_3268 + 1u) * 4 + 0)));
+                        float2 _3275 = asfloat(heap_ByteAddressBuffer(_3264).Load2(_3268 * 4 + 0));
                         float _3277 = _3275.y;
                         precise float _3278 = _3275.x - _3277;
                         float _3279 = asfloat(_1579);
@@ -6677,7 +6691,7 @@ void comp_main()
                             bool _3289 = (_3287 >> 31u) != 0u;
                             uint _3293 = min((_3289 ? HEAP_VIEW_SLOT : _3287), NULL_SLOT);
                             uint _3297 = min(((_3289 ? (_3287 << 4u) : 0u) + 192u), 2147483584u) >> 2u;
-                            float2 _3304 = asfloat(uint2(heap_ByteAddressBuffer(_3293).Load<uint>(_3297 * 4 + 0), heap_ByteAddressBuffer(_3293).Load<uint>((_3297 + 1u) * 4 + 0)));
+                            float2 _3304 = asfloat(heap_ByteAddressBuffer(_3293).Load2(_3297 * 4 + 0));
                             float _3306 = _3304.y;
                             precise float _3307 = _3304.x - _3306;
                             precise float _3308 = _3279 * _3307;
@@ -6747,7 +6761,7 @@ void comp_main()
                             bool _3358 = (_3356 >> 31u) != 0u;
                             uint _3362 = min((_3358 ? HEAP_VIEW_SLOT : _3356), NULL_SLOT);
                             uint _3366 = min(((_3358 ? (_3356 << 4u) : 0u) + 256u), 2147483584u) >> 2u;
-                            float2 _3373 = asfloat(uint2(heap_ByteAddressBuffer(_3362).Load<uint>(_3366 * 4 + 0), heap_ByteAddressBuffer(_3362).Load<uint>((_3366 + 1u) * 4 + 0)));
+                            float2 _3373 = asfloat(heap_ByteAddressBuffer(_3362).Load2(_3366 * 4 + 0));
                             float _3374 = _3373.x;
                             uint _3376 = 7u & _3347;
                             bool _3378 = 5u != _3376;
@@ -6774,12 +6788,13 @@ void comp_main()
                             {
                                 uint _3430 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 320u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                 uint _3431 = min(_3430, NULL_SLOT);
+                                ByteAddressBuffer _hb_3431 = heap_ByteAddressBuffer(_3431);
                                 uint _3440 = asuint(asfloat(view_shifts.Load<uint>((min((min(_3430, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                 uint _3441 = 1532u + _3440;
                                 uint _3451 = 1536u + _3440;
                                 uint _3461 = 1520u + _3440;
-                                precise float _3475 = 0.3333333432674407958984375f * float(asuint(asfloat(heap_ByteAddressBuffer(_3431).Load<uint>((min(((_3451 < _3440) ? 1536u : _3451), 2147483584u) >> 2u) * 4 + 0))) + _491);
-                                precise float _3477 = 0.3333333432674407958984375f * float(asuint(asfloat(heap_ByteAddressBuffer(_3431).Load<uint>((min(((_3441 < _3440) ? 1532u : _3441), 2147483584u) >> 2u) * 4 + 0))) + _490);
+                                precise float _3475 = 0.3333333432674407958984375f * float(asuint(asfloat(_hb_3431.Load<uint>((min(((_3451 < _3440) ? 1536u : _3451), 2147483584u) >> 2u) * 4 + 0))) + _491);
+                                precise float _3477 = 0.3333333432674407958984375f * float(asuint(asfloat(_hb_3431.Load<uint>((min(((_3441 < _3440) ? 1532u : _3441), 2147483584u) >> 2u) * 4 + 0))) + _490);
                                 float _3478 = frac(_3475);
                                 float _3480 = (_3478 >= 1.0f) ? 0.999999940395355224609375f : _3478;
                                 precise float _3482 = (-0.0f) - _3475;
@@ -6792,7 +6807,7 @@ void comp_main()
                                 precise float _3503 = 3.0f * _3495;
                                 precise float _3504 = 3.0f * ((_317 ? false : (_319 ? false : (_321 ? false : (_322 ? false : (_3477 >= _3493))))) ? _3492 : _3501);
                                 precise float _3505 = _3504 + _3503;
-                                uint _3507 = asuint(asfloat(heap_ByteAddressBuffer(_3431).Load<uint>((min(((_3461 < _3440) ? 1520u : _3461), 2147483584u) >> 2u) * 4 + 0))) + uint(int(_3505));
+                                uint _3507 = asuint(asfloat(_hb_3431.Load<uint>((min(((_3461 < _3440) ? 1520u : _3461), 2147483584u) >> 2u) * 4 + 0))) + uint(int(_3505));
                                 uint _3515 = uint((954437177ull * uint64_t(_3507)) >> 32ull) >> 1u;
                                 uint _3518 = _3507 - ((_3515 << 3u) + _3515);
                                 bool _3519 = 0u != _3518;
@@ -6859,6 +6874,7 @@ void comp_main()
                                     {
                                         uint _3653 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 640u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                         uint _3654 = min(_3653, NULL_SLOT);
+                                        ByteAddressBuffer _hb_3654 = heap_ByteAddressBuffer(_3654);
                                         uint _3663 = asuint(asfloat(view_shifts.Load<uint>((min((min(_3653, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                         precise float _3664 = 1.0f - _3329;
                                         uint _3666 = _3247 * 48u;
@@ -6866,11 +6882,11 @@ void comp_main()
                                         uint _3668 = _3667 + _3663;
                                         uint _3676 = _3666 + 40u;
                                         uint _3677 = _3676 + _3663;
-                                        float _3684 = asfloat(heap_ByteAddressBuffer(_3654).Load<uint>((min(((_3677 < _3663) ? _3676 : _3677), 2147483584u) >> 2u) * 4 + 0));
+                                        float _3684 = asfloat(_hb_3654.Load<uint>((min(((_3677 < _3663) ? _3676 : _3677), 2147483584u) >> 2u) * 4 + 0));
                                         uint _3685 = _3666 + 44u;
                                         uint _3686 = _3685 + _3663;
-                                        precise float _3694 = asfloat(heap_ByteAddressBuffer(_3654).Load<uint>((min(((_3668 < _3663) ? _3667 : _3668), 2147483584u) >> 2u) * 4 + 0)) * log2(_3664);
-                                        precise float _3695 = asfloat(heap_ByteAddressBuffer(_3654).Load<uint>((min(((_3686 < _3663) ? _3685 : _3686), 2147483584u) >> 2u) * 4 + 0)) - _3684;
+                                        precise float _3694 = asfloat(_hb_3654.Load<uint>((min(((_3668 < _3663) ? _3667 : _3668), 2147483584u) >> 2u) * 4 + 0)) * log2(_3664);
+                                        precise float _3695 = asfloat(_hb_3654.Load<uint>((min(((_3686 < _3663) ? _3685 : _3686), 2147483584u) >> 2u) * 4 + 0)) - _3684;
                                         precise float _3697 = exp2(_3694) * _3695;
                                         precise float _3698 = _3697 + _3684;
                                         _3700 = asuint(_3698);
@@ -8027,6 +8043,7 @@ void comp_main()
                                             uint _15141 = min((((_133 + 256u) >> 5u) << 2u), 2147483584u);
                                             uint _15146 = asuint(asfloat(table_lists.Load<uint>((_15141 >> 2u) * 4 + 0)));
                                             uint _15147 = min(_15146, NULL_SLOT);
+                                            ByteAddressBuffer _hb_15147 = heap_ByteAddressBuffer(_15147);
                                             uint _15156 = asuint(asfloat(view_shifts.Load<uint>((min((min(_15146, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                             uint _15165 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 320u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                             uint _15166 = min(_15165, NULL_SLOT);
@@ -8047,7 +8064,7 @@ void comp_main()
                                             uint _15757;
                                             uint _15758;
                                             uint _15759;
-                                            if (asuint(asfloat(heap_ByteAddressBuffer(_15166).Load<uint>((min(((_15196 < _15175) ? 1808u : _15196), 2147483584u) >> 2u) * 4 + 0))) == asuint(asfloat(heap_ByteAddressBuffer(_15147).Load<uint>((min(((_15178 < _15156) ? _15177 : _15178), 2147483584u) >> 2u) * 4 + 0))))
+                                            if (asuint(asfloat(heap_ByteAddressBuffer(_15166).Load<uint>((min(((_15196 < _15175) ? 1808u : _15196), 2147483584u) >> 2u) * 4 + 0))) == asuint(asfloat(_hb_15147.Load<uint>((min(((_15178 < _15156) ? _15177 : _15178), 2147483584u) >> 2u) * 4 + 0))))
                                             {
                                                 uint _15211 = asuint(asfloat(table_lists.Load<uint>((_15141 >> 2u) * 4 + 0)));
                                                 uint _15212 = min(_15211, NULL_SLOT);
@@ -8152,6 +8169,7 @@ void comp_main()
                                                     {
                                                         uint _15342 = asuint(asfloat(table_lists.Load<uint>((_15141 >> 2u) * 4 + 0)));
                                                         uint _15343 = min(_15342, NULL_SLOT);
+                                                        ByteAddressBuffer _hb_15343 = heap_ByteAddressBuffer(_15343);
                                                         uint _15352 = asuint(asfloat(view_shifts.Load<uint>((min((min(_15342, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                         float _15353 = asfloat(_15332);
                                                         precise float _15354 = 1.0f - _15353;
@@ -8161,8 +8179,8 @@ void comp_main()
                                                         uint _15358 = _15357 + _15352;
                                                         uint _15367 = _15176 + 24u;
                                                         uint _15368 = _15367 + _15352;
-                                                        uint _15376 = asuint(asfloat(heap_ByteAddressBuffer(_15343).Load<uint>((min(((_15368 < _15352) ? _15367 : _15368), 2147483584u) >> 2u) * 4 + 0)));
-                                                        uint _15377 = asuint(asfloat(heap_ByteAddressBuffer(_15343).Load<uint>((min(((_15358 < _15352) ? _15357 : _15358), 2147483584u) >> 2u) * 4 + 0))) << 5u;
+                                                        uint _15376 = asuint(asfloat(_hb_15343.Load<uint>((min(((_15368 < _15352) ? _15367 : _15368), 2147483584u) >> 2u) * 4 + 0)));
+                                                        uint _15377 = asuint(asfloat(_hb_15343.Load<uint>((min(((_15358 < _15352) ? _15357 : _15358), 2147483584u) >> 2u) * 4 + 0))) << 5u;
                                                         bool _15378 = int(0u) > int(_15376);
                                                         uint _15531;
                                                         uint _15532;
@@ -8241,7 +8259,7 @@ void comp_main()
                                                         uint _15578 = _15176 + 28u;
                                                         uint _15579 = _15578 + _15576;
                                                         uint _15583 = min(((_15579 < _15576) ? _15578 : _15579), 2147483584u) >> 2u;
-                                                        float2 _15590 = asfloat(uint2(heap_ByteAddressBuffer(_15567).Load<uint>(_15583 * 4 + 0), heap_ByteAddressBuffer(_15567).Load<uint>((_15583 + 1u) * 4 + 0)));
+                                                        float2 _15590 = asfloat(heap_ByteAddressBuffer(_15567).Load2(_15583 * 4 + 0));
                                                         uint _15592 = asuint(_15590.x);
                                                         uint _15594 = asuint(_15590.y);
                                                         uint _15600 = min(min(((_15333 << 5u) >> 5u), TITLE_LIMIT), NULL_SLOT);
@@ -8370,7 +8388,7 @@ void comp_main()
                                                 _15758 = _14830;
                                                 _15759 = _14833;
                                             }
-                                            bool _15761 = 3u == (23u & asuint(asfloat(heap_ByteAddressBuffer(_15147).Load<uint>((min(((_15187 < _15156) ? _15176 : _15187), 2147483584u) >> 2u) * 4 + 0))));
+                                            bool _15761 = 3u == (23u & asuint(asfloat(_hb_15147.Load<uint>((min(((_15187 < _15156) ? _15176 : _15187), 2147483584u) >> 2u) * 4 + 0))));
                                             _185443 = _14825;
                                             _185447 = _14826;
                                             _185451 = _15131;
@@ -8802,7 +8820,7 @@ void comp_main()
                                     bool _15873 = (_15871 >> 31u) != 0u;
                                     uint _15877 = min((_15873 ? HEAP_VIEW_SLOT : _15871), NULL_SLOT);
                                     uint _15881 = min(((_15873 ? (_15871 << 4u) : 0u) + 256u), 2147483584u) >> 2u;
-                                    float2 _15888 = asfloat(uint2(heap_ByteAddressBuffer(_15877).Load<uint>(_15881 * 4 + 0), heap_ByteAddressBuffer(_15877).Load<uint>((_15881 + 1u) * 4 + 0)));
+                                    float2 _15888 = asfloat(heap_ByteAddressBuffer(_15877).Load2(_15881 * 4 + 0));
                                     float _15889 = _15888.x;
                                     uint _15891 = 7u & _15862;
                                     bool _15893 = 5u != _15891;
@@ -8832,12 +8850,13 @@ void comp_main()
                                     {
                                         uint _15947 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 320u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                         uint _15948 = min(_15947, NULL_SLOT);
+                                        ByteAddressBuffer _hb_15948 = heap_ByteAddressBuffer(_15948);
                                         uint _15957 = asuint(asfloat(view_shifts.Load<uint>((min((min(_15947, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                         uint _15958 = 1532u + _15957;
                                         uint _15967 = 1536u + _15957;
                                         uint _15976 = 1520u + _15957;
-                                        precise float _15989 = 0.3333333432674407958984375f * float(asuint(asfloat(heap_ByteAddressBuffer(_15948).Load<uint>((min(((_15967 < _15957) ? 1536u : _15967), 2147483584u) >> 2u) * 4 + 0))) + _491);
-                                        precise float _15990 = 0.3333333432674407958984375f * float(asuint(asfloat(heap_ByteAddressBuffer(_15948).Load<uint>((min(((_15958 < _15957) ? 1532u : _15958), 2147483584u) >> 2u) * 4 + 0))) + _490);
+                                        precise float _15989 = 0.3333333432674407958984375f * float(asuint(asfloat(_hb_15948.Load<uint>((min(((_15967 < _15957) ? 1536u : _15967), 2147483584u) >> 2u) * 4 + 0))) + _491);
+                                        precise float _15990 = 0.3333333432674407958984375f * float(asuint(asfloat(_hb_15948.Load<uint>((min(((_15958 < _15957) ? 1532u : _15958), 2147483584u) >> 2u) * 4 + 0))) + _490);
                                         float _15991 = frac(_15989);
                                         float _15993 = (_15991 >= 1.0f) ? 0.999999940395355224609375f : _15991;
                                         precise float _15994 = (-0.0f) - _15989;
@@ -8850,7 +8869,7 @@ void comp_main()
                                         precise float _16014 = 3.0f * _16007;
                                         precise float _16015 = 3.0f * ((_317 ? false : (_319 ? false : (_321 ? false : (_322 ? false : (_15990 >= _16005))))) ? _16004 : _16012);
                                         precise float _16016 = _16015 + _16014;
-                                        uint _16018 = asuint(asfloat(heap_ByteAddressBuffer(_15948).Load<uint>((min(((_15976 < _15957) ? 1520u : _15976), 2147483584u) >> 2u) * 4 + 0))) + uint(int(_16016));
+                                        uint _16018 = asuint(asfloat(_hb_15948.Load<uint>((min(((_15976 < _15957) ? 1520u : _15976), 2147483584u) >> 2u) * 4 + 0))) + uint(int(_16016));
                                         uint _16023 = uint((954437177ull * uint64_t(_16018)) >> 32ull) >> 1u;
                                         uint _16026 = _16018 - ((_16023 << 3u) + _16023);
                                         bool _16027 = 0u != _16026;
@@ -8916,6 +8935,7 @@ void comp_main()
                                             {
                                                 uint _16152 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 640u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                 uint _16153 = min(_16152, NULL_SLOT);
+                                                ByteAddressBuffer _hb_16153 = heap_ByteAddressBuffer(_16153);
                                                 uint _16162 = asuint(asfloat(view_shifts.Load<uint>((min((min(_16152, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                 precise float _16163 = 1.0f - _15811;
                                                 uint _16165 = _15797 * 48u;
@@ -8923,11 +8943,11 @@ void comp_main()
                                                 uint _16167 = _16166 + _16162;
                                                 uint _16175 = _16165 + 40u;
                                                 uint _16176 = _16175 + _16162;
-                                                float _16183 = asfloat(heap_ByteAddressBuffer(_16153).Load<uint>((min(((_16176 < _16162) ? _16175 : _16176), 2147483584u) >> 2u) * 4 + 0));
+                                                float _16183 = asfloat(_hb_16153.Load<uint>((min(((_16176 < _16162) ? _16175 : _16176), 2147483584u) >> 2u) * 4 + 0));
                                                 uint _16184 = _16165 + 44u;
                                                 uint _16185 = _16184 + _16162;
-                                                precise float _16193 = asfloat(heap_ByteAddressBuffer(_16153).Load<uint>((min(((_16167 < _16162) ? _16166 : _16167), 2147483584u) >> 2u) * 4 + 0)) * log2(_16163);
-                                                precise float _16194 = asfloat(heap_ByteAddressBuffer(_16153).Load<uint>((min(((_16185 < _16162) ? _16184 : _16185), 2147483584u) >> 2u) * 4 + 0)) - _16183;
+                                                precise float _16193 = asfloat(_hb_16153.Load<uint>((min(((_16167 < _16162) ? _16166 : _16167), 2147483584u) >> 2u) * 4 + 0)) * log2(_16163);
+                                                precise float _16194 = asfloat(_hb_16153.Load<uint>((min(((_16185 < _16162) ? _16184 : _16185), 2147483584u) >> 2u) * 4 + 0)) - _16183;
                                                 precise float _16196 = exp2(_16193) * _16194;
                                                 precise float _16197 = _16196 + _16183;
                                                 _16199 = asuint(_16197);
@@ -9827,6 +9847,7 @@ void comp_main()
                                                     uint _27486 = min((((_133 + 256u) >> 5u) << 2u), 2147483584u);
                                                     uint _27491 = asuint(asfloat(table_lists.Load<uint>((_27486 >> 2u) * 4 + 0)));
                                                     uint _27492 = min(_27491, NULL_SLOT);
+                                                    ByteAddressBuffer _hb_27492 = heap_ByteAddressBuffer(_27492);
                                                     uint _27501 = asuint(asfloat(view_shifts.Load<uint>((min((min(_27491, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                     uint _27510 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 320u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                     uint _27511 = min(_27510, NULL_SLOT);
@@ -9837,7 +9858,7 @@ void comp_main()
                                                     uint _27532 = _27521 + _27501;
                                                     uint _27541 = 1808u + _27520;
                                                     uint _28074;
-                                                    if (asuint(asfloat(heap_ByteAddressBuffer(_27511).Load<uint>((min(((_27541 < _27520) ? 1808u : _27541), 2147483584u) >> 2u) * 4 + 0))) == asuint(asfloat(heap_ByteAddressBuffer(_27492).Load<uint>((min(((_27523 < _27501) ? _27522 : _27523), 2147483584u) >> 2u) * 4 + 0))))
+                                                    if (asuint(asfloat(heap_ByteAddressBuffer(_27511).Load<uint>((min(((_27541 < _27520) ? 1808u : _27541), 2147483584u) >> 2u) * 4 + 0))) == asuint(asfloat(_hb_27492.Load<uint>((min(((_27523 < _27501) ? _27522 : _27523), 2147483584u) >> 2u) * 4 + 0))))
                                                     {
                                                         uint _27555 = asuint(asfloat(table_lists.Load<uint>((_27486 >> 2u) * 4 + 0)));
                                                         uint _27556 = min(_27555, NULL_SLOT);
@@ -9905,6 +9926,7 @@ void comp_main()
                                                             {
                                                                 uint _27680 = asuint(asfloat(table_lists.Load<uint>((_27486 >> 2u) * 4 + 0)));
                                                                 uint _27681 = min(_27680, NULL_SLOT);
+                                                                ByteAddressBuffer _hb_27681 = heap_ByteAddressBuffer(_27681);
                                                                 uint _27690 = asuint(asfloat(view_shifts.Load<uint>((min((min(_27680, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                                 float _27691 = asfloat(_27672);
                                                                 precise float _27692 = 1.0f - _27691;
@@ -9914,8 +9936,8 @@ void comp_main()
                                                                 uint _27696 = _27695 + _27690;
                                                                 uint _27705 = _27521 + 24u;
                                                                 uint _27706 = _27705 + _27690;
-                                                                uint _27714 = asuint(asfloat(heap_ByteAddressBuffer(_27681).Load<uint>((min(((_27706 < _27690) ? _27705 : _27706), 2147483584u) >> 2u) * 4 + 0)));
-                                                                uint _27715 = asuint(asfloat(heap_ByteAddressBuffer(_27681).Load<uint>((min(((_27696 < _27690) ? _27695 : _27696), 2147483584u) >> 2u) * 4 + 0))) << 5u;
+                                                                uint _27714 = asuint(asfloat(_hb_27681.Load<uint>((min(((_27706 < _27690) ? _27705 : _27706), 2147483584u) >> 2u) * 4 + 0)));
+                                                                uint _27715 = asuint(asfloat(_hb_27681.Load<uint>((min(((_27696 < _27690) ? _27695 : _27696), 2147483584u) >> 2u) * 4 + 0))) << 5u;
                                                                 bool _27716 = int(0u) > int(_27714);
                                                                 uint _27865;
                                                                 uint _27866;
@@ -9994,7 +10016,7 @@ void comp_main()
                                                                 uint _27912 = _27521 + 28u;
                                                                 uint _27913 = _27912 + _27910;
                                                                 uint _27917 = min(((_27913 < _27910) ? _27912 : _27913), 2147483584u) >> 2u;
-                                                                float2 _27924 = asfloat(uint2(heap_ByteAddressBuffer(_27901).Load<uint>(_27917 * 4 + 0), heap_ByteAddressBuffer(_27901).Load<uint>((_27917 + 1u) * 4 + 0)));
+                                                                float2 _27924 = asfloat(heap_ByteAddressBuffer(_27901).Load2(_27917 * 4 + 0));
                                                                 uint _27926 = asuint(_27924.x);
                                                                 uint _27928 = asuint(_27924.y);
                                                                 uint _27934 = min(min(((_27673 << 5u) >> 5u), TITLE_LIMIT), NULL_SLOT);
@@ -10068,7 +10090,7 @@ void comp_main()
                                                     {
                                                         _28074 = 0u;
                                                     }
-                                                    bool _28076 = 3u == (23u & asuint(asfloat(heap_ByteAddressBuffer(_27492).Load<uint>((min(((_27532 < _27501) ? _27521 : _27532), 2147483584u) >> 2u) * 4 + 0))));
+                                                    bool _28076 = 3u == (23u & asuint(asfloat(_hb_27492.Load<uint>((min(((_27532 < _27501) ? _27521 : _27532), 2147483584u) >> 2u) * 4 + 0))));
                                                     _184925 = _27179;
                                                     _184930 = _27180;
                                                     _184935 = _27476;
@@ -10304,14 +10326,15 @@ void comp_main()
                                 {
                                     uint _28238 = asuint(asfloat(table_lists.Load<uint>((_109 >> 2u) * 4 + 0)));
                                     uint _28239 = min(_28238, NULL_SLOT);
+                                    ByteAddressBuffer _hb_28239 = heap_ByteAddressBuffer(_28239);
                                     uint _28248 = asuint(asfloat(view_shifts.Load<uint>((min((min(_28238, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                     uint _28271 = asuint(heap_Texture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_354 >> 2u) * 4 + 0))), NULL_SLOT)).Load(int3(uint2(_283, _284), 0u)).y);
                                     uint _28272 = 8u + _28248;
                                     uint _28280 = 12u + _28248;
-                                    precise float _28288 = asfloat(heap_ByteAddressBuffer(_28239).Load<uint>((min(((_28280 < _28248) ? 12u : _28280), 2147483584u) >> 2u) * 4 + 0)) + 1.0f;
+                                    precise float _28288 = asfloat(_hb_28239.Load<uint>((min(((_28280 < _28248) ? 12u : _28280), 2147483584u) >> 2u) * 4 + 0)) + 1.0f;
                                     precise float _28289 = _28288 - heap_Texture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_340 >> 2u) * 4 + 0))), NULL_SLOT)).Load(int3(uint2(_283, _284), 0u)).x;
                                     precise float _28293 = 1.0f / _28289;
-                                    precise float _28297 = asfloat(heap_ByteAddressBuffer(_28239).Load<uint>((min(((_28272 < _28248) ? 8u : _28272), 2147483584u) >> 2u) * 4 + 0)) * _28293;
+                                    precise float _28297 = asfloat(_hb_28239.Load<uint>((min(((_28272 < _28248) ? 8u : _28272), 2147483584u) >> 2u) * 4 + 0)) * _28293;
                                     bool _28301 = _28219 ? false : ((1u == (3u & _28271)) || ((2u == (7u & _28271)) || (1u == (1u & (_28271 >> 6u)))));
                                     bool _28302 = _28217 ? false : _28301;
                                     precise float _28311 = (-0.0f) - _28297;
@@ -10345,21 +10368,22 @@ void comp_main()
                                 {
                                     uint _28370 = asuint(asfloat(table_lists.Load<uint>((_109 >> 2u) * 4 + 0)));
                                     uint _28371 = min(_28370, NULL_SLOT);
+                                    ByteAddressBuffer _hb_28371 = heap_ByteAddressBuffer(_28371);
                                     uint _28380 = asuint(asfloat(view_shifts.Load<uint>((min((min(_28370, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                     float4 _28381 = heap_Texture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_1002 >> 2u) * 4 + 0))), NULL_SLOT)).Load(int3(uint2(_283, _284), 0u));
                                     uint _28402 = 40u + _28380;
-                                    float _28409 = asfloat(heap_ByteAddressBuffer(_28371).Load<uint>((min(((_28402 < _28380) ? 40u : _28402), 2147483584u) >> 2u) * 4 + 0));
+                                    float _28409 = asfloat(_hb_28371.Load<uint>((min(((_28402 < _28380) ? 40u : _28402), 2147483584u) >> 2u) * 4 + 0));
                                     uint _28410 = 44u + _28380;
-                                    float _28417 = asfloat(heap_ByteAddressBuffer(_28371).Load<uint>((min(((_28410 < _28380) ? 44u : _28410), 2147483584u) >> 2u) * 4 + 0));
+                                    float _28417 = asfloat(_hb_28371.Load<uint>((min(((_28410 < _28380) ? 44u : _28410), 2147483584u) >> 2u) * 4 + 0));
                                     uint _28418 = 48u + _28380;
-                                    float _28425 = asfloat(heap_ByteAddressBuffer(_28371).Load<uint>((min(((_28418 < _28380) ? 48u : _28418), 2147483584u) >> 2u) * 4 + 0));
+                                    float _28425 = asfloat(_hb_28371.Load<uint>((min(((_28418 < _28380) ? 48u : _28418), 2147483584u) >> 2u) * 4 + 0));
                                     uint _28426 = 68u + _28380;
-                                    float _28433 = asfloat(heap_ByteAddressBuffer(_28371).Load<uint>((min(((_28426 < _28380) ? 68u : _28426), 2147483584u) >> 2u) * 4 + 0));
+                                    float _28433 = asfloat(_hb_28371.Load<uint>((min(((_28426 < _28380) ? 68u : _28426), 2147483584u) >> 2u) * 4 + 0));
                                     uint _28434 = 72u + _28380;
                                     uint _28443 = 76u + _28380;
-                                    float _28451 = asfloat(heap_ByteAddressBuffer(_28371).Load<uint>((min(((_28443 < _28380) ? 76u : _28443), 2147483584u) >> 2u) * 4 + 0));
+                                    float _28451 = asfloat(_hb_28371.Load<uint>((min(((_28443 < _28380) ? 76u : _28443), 2147483584u) >> 2u) * 4 + 0));
                                     uint _28452 = 80u + _28380;
-                                    float _28459 = asfloat(heap_ByteAddressBuffer(_28371).Load<uint>((min(((_28452 < _28380) ? 80u : _28452), 2147483584u) >> 2u) * 4 + 0));
+                                    float _28459 = asfloat(_hb_28371.Load<uint>((min(((_28452 < _28380) ? 80u : _28452), 2147483584u) >> 2u) * 4 + 0));
                                     uint _28466 = asuint(heap_Texture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_354 >> 2u) * 4 + 0))), NULL_SLOT)).Load(int3(uint2(_283, _284), 0u)).y);
                                     uint _28467 = 8u + _28380;
                                     uint _28475 = 12u + _28380;
@@ -10372,7 +10396,7 @@ void comp_main()
                                     precise float _28531 = _28451 * _309;
                                     precise float _28532 = _28531 * 2.0f;
                                     precise float _28533 = _28532 + (-1.0f);
-                                    precise float _28534 = asfloat(heap_ByteAddressBuffer(_28371).Load<uint>((min(((_28475 < _28380) ? 12u : _28475), 2147483584u) >> 2u) * 4 + 0)) + 1.0f;
+                                    precise float _28534 = asfloat(_hb_28371.Load<uint>((min(((_28475 < _28380) ? 12u : _28475), 2147483584u) >> 2u) * 4 + 0)) + 1.0f;
                                     precise float _28535 = 255.0f * _28381.y;
                                     precise float _28536 = 255.0f * _28381.z;
                                     precise float _28537 = 255.0f * _28381.w;
@@ -10384,7 +10408,7 @@ void comp_main()
                                     precise float _28556 = 0.00024420025874860584735870361328125f * float((((uint(_28537) << 16u) | _28541) >> 12u) & 4095u);
                                     precise float _28557 = _28554 * 2.0f;
                                     precise float _28558 = _28557 + (-1.0f);
-                                    precise float _28561 = asfloat(heap_ByteAddressBuffer(_28371).Load<uint>((min(((_28467 < _28380) ? 8u : _28467), 2147483584u) >> 2u) * 4 + 0)) * _28552;
+                                    precise float _28561 = asfloat(_hb_28371.Load<uint>((min(((_28467 < _28380) ? 8u : _28467), 2147483584u) >> 2u) * 4 + 0)) * _28552;
                                     precise float _28562 = _28556 * 2.0f;
                                     precise float _28563 = _28562 + (-1.0f);
                                     precise float _28565 = 1.0f - abs(_28558);
@@ -10401,23 +10425,23 @@ void comp_main()
                                     precise float _28596 = _28591 * _28591;
                                     precise float _28597 = _28596 + _28592;
                                     bool _28598 = 1u == (3u & _28466);
-                                    precise float _28599 = asfloat(heap_ByteAddressBuffer(_28371).Load<uint>((min(((_28491 < _28380) ? 20u : _28491), 2147483584u) >> 2u) * 4 + 0)) * _28595;
-                                    precise float _28600 = asfloat(heap_ByteAddressBuffer(_28371).Load<uint>((min(((_28515 < _28380) ? 32u : _28515), 2147483584u) >> 2u) * 4 + 0)) * _28595;
+                                    precise float _28599 = asfloat(_hb_28371.Load<uint>((min(((_28491 < _28380) ? 20u : _28491), 2147483584u) >> 2u) * 4 + 0)) * _28595;
+                                    precise float _28600 = asfloat(_hb_28371.Load<uint>((min(((_28515 < _28380) ? 32u : _28515), 2147483584u) >> 2u) * 4 + 0)) * _28595;
                                     precise float _28601 = _28417 * _28595;
                                     precise float _28602 = _28568 * _28568;
                                     precise float _28603 = _28602 + _28597;
-                                    precise float _28604 = asfloat(heap_ByteAddressBuffer(_28371).Load<uint>((min(((_28483 < _28380) ? 16u : _28483), 2147483584u) >> 2u) * 4 + 0)) * _28533;
+                                    precise float _28604 = asfloat(_hb_28371.Load<uint>((min(((_28483 < _28380) ? 16u : _28483), 2147483584u) >> 2u) * 4 + 0)) * _28533;
                                     precise float _28605 = _28604 + _28599;
                                     precise float _28606 = _28409 * _28533;
                                     precise float _28607 = _28606 + _28601;
                                     float _28608 = rsqrt(_28603);
-                                    precise float _28609 = asfloat(heap_ByteAddressBuffer(_28371).Load<uint>((min(((_28507 < _28380) ? 28u : _28507), 2147483584u) >> 2u) * 4 + 0)) * _28533;
+                                    precise float _28609 = asfloat(_hb_28371.Load<uint>((min(((_28507 < _28380) ? 28u : _28507), 2147483584u) >> 2u) * 4 + 0)) * _28533;
                                     precise float _28610 = _28609 + _28600;
                                     precise float _28617 = (-0.0f) - _28561;
                                     float _28618 = (_317 ? false : (_319 ? false : (_321 ? false : (_322 ? false : ((1u == (1u & (_28466 >> 6u))) || ((2u == _28551) || _28598)))))) ? _28617 : _28561;
-                                    precise float _28620 = asfloat(heap_ByteAddressBuffer(_28371).Load<uint>((min(((_28499 < _28380) ? 24u : _28499), 2147483584u) >> 2u) * 4 + 0)) + _28605;
+                                    precise float _28620 = asfloat(_hb_28371.Load<uint>((min(((_28499 < _28380) ? 24u : _28499), 2147483584u) >> 2u) * 4 + 0)) + _28605;
                                     precise float _28622 = _28425 + _28607;
-                                    precise float _28623 = asfloat(heap_ByteAddressBuffer(_28371).Load<uint>((min(((_28523 < _28380) ? 36u : _28523), 2147483584u) >> 2u) * 4 + 0)) + _28610;
+                                    precise float _28623 = asfloat(_hb_28371.Load<uint>((min(((_28523 < _28380) ? 36u : _28523), 2147483584u) >> 2u) * 4 + 0)) + _28610;
                                     float _28624 = abs(_28618);
                                     precise float _28625 = _28624 * _609;
                                     precise float _28627 = _28624 * _28622;
@@ -10491,6 +10515,7 @@ void comp_main()
                                     {
                                         uint _28773 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 288u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                         uint _28774 = min(_28773, NULL_SLOT);
+                                        ByteAddressBuffer _hb_28774 = heap_ByteAddressBuffer(_28774);
                                         uint _28783 = asuint(asfloat(view_shifts.Load<uint>((min((min(_28773, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                         uint _28784 = 580u + _28783;
                                         uint _28792 = 584u + _28783;
@@ -10498,12 +10523,13 @@ void comp_main()
                                         bool _28806 = (_28804 >> 31u) != 0u;
                                         uint _28809 = _28806 ? (_28804 << 4u) : 0u;
                                         uint _28810 = min((_28806 ? HEAP_VIEW_SLOT : _28804), NULL_SLOT);
+                                        ByteAddressBuffer _hb_28810 = heap_ByteAddressBuffer(_28810);
                                         uint _28814 = min((_28809 + 528u), 2147483584u) >> 2u;
-                                        float4 _28827 = asfloat(uint4(heap_ByteAddressBuffer(_28810).Load<uint>(_28814 * 4 + 0), heap_ByteAddressBuffer(_28810).Load<uint>((_28814 + 1u) * 4 + 0), heap_ByteAddressBuffer(_28810).Load<uint>((_28814 + 2u) * 4 + 0), heap_ByteAddressBuffer(_28810).Load<uint>((_28814 + 3u) * 4 + 0)));
+                                        float4 _28827 = asfloat(_hb_28810.Load4(_28814 * 4 + 0));
                                         uint _28834 = min((_28809 + 544u), 2147483584u) >> 2u;
-                                        float4 _28847 = asfloat(uint4(heap_ByteAddressBuffer(_28810).Load<uint>(_28834 * 4 + 0), heap_ByteAddressBuffer(_28810).Load<uint>((_28834 + 1u) * 4 + 0), heap_ByteAddressBuffer(_28810).Load<uint>((_28834 + 2u) * 4 + 0), heap_ByteAddressBuffer(_28810).Load<uint>((_28834 + 3u) * 4 + 0)));
+                                        float4 _28847 = asfloat(_hb_28810.Load4(_28834 * 4 + 0));
                                         uint _28854 = min((_28809 + 560u), 2147483584u) >> 2u;
-                                        float4 _28867 = asfloat(uint4(heap_ByteAddressBuffer(_28810).Load<uint>(_28854 * 4 + 0), heap_ByteAddressBuffer(_28810).Load<uint>((_28854 + 1u) * 4 + 0), heap_ByteAddressBuffer(_28810).Load<uint>((_28854 + 2u) * 4 + 0), heap_ByteAddressBuffer(_28810).Load<uint>((_28854 + 3u) * 4 + 0)));
+                                        float4 _28867 = asfloat(_hb_28810.Load4(_28854 * 4 + 0));
                                         precise float _28872 = _28827.x * _28634;
                                         precise float _28873 = _28847.x * _28634;
                                         precise float _28874 = _28867.x * _28634;
@@ -10555,9 +10581,9 @@ void comp_main()
                                         float _28952 = ((asuint(_28947) & 2147483647u) == 0u) ? 0.0f : max(0.0f, _28947);
                                         uint _28956 = _28941 | asuint(_28952);
                                         precise float _28961 = (-1.44269502162933349609375f) * (((_28956 & 2147483647u) == 0u) ? asfloat(_28956) : min(asfloat(_28941), _28952));
-                                        precise float _28963 = asfloat(heap_ByteAddressBuffer(_28774).Load<uint>((min(((_28792 < _28783) ? 584u : _28792), 2147483584u) >> 2u) * 4 + 0)) + exp2(_28961);
+                                        precise float _28963 = asfloat(_hb_28774.Load<uint>((min(((_28792 < _28783) ? 584u : _28792), 2147483584u) >> 2u) * 4 + 0)) + exp2(_28961);
                                         float _28964 = clamp(_28963, 0.0f, 1.0f);
-                                        precise float _28965 = asfloat(heap_ByteAddressBuffer(_28774).Load<uint>((min(((_28784 < _28783) ? 580u : _28784), 2147483584u) >> 2u) * 4 + 0)) - _28964;
+                                        precise float _28965 = asfloat(_hb_28774.Load<uint>((min(((_28784 < _28783) ? 580u : _28784), 2147483584u) >> 2u) * 4 + 0)) - _28964;
                                         precise float _28967 = asfloat(_28942) * _28965;
                                         precise float _28968 = _28967 + _28964;
                                         _28970 = asuint(_28968);
@@ -10581,8 +10607,9 @@ void comp_main()
                                         uint _29000 = asuint(asfloat(table_lists.Load<uint>((_590 >> 2u) * 4 + 0)));
                                         bool _29002 = (_29000 >> 31u) != 0u;
                                         uint _29006 = min((_29002 ? HEAP_VIEW_SLOT : _29000), NULL_SLOT);
+                                        ByteAddressBuffer _hb_29006 = heap_ByteAddressBuffer(_29006);
                                         uint _29010 = min(((_29002 ? (_29000 << 4u) : 0u) + 176u), 2147483584u) >> 2u;
-                                        float4 _29018 = asfloat(uint4(_1127, _1127, heap_ByteAddressBuffer(_29006).Load<uint>((_29010 + 2u) * 4 + 0), heap_ByteAddressBuffer(_29006).Load<uint>((_29010 + 3u) * 4 + 0)));
+                                        float4 _29018 = asfloat(uint4(_1127, _1127, _hb_29006.Load<uint>((_29010 + 2u) * 4 + 0), _hb_29006.Load<uint>((_29010 + 3u) * 4 + 0)));
                                         float _29020 = _29018.w;
                                         precise float _29021 = _29018.z - _29020;
                                         precise float _29023 = asfloat(_28970) * _29021;
@@ -10596,8 +10623,9 @@ void comp_main()
                                         uint _29032 = asuint(asfloat(table_lists.Load<uint>((_590 >> 2u) * 4 + 0)));
                                         bool _29034 = (_29032 >> 31u) != 0u;
                                         uint _29038 = min((_29034 ? HEAP_VIEW_SLOT : _29032), NULL_SLOT);
+                                        ByteAddressBuffer _hb_29038 = heap_ByteAddressBuffer(_29038);
                                         uint _29042 = min(((_29034 ? (_29032 << 4u) : 0u) + 192u), 2147483584u) >> 2u;
-                                        float4 _29050 = asfloat(uint4(_1127, _1127, heap_ByteAddressBuffer(_29038).Load<uint>((_29042 + 2u) * 4 + 0), heap_ByteAddressBuffer(_29038).Load<uint>((_29042 + 3u) * 4 + 0)));
+                                        float4 _29050 = asfloat(uint4(_1127, _1127, _hb_29038.Load<uint>((_29042 + 2u) * 4 + 0), _hb_29038.Load<uint>((_29042 + 3u) * 4 + 0)));
                                         float _29052 = _29050.w;
                                         precise float _29053 = _29050.z - _29052;
                                         precise float _29055 = asfloat(_28970) * _29053;
@@ -10660,10 +10688,11 @@ void comp_main()
                                     bool _29212 = (_29210 >> 31u) != 0u;
                                     uint _29215 = _29212 ? (_29210 << 4u) : 0u;
                                     uint _29216 = min((_29212 ? HEAP_VIEW_SLOT : _29210), NULL_SLOT);
+                                    ByteAddressBuffer _hb_29216 = heap_ByteAddressBuffer(_29216);
                                     uint _29220 = min((_29215 + 208u), 2147483584u) >> 2u;
-                                    float3 _29230 = asfloat(uint3(heap_ByteAddressBuffer(_29216).Load<uint>(_29220 * 4 + 0), heap_ByteAddressBuffer(_29216).Load<uint>((_29220 + 1u) * 4 + 0), heap_ByteAddressBuffer(_29216).Load<uint>((_29220 + 2u) * 4 + 0)));
+                                    float3 _29230 = asfloat(_hb_29216.Load3(_29220 * 4 + 0));
                                     uint _29236 = min((_29215 + 224u), 2147483584u) >> 2u;
-                                    float3 _29246 = asfloat(uint3(heap_ByteAddressBuffer(_29216).Load<uint>(_29236 * 4 + 0), heap_ByteAddressBuffer(_29216).Load<uint>((_29236 + 1u) * 4 + 0), heap_ByteAddressBuffer(_29216).Load<uint>((_29236 + 2u) * 4 + 0)));
+                                    float3 _29246 = asfloat(_hb_29216.Load3(_29236 * 4 + 0));
                                     float _29250 = asfloat(_29121 ? asuint(_29103) : _29101);
                                     precise float _29251 = _29250 * ((_29179 == 0.5f) ? 0.0f : sin(_29177));
                                     precise float _29252 = _29250 * ((_29179 == 0.25f) ? 0.0f : cos(_29177));
@@ -10937,7 +10966,7 @@ void comp_main()
                                     }
                                     precise float _29337 = _28433 + (-1.0f);
                                     float _29338 = float(int(_283));
-                                    precise float _29339 = asfloat(heap_ByteAddressBuffer(_28371).Load<uint>((min(((_28434 < _28380) ? 72u : _28434), 2147483584u) >> 2u) * 4 + 0)) + (-1.0f);
+                                    precise float _29339 = asfloat(_hb_28371.Load<uint>((min(((_28434 < _28380) ? 72u : _28434), 2147483584u) >> 2u) * 4 + 0)) + (-1.0f);
                                     float _29340 = float(int(_284));
                                     uint _29346 = min(asuint(asfloat(table_lists.Load<uint>((_1820 >> 2u) * 4 + 0))), NULL_SLOT);
                                     uint _29358 = uint(int(_29337));
@@ -10974,21 +11003,22 @@ void comp_main()
                                     float4 _29425 = heap_Texture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_2068 >> 2u) * 4 + 0))), NULL_SLOT)).Load(int3(uint2(_283, _284), 0u));
                                     uint _29435 = asuint(asfloat(table_lists.Load<uint>((_109 >> 2u) * 4 + 0)));
                                     uint _29436 = min(_29435, NULL_SLOT);
+                                    ByteAddressBuffer _hb_29436 = heap_ByteAddressBuffer(_29436);
                                     uint _29445 = asuint(asfloat(view_shifts.Load<uint>((min((min(_29435, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                     uint _29446 = 8u + _29445;
-                                    float _29453 = asfloat(heap_ByteAddressBuffer(_29436).Load<uint>((min(((_29446 < _29445) ? 8u : _29446), 2147483584u) >> 2u) * 4 + 0));
+                                    float _29453 = asfloat(_hb_29436.Load<uint>((min(((_29446 < _29445) ? 8u : _29446), 2147483584u) >> 2u) * 4 + 0));
                                     uint _29454 = 16u + _29445;
-                                    float _29461 = asfloat(heap_ByteAddressBuffer(_29436).Load<uint>((min(((_29454 < _29445) ? 16u : _29454), 2147483584u) >> 2u) * 4 + 0));
+                                    float _29461 = asfloat(_hb_29436.Load<uint>((min(((_29454 < _29445) ? 16u : _29454), 2147483584u) >> 2u) * 4 + 0));
                                     uint _29462 = 20u + _29445;
-                                    float _29469 = asfloat(heap_ByteAddressBuffer(_29436).Load<uint>((min(((_29462 < _29445) ? 20u : _29462), 2147483584u) >> 2u) * 4 + 0));
+                                    float _29469 = asfloat(_hb_29436.Load<uint>((min(((_29462 < _29445) ? 20u : _29462), 2147483584u) >> 2u) * 4 + 0));
                                     uint _29470 = 24u + _29445;
-                                    float _29477 = asfloat(heap_ByteAddressBuffer(_29436).Load<uint>((min(((_29470 < _29445) ? 24u : _29470), 2147483584u) >> 2u) * 4 + 0));
+                                    float _29477 = asfloat(_hb_29436.Load<uint>((min(((_29470 < _29445) ? 24u : _29470), 2147483584u) >> 2u) * 4 + 0));
                                     uint _29478 = 28u + _29445;
-                                    float _29485 = asfloat(heap_ByteAddressBuffer(_29436).Load<uint>((min(((_29478 < _29445) ? 28u : _29478), 2147483584u) >> 2u) * 4 + 0));
+                                    float _29485 = asfloat(_hb_29436.Load<uint>((min(((_29478 < _29445) ? 28u : _29478), 2147483584u) >> 2u) * 4 + 0));
                                     uint _29486 = 32u + _29445;
-                                    float _29493 = asfloat(heap_ByteAddressBuffer(_29436).Load<uint>((min(((_29486 < _29445) ? 32u : _29486), 2147483584u) >> 2u) * 4 + 0));
+                                    float _29493 = asfloat(_hb_29436.Load<uint>((min(((_29486 < _29445) ? 32u : _29486), 2147483584u) >> 2u) * 4 + 0));
                                     uint _29494 = 36u + _29445;
-                                    float _29501 = asfloat(heap_ByteAddressBuffer(_29436).Load<uint>((min(((_29494 < _29445) ? 36u : _29494), 2147483584u) >> 2u) * 4 + 0));
+                                    float _29501 = asfloat(_hb_29436.Load<uint>((min(((_29494 < _29445) ? 36u : _29494), 2147483584u) >> 2u) * 4 + 0));
                                     precise float _29502 = (-0.0f) - _29418;
                                     precise float _29503 = _28459 * _29502;
                                     precise float _29504 = _29503 + _29406;
@@ -11464,18 +11494,19 @@ void comp_main()
                                                     {
                                                         uint _29975 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 480u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                         uint _29976 = min(_29975, NULL_SLOT);
+                                                        ByteAddressBuffer _hb_29976 = heap_ByteAddressBuffer(_29976);
                                                         uint _29985 = asuint(asfloat(view_shifts.Load<uint>((min((min(_29975, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                         uint _29986 = _29948 * 32u;
                                                         uint _29987 = _29986 + _29985;
                                                         uint _29991 = min(((_29987 < _29985) ? _29986 : _29987), 2147483584u) >> 2u;
-                                                        float3 _30001 = asfloat(uint3(heap_ByteAddressBuffer(_29976).Load<uint>(_29991 * 4 + 0), heap_ByteAddressBuffer(_29976).Load<uint>((_29991 + 1u) * 4 + 0), heap_ByteAddressBuffer(_29976).Load<uint>((_29991 + 2u) * 4 + 0)));
+                                                        float3 _30001 = asfloat(_hb_29976.Load3(_29991 * 4 + 0));
                                                         float _30002 = _30001.x;
                                                         float _30003 = _30001.y;
                                                         float _30004 = _30001.z;
                                                         uint _30005 = _29986 + 12u;
                                                         uint _30006 = _30005 + _29985;
                                                         uint _30010 = min(((_30006 < _29985) ? _30005 : _30006), 2147483584u) >> 2u;
-                                                        float3 _30020 = asfloat(uint3(heap_ByteAddressBuffer(_29976).Load<uint>(_30010 * 4 + 0), heap_ByteAddressBuffer(_29976).Load<uint>((_30010 + 1u) * 4 + 0), heap_ByteAddressBuffer(_29976).Load<uint>((_30010 + 2u) * 4 + 0)));
+                                                        float3 _30020 = asfloat(_hb_29976.Load3(_30010 * 4 + 0));
                                                         float _30021 = _30020.x;
                                                         uint _30022 = asuint(_30021);
                                                         float _30023 = _30020.y;
@@ -11553,8 +11584,9 @@ void comp_main()
                                                             uint _30089 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 2112u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                             bool _30091 = (_30089 >> 31u) != 0u;
                                                             uint _30095 = min((_30091 ? HEAP_VIEW_SLOT : _30089), NULL_SLOT);
+                                                            ByteAddressBuffer _hb_30095 = heap_ByteAddressBuffer(_30095);
                                                             uint _30099 = min(((_30091 ? (_30089 << 4u) : 0u) + 48u), 2147483584u) >> 2u;
-                                                            float4 _30107 = asfloat(uint4(_1127, _1127, heap_ByteAddressBuffer(_30095).Load<uint>((_30099 + 2u) * 4 + 0), heap_ByteAddressBuffer(_30095).Load<uint>((_30099 + 3u) * 4 + 0)));
+                                                            float4 _30107 = asfloat(uint4(_1127, _1127, _hb_30095.Load<uint>((_30099 + 2u) * 4 + 0), _hb_30095.Load<uint>((_30099 + 3u) * 4 + 0)));
                                                             float _30108 = _30107.z;
                                                             float _30109 = _30107.w;
                                                             precise float _30123 = _30109 * asfloat(_29888);
@@ -11718,7 +11750,7 @@ void comp_main()
                                                         bool _30247 = (_30245 >> 31u) != 0u;
                                                         uint _30251 = min((_30247 ? HEAP_VIEW_SLOT : _30245), NULL_SLOT);
                                                         uint _30255 = min(((_30247 ? (_30245 << 4u) : 0u) + 80u), 2147483584u) >> 2u;
-                                                        float3 _30265 = asfloat(uint3(heap_ByteAddressBuffer(_30251).Load<uint>(_30255 * 4 + 0), heap_ByteAddressBuffer(_30251).Load<uint>((_30255 + 1u) * 4 + 0), heap_ByteAddressBuffer(_30251).Load<uint>((_30255 + 2u) * 4 + 0)));
+                                                        float3 _30265 = asfloat(heap_ByteAddressBuffer(_30251).Load3(_30255 * 4 + 0));
                                                         float _30267 = _30265.y;
                                                         precise float _30269 = _30229 * _30229;
                                                         precise float _30270 = _30269 + _30234;
@@ -12146,7 +12178,7 @@ void comp_main()
                                         bool _30546 = (_30544 >> 31u) != 0u;
                                         uint _30550 = min((_30546 ? HEAP_VIEW_SLOT : _30544), NULL_SLOT);
                                         uint _30554 = min(((_30546 ? (_30544 << 4u) : 0u) + 256u), 2147483584u) >> 2u;
-                                        float2 _30561 = asfloat(uint2(heap_ByteAddressBuffer(_30550).Load<uint>(_30554 * 4 + 0), heap_ByteAddressBuffer(_30550).Load<uint>((_30554 + 1u) * 4 + 0)));
+                                        float2 _30561 = asfloat(heap_ByteAddressBuffer(_30550).Load2(_30554 * 4 + 0));
                                         float _30562 = _30561.x;
                                         bool _30567 = _317 ? false : (_319 ? false : (_321 ? false : (_322 ? false : _28598)));
                                         uint _30568 = _30567 ? 0u : asuint(_30523);
@@ -12169,12 +12201,13 @@ void comp_main()
                                         {
                                             uint _30602 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 320u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                             uint _30603 = min(_30602, NULL_SLOT);
+                                            ByteAddressBuffer _hb_30603 = heap_ByteAddressBuffer(_30603);
                                             uint _30612 = asuint(asfloat(view_shifts.Load<uint>((min((min(_30602, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                             uint _30613 = 1532u + _30612;
                                             uint _30622 = 1536u + _30612;
                                             uint _30631 = 1520u + _30612;
-                                            precise float _30644 = 0.3333333432674407958984375f * float(asuint(asfloat(heap_ByteAddressBuffer(_30603).Load<uint>((min(((_30622 < _30612) ? 1536u : _30622), 2147483584u) >> 2u) * 4 + 0))) + _284);
-                                            precise float _30645 = 0.3333333432674407958984375f * float(asuint(asfloat(heap_ByteAddressBuffer(_30603).Load<uint>((min(((_30613 < _30612) ? 1532u : _30613), 2147483584u) >> 2u) * 4 + 0))) + _283);
+                                            precise float _30644 = 0.3333333432674407958984375f * float(asuint(asfloat(_hb_30603.Load<uint>((min(((_30622 < _30612) ? 1536u : _30622), 2147483584u) >> 2u) * 4 + 0))) + _284);
+                                            precise float _30645 = 0.3333333432674407958984375f * float(asuint(asfloat(_hb_30603.Load<uint>((min(((_30613 < _30612) ? 1532u : _30613), 2147483584u) >> 2u) * 4 + 0))) + _283);
                                             float _30646 = frac(_30644);
                                             float _30648 = (_30646 >= 1.0f) ? 0.999999940395355224609375f : _30646;
                                             precise float _30649 = (-0.0f) - _30644;
@@ -12187,7 +12220,7 @@ void comp_main()
                                             precise float _30669 = 3.0f * _30662;
                                             precise float _30670 = 3.0f * ((_317 ? false : (_319 ? false : (_321 ? false : (_322 ? false : (_30645 >= _30660))))) ? _30659 : _30667);
                                             precise float _30671 = _30670 + _30669;
-                                            uint _30673 = asuint(asfloat(heap_ByteAddressBuffer(_30603).Load<uint>((min(((_30631 < _30612) ? 1520u : _30631), 2147483584u) >> 2u) * 4 + 0))) + uint(int(_30671));
+                                            uint _30673 = asuint(asfloat(_hb_30603.Load<uint>((min(((_30631 < _30612) ? 1520u : _30631), 2147483584u) >> 2u) * 4 + 0))) + uint(int(_30671));
                                             uint _30678 = uint((954437177ull * uint64_t(_30673)) >> 32ull) >> 1u;
                                             uint _30681 = _30673 - ((_30678 << 3u) + _30678);
                                             bool _30682 = 0u != _30681;
@@ -12270,6 +12303,7 @@ void comp_main()
                                                 {
                                                     uint _30811 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 640u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                     uint _30812 = min(_30811, NULL_SLOT);
+                                                    ByteAddressBuffer _hb_30812 = heap_ByteAddressBuffer(_30812);
                                                     uint _30821 = asuint(asfloat(view_shifts.Load<uint>((min((min(_30811, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                     precise float _30822 = 1.0f - _30510;
                                                     float _30823 = log2(_30822);
@@ -12278,11 +12312,11 @@ void comp_main()
                                                     uint _30827 = _30826 + _30821;
                                                     uint _30835 = _30825 + 40u;
                                                     uint _30836 = _30835 + _30821;
-                                                    float _30843 = asfloat(heap_ByteAddressBuffer(_30812).Load<uint>((min(((_30836 < _30821) ? _30835 : _30836), 2147483584u) >> 2u) * 4 + 0));
+                                                    float _30843 = asfloat(_hb_30812.Load<uint>((min(((_30836 < _30821) ? _30835 : _30836), 2147483584u) >> 2u) * 4 + 0));
                                                     uint _30844 = _30825 + 44u;
                                                     uint _30845 = _30844 + _30821;
-                                                    precise float _30853 = asfloat(heap_ByteAddressBuffer(_30812).Load<uint>((min(((_30827 < _30821) ? _30826 : _30827), 2147483584u) >> 2u) * 4 + 0)) * _30823;
-                                                    precise float _30854 = asfloat(heap_ByteAddressBuffer(_30812).Load<uint>((min(((_30845 < _30821) ? _30844 : _30845), 2147483584u) >> 2u) * 4 + 0)) - _30843;
+                                                    precise float _30853 = asfloat(_hb_30812.Load<uint>((min(((_30827 < _30821) ? _30826 : _30827), 2147483584u) >> 2u) * 4 + 0)) * _30823;
+                                                    precise float _30854 = asfloat(_hb_30812.Load<uint>((min(((_30845 < _30821) ? _30844 : _30845), 2147483584u) >> 2u) * 4 + 0)) - _30843;
                                                     precise float _30856 = exp2(_30853) * _30854;
                                                     precise float _30857 = _30856 + _30843;
                                                     _30859 = asuint(_30857);
@@ -13538,6 +13572,7 @@ void comp_main()
                                                         uint _42128 = min((((_133 + 256u) >> 5u) << 2u), 2147483584u);
                                                         uint _42133 = asuint(asfloat(table_lists.Load<uint>((_42128 >> 2u) * 4 + 0)));
                                                         uint _42134 = min(_42133, NULL_SLOT);
+                                                        ByteAddressBuffer _hb_42134 = heap_ByteAddressBuffer(_42134);
                                                         uint _42143 = asuint(asfloat(view_shifts.Load<uint>((min((min(_42133, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                         uint _42152 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 320u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                         uint _42153 = min(_42152, NULL_SLOT);
@@ -13545,7 +13580,7 @@ void comp_main()
                                                         uint _42163 = _42123 * 116u;
                                                         uint _42164 = _42163 + 8u;
                                                         uint _42165 = _42164 + _42143;
-                                                        uint _42173 = asuint(asfloat(heap_ByteAddressBuffer(_42134).Load<uint>((min(((_42165 < _42143) ? _42164 : _42165), 2147483584u) >> 2u) * 4 + 0)));
+                                                        uint _42173 = asuint(asfloat(_hb_42134.Load<uint>((min(((_42165 < _42143) ? _42164 : _42165), 2147483584u) >> 2u) * 4 + 0)));
                                                         uint _42174 = _42163 + _42143;
                                                         uint _42183 = 1808u + _42162;
                                                         uint _42787;
@@ -13690,6 +13725,7 @@ void comp_main()
                                                                 {
                                                                     uint _42346 = asuint(asfloat(table_lists.Load<uint>((_42128 >> 2u) * 4 + 0)));
                                                                     uint _42347 = min(_42346, NULL_SLOT);
+                                                                    ByteAddressBuffer _hb_42347 = heap_ByteAddressBuffer(_42347);
                                                                     uint _42356 = asuint(asfloat(view_shifts.Load<uint>((min((min(_42346, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                                     float _42357 = asfloat(_42337);
                                                                     precise float _42358 = 1.0f - _42357;
@@ -13699,8 +13735,8 @@ void comp_main()
                                                                     uint _42362 = _42361 + _42356;
                                                                     uint _42371 = _42163 + 24u;
                                                                     uint _42372 = _42371 + _42356;
-                                                                    uint _42380 = asuint(asfloat(heap_ByteAddressBuffer(_42347).Load<uint>((min(((_42372 < _42356) ? _42371 : _42372), 2147483584u) >> 2u) * 4 + 0)));
-                                                                    uint _42381 = asuint(asfloat(heap_ByteAddressBuffer(_42347).Load<uint>((min(((_42362 < _42356) ? _42361 : _42362), 2147483584u) >> 2u) * 4 + 0))) << 5u;
+                                                                    uint _42380 = asuint(asfloat(_hb_42347.Load<uint>((min(((_42372 < _42356) ? _42371 : _42372), 2147483584u) >> 2u) * 4 + 0)));
+                                                                    uint _42381 = asuint(asfloat(_hb_42347.Load<uint>((min(((_42362 < _42356) ? _42361 : _42362), 2147483584u) >> 2u) * 4 + 0))) << 5u;
                                                                     bool _42382 = int(0u) > int(_42380);
                                                                     uint _42531;
                                                                     uint _42532;
@@ -13775,7 +13811,7 @@ void comp_main()
                                                                     uint _42577 = _42163 + 28u;
                                                                     uint _42578 = _42577 + _42575;
                                                                     uint _42582 = min(((_42578 < _42575) ? _42577 : _42578), 2147483584u) >> 2u;
-                                                                    float2 _42589 = asfloat(uint2(heap_ByteAddressBuffer(_42566).Load<uint>(_42582 * 4 + 0), heap_ByteAddressBuffer(_42566).Load<uint>((_42582 + 1u) * 4 + 0)));
+                                                                    float2 _42589 = asfloat(heap_ByteAddressBuffer(_42566).Load2(_42582 * 4 + 0));
                                                                     uint _42591 = asuint(_42589.x);
                                                                     uint _42593 = asuint(_42589.y);
                                                                     uint _42599 = min(min(((_42338 << 5u) >> 5u), TITLE_LIMIT), NULL_SLOT);
@@ -13926,7 +13962,7 @@ void comp_main()
                                                             _42800 = _41810;
                                                             _42801 = _42123;
                                                         }
-                                                        uint _42802 = 23u & asuint(asfloat(heap_ByteAddressBuffer(_42134).Load<uint>((min(((_42174 < _42143) ? _42163 : _42174), 2147483584u) >> 2u) * 4 + 0)));
+                                                        uint _42802 = 23u & asuint(asfloat(_hb_42134.Load<uint>((min(((_42174 < _42143) ? _42163 : _42174), 2147483584u) >> 2u) * 4 + 0)));
                                                         _183991 = _42802;
                                                         _183995 = _42787;
                                                         _183999 = _42788;
@@ -14417,7 +14453,7 @@ void comp_main()
                                                 bool _42925 = (_42923 >> 31u) != 0u;
                                                 uint _42929 = min((_42925 ? HEAP_VIEW_SLOT : _42923), NULL_SLOT);
                                                 uint _42933 = min(((_42925 ? (_42923 << 4u) : 0u) + 256u), 2147483584u) >> 2u;
-                                                float2 _42940 = asfloat(uint2(heap_ByteAddressBuffer(_42929).Load<uint>(_42933 * 4 + 0), heap_ByteAddressBuffer(_42929).Load<uint>((_42933 + 1u) * 4 + 0)));
+                                                float2 _42940 = asfloat(heap_ByteAddressBuffer(_42929).Load2(_42933 * 4 + 0));
                                                 float _42941 = _42940.x;
                                                 bool _42946 = _317 ? false : (_319 ? false : (_321 ? false : (_322 ? false : _28598)));
                                                 uint _42947 = _42946 ? 0u : asuint(_42901);
@@ -14443,12 +14479,13 @@ void comp_main()
                                                 {
                                                     uint _42984 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 320u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                     uint _42985 = min(_42984, NULL_SLOT);
+                                                    ByteAddressBuffer _hb_42985 = heap_ByteAddressBuffer(_42985);
                                                     uint _42994 = asuint(asfloat(view_shifts.Load<uint>((min((min(_42984, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                     uint _42995 = 1532u + _42994;
                                                     uint _43004 = 1536u + _42994;
                                                     uint _43013 = 1520u + _42994;
-                                                    precise float _43026 = 0.3333333432674407958984375f * float(asuint(asfloat(heap_ByteAddressBuffer(_42985).Load<uint>((min(((_43004 < _42994) ? 1536u : _43004), 2147483584u) >> 2u) * 4 + 0))) + _284);
-                                                    precise float _43027 = 0.3333333432674407958984375f * float(asuint(asfloat(heap_ByteAddressBuffer(_42985).Load<uint>((min(((_42995 < _42994) ? 1532u : _42995), 2147483584u) >> 2u) * 4 + 0))) + _283);
+                                                    precise float _43026 = 0.3333333432674407958984375f * float(asuint(asfloat(_hb_42985.Load<uint>((min(((_43004 < _42994) ? 1536u : _43004), 2147483584u) >> 2u) * 4 + 0))) + _284);
+                                                    precise float _43027 = 0.3333333432674407958984375f * float(asuint(asfloat(_hb_42985.Load<uint>((min(((_42995 < _42994) ? 1532u : _42995), 2147483584u) >> 2u) * 4 + 0))) + _283);
                                                     float _43028 = frac(_43026);
                                                     float _43030 = (_43028 >= 1.0f) ? 0.999999940395355224609375f : _43028;
                                                     precise float _43031 = (-0.0f) - _43026;
@@ -14461,7 +14498,7 @@ void comp_main()
                                                     precise float _43051 = 3.0f * _43044;
                                                     precise float _43052 = 3.0f * ((_317 ? false : (_319 ? false : (_321 ? false : (_322 ? false : (_43027 >= _43042))))) ? _43041 : _43049);
                                                     precise float _43053 = _43052 + _43051;
-                                                    uint _43055 = asuint(asfloat(heap_ByteAddressBuffer(_42985).Load<uint>((min(((_43013 < _42994) ? 1520u : _43013), 2147483584u) >> 2u) * 4 + 0))) + uint(int(_43053));
+                                                    uint _43055 = asuint(asfloat(_hb_42985.Load<uint>((min(((_43013 < _42994) ? 1520u : _43013), 2147483584u) >> 2u) * 4 + 0))) + uint(int(_43053));
                                                     uint _43060 = uint((954437177ull * uint64_t(_43055)) >> 32ull) >> 1u;
                                                     uint _43063 = _43055 - ((_43060 << 3u) + _43060);
                                                     bool _43064 = 0u != _43063;
@@ -14534,6 +14571,7 @@ void comp_main()
                                                         {
                                                             uint _43191 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 640u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                             uint _43192 = min(_43191, NULL_SLOT);
+                                                            ByteAddressBuffer _hb_43192 = heap_ByteAddressBuffer(_43192);
                                                             uint _43201 = asuint(asfloat(view_shifts.Load<uint>((min((min(_43191, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                             precise float _43202 = 1.0f - _42862;
                                                             uint _43204 = _42848 * 48u;
@@ -14541,11 +14579,11 @@ void comp_main()
                                                             uint _43206 = _43205 + _43201;
                                                             uint _43214 = _43204 + 40u;
                                                             uint _43215 = _43214 + _43201;
-                                                            float _43222 = asfloat(heap_ByteAddressBuffer(_43192).Load<uint>((min(((_43215 < _43201) ? _43214 : _43215), 2147483584u) >> 2u) * 4 + 0));
+                                                            float _43222 = asfloat(_hb_43192.Load<uint>((min(((_43215 < _43201) ? _43214 : _43215), 2147483584u) >> 2u) * 4 + 0));
                                                             uint _43223 = _43204 + 44u;
                                                             uint _43224 = _43223 + _43201;
-                                                            precise float _43232 = asfloat(heap_ByteAddressBuffer(_43192).Load<uint>((min(((_43206 < _43201) ? _43205 : _43206), 2147483584u) >> 2u) * 4 + 0)) * log2(_43202);
-                                                            precise float _43233 = asfloat(heap_ByteAddressBuffer(_43192).Load<uint>((min(((_43224 < _43201) ? _43223 : _43224), 2147483584u) >> 2u) * 4 + 0)) - _43222;
+                                                            precise float _43232 = asfloat(_hb_43192.Load<uint>((min(((_43206 < _43201) ? _43205 : _43206), 2147483584u) >> 2u) * 4 + 0)) * log2(_43202);
+                                                            precise float _43233 = asfloat(_hb_43192.Load<uint>((min(((_43224 < _43201) ? _43223 : _43224), 2147483584u) >> 2u) * 4 + 0)) - _43222;
                                                             precise float _43235 = exp2(_43232) * _43233;
                                                             precise float _43236 = _43235 + _43222;
                                                             _43238 = asuint(_43236);
@@ -15448,6 +15486,7 @@ void comp_main()
                                                                 uint _53988 = min((((_133 + 256u) >> 5u) << 2u), 2147483584u);
                                                                 uint _53993 = asuint(asfloat(table_lists.Load<uint>((_53988 >> 2u) * 4 + 0)));
                                                                 uint _53994 = min(_53993, NULL_SLOT);
+                                                                ByteAddressBuffer _hb_53994 = heap_ByteAddressBuffer(_53994);
                                                                 uint _54003 = asuint(asfloat(view_shifts.Load<uint>((min((min(_53993, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                                 uint _54012 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 320u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                                 uint _54013 = min(_54012, NULL_SLOT);
@@ -15460,7 +15499,7 @@ void comp_main()
                                                                 uint _54483;
                                                                 bool _176291;
                                                                 bool _186349;
-                                                                if (asuint(asfloat(heap_ByteAddressBuffer(_54013).Load<uint>((min(((_54043 < _54022) ? 1808u : _54043), 2147483584u) >> 2u) * 4 + 0))) == asuint(asfloat(heap_ByteAddressBuffer(_53994).Load<uint>((min(((_54025 < _54003) ? _54024 : _54025), 2147483584u) >> 2u) * 4 + 0))))
+                                                                if (asuint(asfloat(heap_ByteAddressBuffer(_54013).Load<uint>((min(((_54043 < _54022) ? 1808u : _54043), 2147483584u) >> 2u) * 4 + 0))) == asuint(asfloat(_hb_53994.Load<uint>((min(((_54025 < _54003) ? _54024 : _54025), 2147483584u) >> 2u) * 4 + 0))))
                                                                 {
                                                                     uint _54057 = asuint(asfloat(table_lists.Load<uint>((_53988 >> 2u) * 4 + 0)));
                                                                     uint _54058 = min(_54057, NULL_SLOT);
@@ -15543,6 +15582,7 @@ void comp_main()
                                                                         {
                                                                             uint _54203 = asuint(asfloat(table_lists.Load<uint>((_53988 >> 2u) * 4 + 0)));
                                                                             uint _54204 = min(_54203, NULL_SLOT);
+                                                                            ByteAddressBuffer _hb_54204 = heap_ByteAddressBuffer(_54204);
                                                                             uint _54213 = asuint(asfloat(view_shifts.Load<uint>((min((min(_54203, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                                             float _54214 = asfloat(_54196);
                                                                             precise float _54215 = 1.0f - _54214;
@@ -15552,7 +15592,7 @@ void comp_main()
                                                                             uint _54219 = _54218 + _54213;
                                                                             uint _54228 = _54023 + 24u;
                                                                             uint _54229 = _54228 + _54213;
-                                                                            uint _54237 = asuint(asfloat(heap_ByteAddressBuffer(_54204).Load<uint>((min(((_54229 < _54213) ? _54228 : _54229), 2147483584u) >> 2u) * 4 + 0)));
+                                                                            uint _54237 = asuint(asfloat(_hb_54204.Load<uint>((min(((_54229 < _54213) ? _54228 : _54229), 2147483584u) >> 2u) * 4 + 0)));
                                                                             uint _183467;
                                                                             bool _186346;
                                                                             bool _186582;
@@ -15579,14 +15619,14 @@ void comp_main()
                                                                             else
                                                                             {
                                                                                 uint _54243 = (2147483647u & _54237) + ((_54198 << 1u) + _54198);
-                                                                                uint _54246 = min(min(((asuint(asfloat(heap_ByteAddressBuffer(_54204).Load<uint>((min(((_54219 < _54213) ? _54218 : _54219), 2147483584u) >> 2u) * 4 + 0))) << 5u) >> 5u), TITLE_LIMIT), NULL_SLOT);
+                                                                                uint _54246 = min(min(((asuint(asfloat(_hb_54204.Load<uint>((min(((_54219 < _54213) ? _54218 : _54219), 2147483584u) >> 2u) * 4 + 0))) << 5u) >> 5u), TITLE_LIMIT), NULL_SLOT);
                                                                                 uint _54267 = asuint(asfloat(table_lists.Load<uint>((_53988 >> 2u) * 4 + 0)));
                                                                                 uint _54268 = min(_54267, NULL_SLOT);
                                                                                 uint _54277 = asuint(asfloat(view_shifts.Load<uint>((min((min(_54267, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                                                 uint _54279 = _54023 + 28u;
                                                                                 uint _54280 = _54279 + _54277;
                                                                                 uint _54284 = min(((_54280 < _54277) ? _54279 : _54280), 2147483584u) >> 2u;
-                                                                                float2 _54291 = asfloat(uint2(heap_ByteAddressBuffer(_54268).Load<uint>(_54284 * 4 + 0), heap_ByteAddressBuffer(_54268).Load<uint>((_54284 + 1u) * 4 + 0)));
+                                                                                float2 _54291 = asfloat(heap_ByteAddressBuffer(_54268).Load2(_54284 * 4 + 0));
                                                                                 uint _54293 = asuint(_54291.x);
                                                                                 uint _54295 = asuint(_54291.y);
                                                                                 uint _54301 = min(min(((_54197 << 5u) >> 5u), TITLE_LIMIT), NULL_SLOT);
@@ -15683,7 +15723,7 @@ void comp_main()
                                                                 bool _186562;
                                                                 if (_176291)
                                                                 {
-                                                                    uint _54484 = 23u & asuint(asfloat(heap_ByteAddressBuffer(_53994).Load<uint>((min(((_54034 < _54003) ? _54023 : _54034), 2147483584u) >> 2u) * 4 + 0)));
+                                                                    uint _54484 = 23u & asuint(asfloat(_hb_53994.Load<uint>((min(((_54034 < _54003) ? _54023 : _54034), 2147483584u) >> 2u) * 4 + 0)));
                                                                     _183407 = _54484;
                                                                     _183413 = _54483;
                                                                     _183419 = _53979;
@@ -15952,6 +15992,7 @@ void comp_main()
                                 {
                                     uint _54559 = asuint(asfloat(table_lists.Load<uint>((_109 >> 2u) * 4 + 0)));
                                     uint _54560 = min(_54559, NULL_SLOT);
+                                    ByteAddressBuffer _hb_54560 = heap_ByteAddressBuffer(_54560);
                                     uint _54569 = asuint(asfloat(view_shifts.Load<uint>((min((min(_54559, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                     float4 _54570 = heap_Texture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_1002 >> 2u) * 4 + 0))), NULL_SLOT)).Load(int3(uint2(_490, _491), 0u));
                                     float _54572 = _54570.y;
@@ -15959,19 +16000,19 @@ void comp_main()
                                     float _54574 = _54570.w;
                                     uint _54575 = 28u + _54569;
                                     uint _54579 = min(((_54575 < _54569) ? 28u : _54575), 2147483584u) >> 2u;
-                                    float3 _54589 = asfloat(uint3(heap_ByteAddressBuffer(_54560).Load<uint>(_54579 * 4 + 0), heap_ByteAddressBuffer(_54560).Load<uint>((_54579 + 1u) * 4 + 0), heap_ByteAddressBuffer(_54560).Load<uint>((_54579 + 2u) * 4 + 0)));
+                                    float3 _54589 = asfloat(_hb_54560.Load3(_54579 * 4 + 0));
                                     float _54590 = _54589.x;
                                     float _54591 = _54589.y;
                                     float _54592 = _54589.z;
                                     uint _54601 = 16u + _54569;
                                     uint _54605 = min(((_54601 < _54569) ? 16u : _54601), 2147483584u) >> 2u;
-                                    float3 _54615 = asfloat(uint3(heap_ByteAddressBuffer(_54560).Load<uint>(_54605 * 4 + 0), heap_ByteAddressBuffer(_54560).Load<uint>((_54605 + 1u) * 4 + 0), heap_ByteAddressBuffer(_54560).Load<uint>((_54605 + 2u) * 4 + 0)));
+                                    float3 _54615 = asfloat(_hb_54560.Load3(_54605 * 4 + 0));
                                     float _54616 = _54615.x;
                                     float _54617 = _54615.y;
                                     float _54618 = _54615.z;
                                     uint _54619 = 40u + _54569;
                                     uint _54623 = min(((_54619 < _54569) ? 40u : _54619), 2147483584u) >> 2u;
-                                    float3 _54633 = asfloat(uint3(heap_ByteAddressBuffer(_54560).Load<uint>(_54623 * 4 + 0), heap_ByteAddressBuffer(_54560).Load<uint>((_54623 + 1u) * 4 + 0), heap_ByteAddressBuffer(_54560).Load<uint>((_54623 + 2u) * 4 + 0)));
+                                    float3 _54633 = asfloat(_hb_54560.Load3(_54623 * 4 + 0));
                                     float _54634 = _54633.x;
                                     float _54635 = _54633.y;
                                     float _54636 = _54633.z;
@@ -16031,22 +16072,24 @@ void comp_main()
                                     {
                                         uint _54814 = asuint(asfloat(table_lists.Load<uint>((min(((_101 >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                         uint _54815 = min(_54814, NULL_SLOT);
+                                        ByteAddressBuffer _hb_54815 = heap_ByteAddressBuffer(_54815);
                                         uint _54824 = asuint(asfloat(view_shifts.Load<uint>((min((min(_54814, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                         uint _54829 = asuint(asfloat(table_lists.Load<uint>((_109 >> 2u) * 4 + 0)));
                                         uint _54830 = min(_54829, NULL_SLOT);
+                                        ByteAddressBuffer _hb_54830 = heap_ByteAddressBuffer(_54830);
                                         uint _54839 = asuint(asfloat(view_shifts.Load<uint>((min((min(_54829, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                         float4 _54840 = heap_Texture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((min((((_101 + 288u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), NULL_SLOT)).Load(int3(uint2(_490, _491), 0u));
                                         uint _54844 = 272u + _54824;
                                         uint _54852 = 276u + _54824;
                                         uint _54860 = 280u + _54824;
                                         uint _54868 = 68u + _54839;
-                                        float _54875 = asfloat(heap_ByteAddressBuffer(_54830).Load<uint>((min(((_54868 < _54839) ? 68u : _54868), 2147483584u) >> 2u) * 4 + 0));
+                                        float _54875 = asfloat(_hb_54830.Load<uint>((min(((_54868 < _54839) ? 68u : _54868), 2147483584u) >> 2u) * 4 + 0));
                                         uint _54876 = 72u + _54839;
-                                        float _54883 = asfloat(heap_ByteAddressBuffer(_54830).Load<uint>((min(((_54876 < _54839) ? 72u : _54876), 2147483584u) >> 2u) * 4 + 0));
+                                        float _54883 = asfloat(_hb_54830.Load<uint>((min(((_54876 < _54839) ? 72u : _54876), 2147483584u) >> 2u) * 4 + 0));
                                         uint _54884 = 76u + _54839;
-                                        float _54891 = asfloat(heap_ByteAddressBuffer(_54830).Load<uint>((min(((_54884 < _54839) ? 76u : _54884), 2147483584u) >> 2u) * 4 + 0));
+                                        float _54891 = asfloat(_hb_54830.Load<uint>((min(((_54884 < _54839) ? 76u : _54884), 2147483584u) >> 2u) * 4 + 0));
                                         uint _54892 = 80u + _54839;
-                                        float _54899 = asfloat(heap_ByteAddressBuffer(_54830).Load<uint>((min(((_54892 < _54839) ? 80u : _54892), 2147483584u) >> 2u) * 4 + 0));
+                                        float _54899 = asfloat(_hb_54830.Load<uint>((min(((_54892 < _54839) ? 80u : _54892), 2147483584u) >> 2u) * 4 + 0));
                                         precise float _54900 = 1.0f / _54875;
                                         precise float _54901 = 1.0f / _54883;
                                         precise float _54902 = _54840.x + _542;
@@ -16143,14 +16186,15 @@ void comp_main()
                                             bool _55103 = (_55101 >> 31u) != 0u;
                                             uint _55106 = _55103 ? (_55101 << 4u) : 0u;
                                             uint _55107 = min((_55103 ? HEAP_VIEW_SLOT : _55101), NULL_SLOT);
+                                            ByteAddressBuffer _hb_55107 = heap_ByteAddressBuffer(_55107);
                                             uint _55110 = min(_55106, 2147483584u) >> 2u;
-                                            float3 _55120 = asfloat(uint3(heap_ByteAddressBuffer(_55107).Load<uint>(_55110 * 4 + 0), heap_ByteAddressBuffer(_55107).Load<uint>((_55110 + 1u) * 4 + 0), heap_ByteAddressBuffer(_55107).Load<uint>((_55110 + 2u) * 4 + 0)));
+                                            float3 _55120 = asfloat(_hb_55107.Load3(_55110 * 4 + 0));
                                             uint _55126 = min((_55106 + 16u), 2147483584u) >> 2u;
-                                            float3 _55136 = asfloat(uint3(heap_ByteAddressBuffer(_55107).Load<uint>(_55126 * 4 + 0), heap_ByteAddressBuffer(_55107).Load<uint>((_55126 + 1u) * 4 + 0), heap_ByteAddressBuffer(_55107).Load<uint>((_55126 + 2u) * 4 + 0)));
+                                            float3 _55136 = asfloat(_hb_55107.Load3(_55126 * 4 + 0));
                                             uint _55142 = min((_55106 + 32u), 2147483584u) >> 2u;
-                                            float3 _55152 = asfloat(uint3(heap_ByteAddressBuffer(_55107).Load<uint>(_55142 * 4 + 0), heap_ByteAddressBuffer(_55107).Load<uint>((_55142 + 1u) * 4 + 0), heap_ByteAddressBuffer(_55107).Load<uint>((_55142 + 2u) * 4 + 0)));
+                                            float3 _55152 = asfloat(_hb_55107.Load3(_55142 * 4 + 0));
                                             uint _55158 = min((_55106 + 48u), 2147483584u) >> 2u;
-                                            float3 _55168 = asfloat(uint3(heap_ByteAddressBuffer(_55107).Load<uint>(_55158 * 4 + 0), heap_ByteAddressBuffer(_55107).Load<uint>((_55158 + 1u) * 4 + 0), heap_ByteAddressBuffer(_55107).Load<uint>((_55158 + 2u) * 4 + 0)));
+                                            float3 _55168 = asfloat(_hb_55107.Load3(_55158 * 4 + 0));
                                             float _55169 = _55168.x;
                                             float _55170 = _55168.y;
                                             float _55171 = _55168.z;
@@ -16207,7 +16251,7 @@ void comp_main()
                                             precise float _55276 = _55170 + mad(_55096, _1159, _55262);
                                             precise float _55277 = _55169 + mad(_55095, _1159, _55258);
                                             precise float _55278 = _55169 + mad(_55095, _1159, _55260);
-                                            precise float _55279 = (-0.0f) - asfloat(heap_ByteAddressBuffer(_54815).Load<uint>((min(((_54852 < _54824) ? 276u : _54852), 2147483584u) >> 2u) * 4 + 0));
+                                            precise float _55279 = (-0.0f) - asfloat(_hb_54815.Load<uint>((min(((_54852 < _54824) ? 276u : _54852), 2147483584u) >> 2u) * 4 + 0));
                                             precise float _55280 = _55279 * _55266;
                                             bool _55281 = _55279 == 0.0f;
                                             bool _55282 = _55266 == 0.0f;
@@ -16225,9 +16269,9 @@ void comp_main()
                                             precise float _55303 = _55279 * _55276;
                                             bool _55304 = _55276 == 0.0f;
                                             precise float _55307 = _55276 * _55276;
-                                            precise float _55309 = (-0.0f) - asfloat(heap_ByteAddressBuffer(_54815).Load<uint>((min(((_54844 < _54824) ? 272u : _54844), 2147483584u) >> 2u) * 4 + 0));
+                                            precise float _55309 = (-0.0f) - asfloat(_hb_54815.Load<uint>((min(((_54844 < _54824) ? 272u : _54844), 2147483584u) >> 2u) * 4 + 0));
                                             precise float _55312 = _55171 + mad(_55094, _1159, _55272);
-                                            precise float _55319 = (-0.0f) - asfloat(heap_ByteAddressBuffer(_54815).Load<uint>((min(((_54860 < _54824) ? 280u : _54860), 2147483584u) >> 2u) * 4 + 0));
+                                            precise float _55319 = (-0.0f) - asfloat(_hb_54815.Load<uint>((min(((_54860 < _54824) ? 280u : _54860), 2147483584u) >> 2u) * 4 + 0));
                                             float _55320 = mad(_55319, _55295, mad(_55309, _55277, (_55281 || _55282) ? 0.0f : _55280));
                                             float _55322 = mad(_55319, _55312, mad(_55309, _55292, (_55281 || _55289) ? 0.0f : _55288));
                                             float _55324 = mad(_55319, _55275, mad(_55309, _55300, (_55281 || _55297) ? 0.0f : _55296));
@@ -16503,9 +16547,11 @@ void comp_main()
                             {
                                 uint _55799 = asuint(asfloat(table_lists.Load<uint>((_109 >> 2u) * 4 + 0)));
                                 uint _55800 = min(_55799, NULL_SLOT);
+                                ByteAddressBuffer _hb_55800 = heap_ByteAddressBuffer(_55800);
                                 uint _55809 = asuint(asfloat(view_shifts.Load<uint>((min((min(_55799, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                 uint _55829 = asuint(asfloat(table_lists.Load<uint>((min(((_101 >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                 uint _55830 = min(_55829, NULL_SLOT);
+                                ByteAddressBuffer _hb_55830 = heap_ByteAddressBuffer(_55830);
                                 uint _55839 = asuint(asfloat(view_shifts.Load<uint>((min((min(_55829, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                 precise float _55840 = 1.0f - _55792;
                                 precise float _55841 = _55696 * (-2.0f);
@@ -16533,42 +16579,43 @@ void comp_main()
                                 bool _55937 = (_55935 >> 31u) != 0u;
                                 uint _55940 = _55937 ? (_55935 << 4u) : 0u;
                                 uint _55941 = min((_55937 ? HEAP_VIEW_SLOT : _55935), NULL_SLOT);
+                                ByteAddressBuffer _hb_55941 = heap_ByteAddressBuffer(_55941);
                                 uint _55944 = min(_55940, 2147483584u) >> 2u;
-                                float3 _55954 = asfloat(uint3(heap_ByteAddressBuffer(_55941).Load<uint>(_55944 * 4 + 0), heap_ByteAddressBuffer(_55941).Load<uint>((_55944 + 1u) * 4 + 0), heap_ByteAddressBuffer(_55941).Load<uint>((_55944 + 2u) * 4 + 0)));
+                                float3 _55954 = asfloat(_hb_55941.Load3(_55944 * 4 + 0));
                                 uint _55960 = min((_55940 + 16u), 2147483584u) >> 2u;
-                                float3 _55970 = asfloat(uint3(heap_ByteAddressBuffer(_55941).Load<uint>(_55960 * 4 + 0), heap_ByteAddressBuffer(_55941).Load<uint>((_55960 + 1u) * 4 + 0), heap_ByteAddressBuffer(_55941).Load<uint>((_55960 + 2u) * 4 + 0)));
+                                float3 _55970 = asfloat(_hb_55941.Load3(_55960 * 4 + 0));
                                 uint _55976 = min((_55940 + 32u), 2147483584u) >> 2u;
-                                float3 _55986 = asfloat(uint3(heap_ByteAddressBuffer(_55941).Load<uint>(_55976 * 4 + 0), heap_ByteAddressBuffer(_55941).Load<uint>((_55976 + 1u) * 4 + 0), heap_ByteAddressBuffer(_55941).Load<uint>((_55976 + 2u) * 4 + 0)));
+                                float3 _55986 = asfloat(_hb_55941.Load3(_55976 * 4 + 0));
                                 uint _55992 = min((_55940 + 48u), 2147483584u) >> 2u;
-                                float3 _56002 = asfloat(uint3(heap_ByteAddressBuffer(_55941).Load<uint>(_55992 * 4 + 0), heap_ByteAddressBuffer(_55941).Load<uint>((_55992 + 1u) * 4 + 0), heap_ByteAddressBuffer(_55941).Load<uint>((_55992 + 2u) * 4 + 0)));
+                                float3 _56002 = asfloat(_hb_55941.Load3(_55992 * 4 + 0));
                                 uint _56006 = 44u + _55809;
                                 uint _56014 = 48u + _55809;
                                 uint _56022 = 272u + _55839;
                                 uint _56030 = 276u + _55839;
                                 uint _56038 = 280u + _55839;
-                                precise float _56046 = asfloat(heap_ByteAddressBuffer(_55800).Load<uint>((min(((_55856 < _55809) ? 20u : _55856), 2147483584u) >> 2u) * 4 + 0)) * _55842;
-                                precise float _56047 = asfloat(heap_ByteAddressBuffer(_55800).Load<uint>((min(((_55907 < _55809) ? 32u : _55907), 2147483584u) >> 2u) * 4 + 0)) * _55842;
-                                precise float _56048 = asfloat(heap_ByteAddressBuffer(_55800).Load<uint>((min(((_55848 < _55809) ? 16u : _55848), 2147483584u) >> 2u) * 4 + 0)) * _55844;
+                                precise float _56046 = asfloat(_hb_55800.Load<uint>((min(((_55856 < _55809) ? 20u : _55856), 2147483584u) >> 2u) * 4 + 0)) * _55842;
+                                precise float _56047 = asfloat(_hb_55800.Load<uint>((min(((_55907 < _55809) ? 32u : _55907), 2147483584u) >> 2u) * 4 + 0)) * _55842;
+                                precise float _56048 = asfloat(_hb_55800.Load<uint>((min(((_55848 < _55809) ? 16u : _55848), 2147483584u) >> 2u) * 4 + 0)) * _55844;
                                 precise float _56049 = _56048 + _56046;
                                 precise float _56050 = _55970.y * _55840;
                                 precise float _56051 = _55954.y * _55840;
                                 precise float _56052 = _55986.y * _55840;
-                                precise float _56053 = asfloat(heap_ByteAddressBuffer(_55800).Load<uint>((min(((_55872 < _55809) ? 28u : _55872), 2147483584u) >> 2u) * 4 + 0)) * _55844;
+                                precise float _56053 = asfloat(_hb_55800.Load<uint>((min(((_55872 < _55809) ? 28u : _55872), 2147483584u) >> 2u) * 4 + 0)) * _55844;
                                 precise float _56054 = _56053 + _56047;
-                                precise float _56055 = asfloat(heap_ByteAddressBuffer(_55800).Load<uint>((min(((_56006 < _55809) ? 44u : _56006), 2147483584u) >> 2u) * 4 + 0)) * _55842;
+                                precise float _56055 = asfloat(_hb_55800.Load<uint>((min(((_56006 < _55809) ? 44u : _56006), 2147483584u) >> 2u) * 4 + 0)) * _55842;
                                 precise float _56056 = _55970.x * _55785;
                                 precise float _56057 = _56056 + _56050;
                                 precise float _56058 = _55954.x * _55785;
                                 precise float _56059 = _56058 + _56051;
                                 precise float _56060 = _55986.x * _55785;
                                 precise float _56061 = _56060 + _56052;
-                                precise float _56062 = asfloat(heap_ByteAddressBuffer(_55800).Load<uint>((min(((_55915 < _55809) ? 36u : _55915), 2147483584u) >> 2u) * 4 + 0)) + _56054;
-                                precise float _56063 = asfloat(heap_ByteAddressBuffer(_55800).Load<uint>((min(((_55923 < _55809) ? 40u : _55923), 2147483584u) >> 2u) * 4 + 0)) * _55844;
+                                precise float _56062 = asfloat(_hb_55800.Load<uint>((min(((_55915 < _55809) ? 36u : _55915), 2147483584u) >> 2u) * 4 + 0)) + _56054;
+                                precise float _56063 = asfloat(_hb_55800.Load<uint>((min(((_55923 < _55809) ? 40u : _55923), 2147483584u) >> 2u) * 4 + 0)) * _55844;
                                 precise float _56064 = _56063 + _56055;
                                 precise float _56065 = _55970.z + _56057;
                                 precise float _56066 = _55954.z + _56059;
                                 precise float _56067 = _55986.z + _56061;
-                                precise float _56068 = asfloat(heap_ByteAddressBuffer(_55800).Load<uint>((min(((_55864 < _55809) ? 24u : _55864), 2147483584u) >> 2u) * 4 + 0)) + _56049;
+                                precise float _56068 = asfloat(_hb_55800.Load<uint>((min(((_55864 < _55809) ? 24u : _55864), 2147483584u) >> 2u) * 4 + 0)) + _56049;
                                 float _56069 = abs(heap_Texture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((min((((_101 + 256u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), NULL_SLOT)).SampleGrad(_65, float2(_55779, _55782), float2(_55897, _55899), float2(_55898, _55900)).x);
                                 precise float _56070 = _56069 * _56065;
                                 precise float _56071 = _56069 * _56066;
@@ -16576,7 +16623,7 @@ void comp_main()
                                 precise float _56073 = (-0.0f) - _56070;
                                 precise float _56074 = _55845 * _56062;
                                 precise float _56075 = _56074 + _56073;
-                                precise float _56076 = asfloat(heap_ByteAddressBuffer(_55800).Load<uint>((min(((_56014 < _55809) ? 48u : _56014), 2147483584u) >> 2u) * 4 + 0)) + _56064;
+                                precise float _56076 = asfloat(_hb_55800.Load<uint>((min(((_56014 < _55809) ? 48u : _56014), 2147483584u) >> 2u) * 4 + 0)) + _56064;
                                 precise float _56077 = (-0.0f) - _56071;
                                 precise float _56078 = _55845 * _56068;
                                 precise float _56079 = _56078 + _56077;
@@ -16586,17 +16633,17 @@ void comp_main()
                                 precise float _56083 = _55845 * _56076;
                                 precise float _56084 = _56083 + _56082;
                                 precise float _56085 = _56002.x + _56079;
-                                precise float _56086 = asfloat(heap_ByteAddressBuffer(_55830).Load<uint>((min(((_56030 < _55839) ? 276u : _56030), 2147483584u) >> 2u) * 4 + 0)) * _56081;
+                                precise float _56086 = asfloat(_hb_55830.Load<uint>((min(((_56030 < _55839) ? 276u : _56030), 2147483584u) >> 2u) * 4 + 0)) * _56081;
                                 precise float _56087 = _56081 * _56081;
                                 precise float _56088 = _56002.z + _56084;
-                                precise float _56089 = (-0.0f) - asfloat(heap_ByteAddressBuffer(_55830).Load<uint>((min(((_56022 < _55839) ? 272u : _56022), 2147483584u) >> 2u) * 4 + 0));
+                                precise float _56089 = (-0.0f) - asfloat(_hb_55830.Load<uint>((min(((_56022 < _55839) ? 272u : _56022), 2147483584u) >> 2u) * 4 + 0));
                                 precise float _56090 = (-0.0f) - _56086;
                                 precise float _56091 = _56085 * _56089;
                                 precise float _56092 = _56091 + _56090;
                                 precise float _56093 = _56085 * _56085;
                                 precise float _56094 = _56093 + _56087;
                                 precise float _56095 = (-0.0f) - _56088;
-                                precise float _56096 = asfloat(heap_ByteAddressBuffer(_55830).Load<uint>((min(((_56038 < _55839) ? 280u : _56038), 2147483584u) >> 2u) * 4 + 0)) * _56095;
+                                precise float _56096 = asfloat(_hb_55830.Load<uint>((min(((_56038 < _55839) ? 280u : _56038), 2147483584u) >> 2u) * 4 + 0)) * _56095;
                                 precise float _56097 = _56096 + _56092;
                                 precise float _56098 = _56088 * _56088;
                                 precise float _56099 = _56098 + _56094;
@@ -16617,6 +16664,7 @@ void comp_main()
                         uint _56130 = min((((_133 + 1664u) >> 5u) << 2u), 2147483584u);
                         uint _56143 = asuint(asfloat(table_lists.Load<uint>((_109 >> 2u) * 4 + 0)));
                         uint _56144 = min(_56143, NULL_SLOT);
+                        ByteAddressBuffer _hb_56144 = heap_ByteAddressBuffer(_56144);
                         uint _56153 = asuint(asfloat(view_shifts.Load<uint>((min((min(_56143, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                         precise float _56154 = _55696 * (-2.0f);
                         precise float _56155 = _56154 + 1.0f;
@@ -16624,11 +16672,11 @@ void comp_main()
                         precise float _56157 = _56156 + (-1.0f);
                         float4 _56158 = heap_Texture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_56130 >> 2u) * 4 + 0))), NULL_SLOT)).Load(int3(uint2(_490, _491), 0u));
                         uint _56163 = 40u + _56153;
-                        float _56170 = asfloat(heap_ByteAddressBuffer(_56144).Load<uint>((min(((_56163 < _56153) ? 40u : _56163), 2147483584u) >> 2u) * 4 + 0));
+                        float _56170 = asfloat(_hb_56144.Load<uint>((min(((_56163 < _56153) ? 40u : _56163), 2147483584u) >> 2u) * 4 + 0));
                         uint _56171 = 44u + _56153;
-                        float _56178 = asfloat(heap_ByteAddressBuffer(_56144).Load<uint>((min(((_56171 < _56153) ? 44u : _56171), 2147483584u) >> 2u) * 4 + 0));
+                        float _56178 = asfloat(_hb_56144.Load<uint>((min(((_56171 < _56153) ? 44u : _56171), 2147483584u) >> 2u) * 4 + 0));
                         uint _56179 = 48u + _56153;
-                        float _56186 = asfloat(heap_ByteAddressBuffer(_56144).Load<uint>((min(((_56179 < _56153) ? 48u : _56179), 2147483584u) >> 2u) * 4 + 0));
+                        float _56186 = asfloat(_hb_56144.Load<uint>((min(((_56179 < _56153) ? 48u : _56179), 2147483584u) >> 2u) * 4 + 0));
                         uint _56187 = 16u + _56153;
                         uint _56195 = 20u + _56153;
                         uint _56203 = 24u + _56153;
@@ -16640,11 +16688,12 @@ void comp_main()
                         bool _56245 = (_56243 >> 31u) != 0u;
                         uint _56248 = _56245 ? (_56243 << 4u) : 0u;
                         uint _56249 = min((_56245 ? HEAP_VIEW_SLOT : _56243), NULL_SLOT);
+                        ByteAddressBuffer _hb_56249 = heap_ByteAddressBuffer(_56249);
                         precise float _56277 = _56178 * _56155;
-                        precise float _56278 = asfloat(heap_ByteAddressBuffer(_56144).Load<uint>((min(((_56219 < _56153) ? 32u : _56219), 2147483584u) >> 2u) * 4 + 0)) * _56155;
+                        precise float _56278 = asfloat(_hb_56144.Load<uint>((min(((_56219 < _56153) ? 32u : _56219), 2147483584u) >> 2u) * 4 + 0)) * _56155;
                         precise float _56279 = _56170 * _56157;
                         precise float _56280 = _56279 + _56277;
-                        precise float _56281 = asfloat(heap_ByteAddressBuffer(_56144).Load<uint>((min(((_56211 < _56153) ? 28u : _56211), 2147483584u) >> 2u) * 4 + 0)) * _56157;
+                        precise float _56281 = asfloat(_hb_56144.Load<uint>((min(((_56211 < _56153) ? 28u : _56211), 2147483584u) >> 2u) * 4 + 0)) * _56157;
                         precise float _56282 = _56281 + _56278;
                         precise float _56283 = _56186 + _56280;
                         float _56284 = asfloat(_55735);
@@ -16666,18 +16715,18 @@ void comp_main()
                         float _56320 = clamp(((asuint(_56314) & 2147483647u) == 0u) ? _56314 : max(_56314, _56314), 0.0f, 1.0f);
                         precise float _56325 = (-0.0f) - _56320;
                         precise float _56328 = _56308 + ((_317 ? false : (_319 ? false : (_321 ? false : (_322 ? false : (0.0f <= _56308))))) ? _56325 : _56320);
-                        precise float _56334 = asfloat(heap_ByteAddressBuffer(_56144).Load<uint>((min(((_56195 < _56153) ? 20u : _56195), 2147483584u) >> 2u) * 4 + 0)) * _56155;
-                        precise float _56335 = asfloat(heap_ByteAddressBuffer(_56144).Load<uint>((min(((_56227 < _56153) ? 36u : _56227), 2147483584u) >> 2u) * 4 + 0)) + _56282;
+                        precise float _56334 = asfloat(_hb_56144.Load<uint>((min(((_56195 < _56153) ? 20u : _56195), 2147483584u) >> 2u) * 4 + 0)) * _56155;
+                        precise float _56335 = asfloat(_hb_56144.Load<uint>((min(((_56227 < _56153) ? 36u : _56227), 2147483584u) >> 2u) * 4 + 0)) + _56282;
                         bool _56336 = 4294967295u == _55734;
                         precise float _56337 = _56306 + ((_317 ? false : (_319 ? false : (_321 ? false : (_322 ? false : (0.0f <= _56306))))) ? _56325 : _56320);
                         precise float _56338 = _56328 * _56328;
-                        precise float _56339 = asfloat(heap_ByteAddressBuffer(_56144).Load<uint>((min(((_56187 < _56153) ? 16u : _56187), 2147483584u) >> 2u) * 4 + 0)) * _56157;
+                        precise float _56339 = asfloat(_hb_56144.Load<uint>((min(((_56187 < _56153) ? 16u : _56187), 2147483584u) >> 2u) * 4 + 0)) * _56157;
                         precise float _56340 = _56339 + _56334;
                         precise float _56341 = _56284 * _56335;
                         precise float _56342 = _56341 + 0.0f;
                         precise float _56344 = _56337 * _56337;
                         precise float _56345 = _56344 + _56338;
-                        precise float _56346 = asfloat(heap_ByteAddressBuffer(_56144).Load<uint>((min(((_56203 < _56153) ? 24u : _56203), 2147483584u) >> 2u) * 4 + 0)) + _56340;
+                        precise float _56346 = asfloat(_hb_56144.Load<uint>((min(((_56203 < _56153) ? 24u : _56203), 2147483584u) >> 2u) * 4 + 0)) + _56340;
                         precise float _56347 = _56313 * _56313;
                         precise float _56348 = _56347 + _56345;
                         precise float _56349 = _56284 * _56346;
@@ -16746,6 +16795,7 @@ void comp_main()
                         {
                             uint _56489 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 288u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                             uint _56490 = min(_56489, NULL_SLOT);
+                            ByteAddressBuffer _hb_56490 = heap_ByteAddressBuffer(_56490);
                             uint _56499 = asuint(asfloat(view_shifts.Load<uint>((min((min(_56489, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                             uint _56500 = 580u + _56499;
                             uint _56508 = 584u + _56499;
@@ -16753,12 +16803,13 @@ void comp_main()
                             bool _56522 = (_56520 >> 31u) != 0u;
                             uint _56525 = _56522 ? (_56520 << 4u) : 0u;
                             uint _56526 = min((_56522 ? HEAP_VIEW_SLOT : _56520), NULL_SLOT);
+                            ByteAddressBuffer _hb_56526 = heap_ByteAddressBuffer(_56526);
                             uint _56530 = min((_56525 + 528u), 2147483584u) >> 2u;
-                            float4 _56543 = asfloat(uint4(heap_ByteAddressBuffer(_56526).Load<uint>(_56530 * 4 + 0), heap_ByteAddressBuffer(_56526).Load<uint>((_56530 + 1u) * 4 + 0), heap_ByteAddressBuffer(_56526).Load<uint>((_56530 + 2u) * 4 + 0), heap_ByteAddressBuffer(_56526).Load<uint>((_56530 + 3u) * 4 + 0)));
+                            float4 _56543 = asfloat(_hb_56526.Load4(_56530 * 4 + 0));
                             uint _56550 = min((_56525 + 544u), 2147483584u) >> 2u;
-                            float4 _56563 = asfloat(uint4(heap_ByteAddressBuffer(_56526).Load<uint>(_56550 * 4 + 0), heap_ByteAddressBuffer(_56526).Load<uint>((_56550 + 1u) * 4 + 0), heap_ByteAddressBuffer(_56526).Load<uint>((_56550 + 2u) * 4 + 0), heap_ByteAddressBuffer(_56526).Load<uint>((_56550 + 3u) * 4 + 0)));
+                            float4 _56563 = asfloat(_hb_56526.Load4(_56550 * 4 + 0));
                             uint _56570 = min((_56525 + 560u), 2147483584u) >> 2u;
-                            float4 _56583 = asfloat(uint4(heap_ByteAddressBuffer(_56526).Load<uint>(_56570 * 4 + 0), heap_ByteAddressBuffer(_56526).Load<uint>((_56570 + 1u) * 4 + 0), heap_ByteAddressBuffer(_56526).Load<uint>((_56570 + 2u) * 4 + 0), heap_ByteAddressBuffer(_56526).Load<uint>((_56570 + 3u) * 4 + 0)));
+                            float4 _56583 = asfloat(_hb_56526.Load4(_56570 * 4 + 0));
                             precise float _56588 = _56543.x * _56350;
                             precise float _56589 = _56563.x * _56350;
                             precise float _56590 = _56583.x * _56350;
@@ -16810,9 +16861,9 @@ void comp_main()
                             float _56668 = ((asuint(_56663) & 2147483647u) == 0u) ? 0.0f : max(0.0f, _56663);
                             uint _56672 = _56657 | asuint(_56668);
                             precise float _56677 = (-1.44269502162933349609375f) * (((_56672 & 2147483647u) == 0u) ? asfloat(_56672) : min(asfloat(_56657), _56668));
-                            precise float _56679 = asfloat(heap_ByteAddressBuffer(_56490).Load<uint>((min(((_56508 < _56499) ? 584u : _56508), 2147483584u) >> 2u) * 4 + 0)) + exp2(_56677);
+                            precise float _56679 = asfloat(_hb_56490.Load<uint>((min(((_56508 < _56499) ? 584u : _56508), 2147483584u) >> 2u) * 4 + 0)) + exp2(_56677);
                             float _56680 = clamp(_56679, 0.0f, 1.0f);
-                            precise float _56681 = asfloat(heap_ByteAddressBuffer(_56490).Load<uint>((min(((_56500 < _56499) ? 580u : _56500), 2147483584u) >> 2u) * 4 + 0)) - _56680;
+                            precise float _56681 = asfloat(_hb_56490.Load<uint>((min(((_56500 < _56499) ? 580u : _56500), 2147483584u) >> 2u) * 4 + 0)) - _56680;
                             precise float _56683 = asfloat(_56658) * _56681;
                             precise float _56684 = _56683 + _56680;
                             _56686 = asuint(_56684);
@@ -16837,8 +16888,9 @@ void comp_main()
                             uint _56721 = asuint(asfloat(table_lists.Load<uint>((_55740 >> 2u) * 4 + 0)));
                             bool _56723 = (_56721 >> 31u) != 0u;
                             uint _56727 = min((_56723 ? HEAP_VIEW_SLOT : _56721), NULL_SLOT);
+                            ByteAddressBuffer _hb_56727 = heap_ByteAddressBuffer(_56727);
                             uint _56731 = min(((_56723 ? (_56721 << 4u) : 0u) + 176u), 2147483584u) >> 2u;
-                            float4 _56739 = asfloat(uint4(_1127, _1127, heap_ByteAddressBuffer(_56727).Load<uint>((_56731 + 2u) * 4 + 0), heap_ByteAddressBuffer(_56727).Load<uint>((_56731 + 3u) * 4 + 0)));
+                            float4 _56739 = asfloat(uint4(_1127, _1127, _hb_56727.Load<uint>((_56731 + 2u) * 4 + 0), _hb_56727.Load<uint>((_56731 + 3u) * 4 + 0)));
                             float _56741 = _56739.w;
                             precise float _56742 = _56739.z - _56741;
                             precise float _56744 = asfloat(_56686) * _56742;
@@ -16852,8 +16904,9 @@ void comp_main()
                             uint _56753 = asuint(asfloat(table_lists.Load<uint>((_55740 >> 2u) * 4 + 0)));
                             bool _56755 = (_56753 >> 31u) != 0u;
                             uint _56759 = min((_56755 ? HEAP_VIEW_SLOT : _56753), NULL_SLOT);
+                            ByteAddressBuffer _hb_56759 = heap_ByteAddressBuffer(_56759);
                             uint _56763 = min(((_56755 ? (_56753 << 4u) : 0u) + 192u), 2147483584u) >> 2u;
-                            float4 _56771 = asfloat(uint4(_1127, _1127, heap_ByteAddressBuffer(_56759).Load<uint>((_56763 + 2u) * 4 + 0), heap_ByteAddressBuffer(_56759).Load<uint>((_56763 + 3u) * 4 + 0)));
+                            float4 _56771 = asfloat(uint4(_1127, _1127, _hb_56759.Load<uint>((_56763 + 2u) * 4 + 0), _hb_56759.Load<uint>((_56763 + 3u) * 4 + 0)));
                             float _56773 = _56771.w;
                             precise float _56774 = _56771.z - _56773;
                             precise float _56776 = asfloat(_56686) * _56774;
@@ -16926,10 +16979,11 @@ void comp_main()
                         bool _56982 = (_56980 >> 31u) != 0u;
                         uint _56985 = _56982 ? (_56980 << 4u) : 0u;
                         uint _56986 = min((_56982 ? HEAP_VIEW_SLOT : _56980), NULL_SLOT);
+                        ByteAddressBuffer _hb_56986 = heap_ByteAddressBuffer(_56986);
                         uint _56990 = min((_56985 + 208u), 2147483584u) >> 2u;
-                        float3 _57000 = asfloat(uint3(heap_ByteAddressBuffer(_56986).Load<uint>(_56990 * 4 + 0), heap_ByteAddressBuffer(_56986).Load<uint>((_56990 + 1u) * 4 + 0), heap_ByteAddressBuffer(_56986).Load<uint>((_56990 + 2u) * 4 + 0)));
+                        float3 _57000 = asfloat(_hb_56986.Load3(_56990 * 4 + 0));
                         uint _57006 = min((_56985 + 224u), 2147483584u) >> 2u;
-                        float3 _57016 = asfloat(uint3(heap_ByteAddressBuffer(_56986).Load<uint>(_57006 * 4 + 0), heap_ByteAddressBuffer(_56986).Load<uint>((_57006 + 1u) * 4 + 0), heap_ByteAddressBuffer(_56986).Load<uint>((_57006 + 2u) * 4 + 0)));
+                        float3 _57016 = asfloat(_hb_56986.Load3(_57006 * 4 + 0));
                         float _57020 = asfloat(_56871 ? asuint(_56853) : _56851);
                         precise float _57021 = _57020 * ((_56945 == 0.5f) ? 0.0f : sin(_56943));
                         precise float _57022 = _57020 * ((_56945 == 0.25f) ? 0.0f : cos(_56943));
@@ -16949,18 +17003,18 @@ void comp_main()
                         precise float _57036 = _57000.z * _57024;
                         precise float _57037 = _57036 + _57030;
                         float _57038 = sqrt(_57031);
-                        precise float _57039 = (-0.0f) - asfloat(uint3(_1127, _1127, heap_ByteAddressBuffer(_56249).Load<uint>(((min(_56248, 2147483584u) >> 2u) + 2u) * 4 + 0))).z;
+                        precise float _57039 = (-0.0f) - asfloat(uint3(_1127, _1127, _hb_56249.Load<uint>(((min(_56248, 2147483584u) >> 2u) + 2u) * 4 + 0))).z;
                         precise float _57040 = _57039 * _57038;
                         precise float _57041 = _57040 + _57033;
                         uint _57042 = asuint(_57041);
-                        precise float _57043 = (-0.0f) - asfloat(uint3(_1127, _1127, heap_ByteAddressBuffer(_56249).Load<uint>(((min((_56248 + 32u), 2147483584u) >> 2u) + 2u) * 4 + 0))).z;
+                        precise float _57043 = (-0.0f) - asfloat(uint3(_1127, _1127, _hb_56249.Load<uint>(((min((_56248 + 32u), 2147483584u) >> 2u) + 2u) * 4 + 0))).z;
                         precise float _57044 = _57038 * _57043;
                         precise float _57045 = _57044 + _57037;
                         uint _57046 = asuint(_57045);
                         precise float _57047 = 255.0f * heap_Texture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_56888 >> 2u) * 4 + 0))), NULL_SLOT)).Load(int3(uint2(_490, _491), 0u)).w;
                         precise float _57048 = 255.0f * _56951.z;
                         precise float _57049 = 255.0f * _56951.w;
-                        precise float _57054 = (-0.0f) - asfloat(uint3(_1127, _1127, heap_ByteAddressBuffer(_56249).Load<uint>(((min((_56248 + 16u), 2147483584u) >> 2u) + 2u) * 4 + 0))).z;
+                        precise float _57054 = (-0.0f) - asfloat(uint3(_1127, _1127, _hb_56249.Load<uint>(((min((_56248 + 16u), 2147483584u) >> 2u) + 2u) * 4 + 0))).z;
                         precise float _57055 = _57054 * _57038;
                         precise float _57056 = _57055 + _57035;
                         uint _57057 = asuint(_57056);
@@ -17248,29 +17302,30 @@ void comp_main()
                         float _57209 = _57204.w;
                         uint _57215 = asuint(asfloat(table_lists.Load<uint>((_109 >> 2u) * 4 + 0)));
                         uint _57216 = min(_57215, NULL_SLOT);
+                        ByteAddressBuffer _hb_57216 = heap_ByteAddressBuffer(_57216);
                         uint _57225 = asuint(asfloat(view_shifts.Load<uint>((min((min(_57215, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                         uint _57226 = 8u + _57225;
-                        float _57233 = asfloat(heap_ByteAddressBuffer(_57216).Load<uint>((min(((_57226 < _57225) ? 8u : _57226), 2147483584u) >> 2u) * 4 + 0));
+                        float _57233 = asfloat(_hb_57216.Load<uint>((min(((_57226 < _57225) ? 8u : _57226), 2147483584u) >> 2u) * 4 + 0));
                         uint _57234 = 12u + _57225;
                         uint _57242 = 16u + _57225;
-                        float _57249 = asfloat(heap_ByteAddressBuffer(_57216).Load<uint>((min(((_57242 < _57225) ? 16u : _57242), 2147483584u) >> 2u) * 4 + 0));
+                        float _57249 = asfloat(_hb_57216.Load<uint>((min(((_57242 < _57225) ? 16u : _57242), 2147483584u) >> 2u) * 4 + 0));
                         uint _57250 = 20u + _57225;
-                        float _57257 = asfloat(heap_ByteAddressBuffer(_57216).Load<uint>((min(((_57250 < _57225) ? 20u : _57250), 2147483584u) >> 2u) * 4 + 0));
+                        float _57257 = asfloat(_hb_57216.Load<uint>((min(((_57250 < _57225) ? 20u : _57250), 2147483584u) >> 2u) * 4 + 0));
                         uint _57258 = 24u + _57225;
-                        float _57265 = asfloat(heap_ByteAddressBuffer(_57216).Load<uint>((min(((_57258 < _57225) ? 24u : _57258), 2147483584u) >> 2u) * 4 + 0));
+                        float _57265 = asfloat(_hb_57216.Load<uint>((min(((_57258 < _57225) ? 24u : _57258), 2147483584u) >> 2u) * 4 + 0));
                         uint _57266 = 28u + _57225;
-                        float _57273 = asfloat(heap_ByteAddressBuffer(_57216).Load<uint>((min(((_57266 < _57225) ? 28u : _57266), 2147483584u) >> 2u) * 4 + 0));
+                        float _57273 = asfloat(_hb_57216.Load<uint>((min(((_57266 < _57225) ? 28u : _57266), 2147483584u) >> 2u) * 4 + 0));
                         uint _57274 = 32u + _57225;
-                        float _57281 = asfloat(heap_ByteAddressBuffer(_57216).Load<uint>((min(((_57274 < _57225) ? 32u : _57274), 2147483584u) >> 2u) * 4 + 0));
+                        float _57281 = asfloat(_hb_57216.Load<uint>((min(((_57274 < _57225) ? 32u : _57274), 2147483584u) >> 2u) * 4 + 0));
                         uint _57282 = 36u + _57225;
-                        float _57289 = asfloat(heap_ByteAddressBuffer(_57216).Load<uint>((min(((_57282 < _57225) ? 36u : _57282), 2147483584u) >> 2u) * 4 + 0));
+                        float _57289 = asfloat(_hb_57216.Load<uint>((min(((_57282 < _57225) ? 36u : _57282), 2147483584u) >> 2u) * 4 + 0));
                         precise float _57290 = (-0.0f) - _57196;
                         precise float _57291 = _277 * _57290;
                         precise float _57292 = _57291 + _57183;
                         precise float _57293 = (-0.0f) - _276;
                         precise float _57294 = 0.0f * _57293;
                         precise float _57295 = _57294 + _57163;
-                        precise float _57296 = asfloat(heap_ByteAddressBuffer(_57216).Load<uint>((min(((_57234 < _57225) ? 12u : _57234), 2147483584u) >> 2u) * 4 + 0)) + 1.0f;
+                        precise float _57296 = asfloat(_hb_57216.Load<uint>((min(((_57234 < _57225) ? 12u : _57234), 2147483584u) >> 2u) * 4 + 0)) + 1.0f;
                         precise float _57297 = _57257 * _57198;
                         precise float _57298 = _57281 * _57198;
                         precise float _57299 = _56178 * _57198;
@@ -17773,18 +17828,19 @@ void comp_main()
                                         {
                                             uint _57772 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 480u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                             uint _57773 = min(_57772, NULL_SLOT);
+                                            ByteAddressBuffer _hb_57773 = heap_ByteAddressBuffer(_57773);
                                             uint _57782 = asuint(asfloat(view_shifts.Load<uint>((min((min(_57772, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                             uint _57783 = _57745 * 32u;
                                             uint _57784 = _57783 + _57782;
                                             uint _57788 = min(((_57784 < _57782) ? _57783 : _57784), 2147483584u) >> 2u;
-                                            float3 _57798 = asfloat(uint3(heap_ByteAddressBuffer(_57773).Load<uint>(_57788 * 4 + 0), heap_ByteAddressBuffer(_57773).Load<uint>((_57788 + 1u) * 4 + 0), heap_ByteAddressBuffer(_57773).Load<uint>((_57788 + 2u) * 4 + 0)));
+                                            float3 _57798 = asfloat(_hb_57773.Load3(_57788 * 4 + 0));
                                             float _57799 = _57798.x;
                                             float _57800 = _57798.y;
                                             float _57801 = _57798.z;
                                             uint _57802 = _57783 + 12u;
                                             uint _57803 = _57802 + _57782;
                                             uint _57807 = min(((_57803 < _57782) ? _57802 : _57803), 2147483584u) >> 2u;
-                                            float3 _57817 = asfloat(uint3(heap_ByteAddressBuffer(_57773).Load<uint>(_57807 * 4 + 0), heap_ByteAddressBuffer(_57773).Load<uint>((_57807 + 1u) * 4 + 0), heap_ByteAddressBuffer(_57773).Load<uint>((_57807 + 2u) * 4 + 0)));
+                                            float3 _57817 = asfloat(_hb_57773.Load3(_57807 * 4 + 0));
                                             float _57818 = _57817.x;
                                             uint _57819 = asuint(_57818);
                                             float _57820 = _57817.y;
@@ -17859,8 +17915,9 @@ void comp_main()
                                                 uint _57884 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 2112u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                 bool _57886 = (_57884 >> 31u) != 0u;
                                                 uint _57890 = min((_57886 ? HEAP_VIEW_SLOT : _57884), NULL_SLOT);
+                                                ByteAddressBuffer _hb_57890 = heap_ByteAddressBuffer(_57890);
                                                 uint _57894 = min(((_57886 ? (_57884 << 4u) : 0u) + 48u), 2147483584u) >> 2u;
-                                                float4 _57902 = asfloat(uint4(_1127, _1127, heap_ByteAddressBuffer(_57890).Load<uint>((_57894 + 2u) * 4 + 0), heap_ByteAddressBuffer(_57890).Load<uint>((_57894 + 3u) * 4 + 0)));
+                                                float4 _57902 = asfloat(uint4(_1127, _1127, _hb_57890.Load<uint>((_57894 + 2u) * 4 + 0), _hb_57890.Load<uint>((_57894 + 3u) * 4 + 0)));
                                                 float _57903 = _57902.z;
                                                 float _57904 = _57902.w;
                                                 precise float _57918 = _57904 * asfloat(_57685);
@@ -18012,7 +18069,7 @@ void comp_main()
                                             bool _58038 = (_58036 >> 31u) != 0u;
                                             uint _58042 = min((_58038 ? HEAP_VIEW_SLOT : _58036), NULL_SLOT);
                                             uint _58046 = min(((_58038 ? (_58036 << 4u) : 0u) + 80u), 2147483584u) >> 2u;
-                                            float3 _58056 = asfloat(uint3(heap_ByteAddressBuffer(_58042).Load<uint>(_58046 * 4 + 0), heap_ByteAddressBuffer(_58042).Load<uint>((_58046 + 1u) * 4 + 0), heap_ByteAddressBuffer(_58042).Load<uint>((_58046 + 2u) * 4 + 0)));
+                                            float3 _58056 = asfloat(heap_ByteAddressBuffer(_58042).Load3(_58046 * 4 + 0));
                                             float _58058 = _58056.y;
                                             precise float _58060 = _58022 * _58022;
                                             precise float _58061 = _58060 + _58026;
@@ -18382,7 +18439,7 @@ void comp_main()
                         bool _58302 = (_58300 >> 31u) != 0u;
                         uint _58306 = min((_58302 ? HEAP_VIEW_SLOT : _58300), NULL_SLOT);
                         uint _58310 = min(((_58302 ? (_58300 << 4u) : 0u) + 176u), 2147483584u) >> 2u;
-                        float2 _58317 = asfloat(uint2(heap_ByteAddressBuffer(_58306).Load<uint>(_58310 * 4 + 0), heap_ByteAddressBuffer(_58306).Load<uint>((_58310 + 1u) * 4 + 0)));
+                        float2 _58317 = asfloat(heap_ByteAddressBuffer(_58306).Load2(_58310 * 4 + 0));
                         float _58319 = _58317.y;
                         precise float _58320 = _58317.x - _58319;
                         float _58321 = asfloat(_56686);
@@ -18396,7 +18453,7 @@ void comp_main()
                             bool _58331 = (_58329 >> 31u) != 0u;
                             uint _58335 = min((_58331 ? HEAP_VIEW_SLOT : _58329), NULL_SLOT);
                             uint _58339 = min(((_58331 ? (_58329 << 4u) : 0u) + 192u), 2147483584u) >> 2u;
-                            float2 _58346 = asfloat(uint2(heap_ByteAddressBuffer(_58335).Load<uint>(_58339 * 4 + 0), heap_ByteAddressBuffer(_58335).Load<uint>((_58339 + 1u) * 4 + 0)));
+                            float2 _58346 = asfloat(heap_ByteAddressBuffer(_58335).Load2(_58339 * 4 + 0));
                             float _58348 = _58346.y;
                             precise float _58349 = _58346.x - _58348;
                             precise float _58350 = _58321 * _58349;
@@ -18468,7 +18525,7 @@ void comp_main()
                             bool _58398 = (_58396 >> 31u) != 0u;
                             uint _58402 = min((_58398 ? HEAP_VIEW_SLOT : _58396), NULL_SLOT);
                             uint _58406 = min(((_58398 ? (_58396 << 4u) : 0u) + 256u), 2147483584u) >> 2u;
-                            float2 _58413 = asfloat(uint2(heap_ByteAddressBuffer(_58402).Load<uint>(_58406 * 4 + 0), heap_ByteAddressBuffer(_58402).Load<uint>((_58406 + 1u) * 4 + 0)));
+                            float2 _58413 = asfloat(heap_ByteAddressBuffer(_58402).Load2(_58406 * 4 + 0));
                             float _58414 = _58413.x;
                             uint _58416 = 7u & _58387;
                             bool _58418 = 5u != _58416;
@@ -18495,12 +18552,13 @@ void comp_main()
                             {
                                 uint _58468 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 320u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                 uint _58469 = min(_58468, NULL_SLOT);
+                                ByteAddressBuffer _hb_58469 = heap_ByteAddressBuffer(_58469);
                                 uint _58478 = asuint(asfloat(view_shifts.Load<uint>((min((min(_58468, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                 uint _58479 = 1532u + _58478;
                                 uint _58488 = 1536u + _58478;
                                 uint _58497 = 1520u + _58478;
-                                precise float _58510 = 0.3333333432674407958984375f * float(asuint(asfloat(heap_ByteAddressBuffer(_58469).Load<uint>((min(((_58488 < _58478) ? 1536u : _58488), 2147483584u) >> 2u) * 4 + 0))) + _491);
-                                precise float _58511 = 0.3333333432674407958984375f * float(asuint(asfloat(heap_ByteAddressBuffer(_58469).Load<uint>((min(((_58479 < _58478) ? 1532u : _58479), 2147483584u) >> 2u) * 4 + 0))) + _490);
+                                precise float _58510 = 0.3333333432674407958984375f * float(asuint(asfloat(_hb_58469.Load<uint>((min(((_58488 < _58478) ? 1536u : _58488), 2147483584u) >> 2u) * 4 + 0))) + _491);
+                                precise float _58511 = 0.3333333432674407958984375f * float(asuint(asfloat(_hb_58469.Load<uint>((min(((_58479 < _58478) ? 1532u : _58479), 2147483584u) >> 2u) * 4 + 0))) + _490);
                                 float _58512 = frac(_58510);
                                 float _58514 = (_58512 >= 1.0f) ? 0.999999940395355224609375f : _58512;
                                 precise float _58515 = (-0.0f) - _58510;
@@ -18513,7 +18571,7 @@ void comp_main()
                                 precise float _58535 = 3.0f * _58528;
                                 precise float _58536 = 3.0f * ((_317 ? false : (_319 ? false : (_321 ? false : (_322 ? false : (_58511 >= _58526))))) ? _58525 : _58533);
                                 precise float _58537 = _58536 + _58535;
-                                uint _58539 = asuint(asfloat(heap_ByteAddressBuffer(_58469).Load<uint>((min(((_58497 < _58478) ? 1520u : _58497), 2147483584u) >> 2u) * 4 + 0))) + uint(int(_58537));
+                                uint _58539 = asuint(asfloat(_hb_58469.Load<uint>((min(((_58497 < _58478) ? 1520u : _58497), 2147483584u) >> 2u) * 4 + 0))) + uint(int(_58537));
                                 uint _58544 = uint((954437177ull * uint64_t(_58539)) >> 32ull) >> 1u;
                                 uint _58547 = _58539 - ((_58544 << 3u) + _58544);
                                 bool _58548 = 0u != _58547;
@@ -18580,6 +18638,7 @@ void comp_main()
                                     {
                                         uint _58674 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 640u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                         uint _58675 = min(_58674, NULL_SLOT);
+                                        ByteAddressBuffer _hb_58675 = heap_ByteAddressBuffer(_58675);
                                         uint _58684 = asuint(asfloat(view_shifts.Load<uint>((min((min(_58674, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                         precise float _58685 = 1.0f - _58370;
                                         uint _58687 = _58289 * 48u;
@@ -18587,11 +18646,11 @@ void comp_main()
                                         uint _58689 = _58688 + _58684;
                                         uint _58697 = _58687 + 40u;
                                         uint _58698 = _58697 + _58684;
-                                        float _58705 = asfloat(heap_ByteAddressBuffer(_58675).Load<uint>((min(((_58698 < _58684) ? _58697 : _58698), 2147483584u) >> 2u) * 4 + 0));
+                                        float _58705 = asfloat(_hb_58675.Load<uint>((min(((_58698 < _58684) ? _58697 : _58698), 2147483584u) >> 2u) * 4 + 0));
                                         uint _58706 = _58687 + 44u;
                                         uint _58707 = _58706 + _58684;
-                                        precise float _58715 = asfloat(heap_ByteAddressBuffer(_58675).Load<uint>((min(((_58689 < _58684) ? _58688 : _58689), 2147483584u) >> 2u) * 4 + 0)) * log2(_58685);
-                                        precise float _58716 = asfloat(heap_ByteAddressBuffer(_58675).Load<uint>((min(((_58707 < _58684) ? _58706 : _58707), 2147483584u) >> 2u) * 4 + 0)) - _58705;
+                                        precise float _58715 = asfloat(_hb_58675.Load<uint>((min(((_58689 < _58684) ? _58688 : _58689), 2147483584u) >> 2u) * 4 + 0)) * log2(_58685);
+                                        precise float _58716 = asfloat(_hb_58675.Load<uint>((min(((_58707 < _58684) ? _58706 : _58707), 2147483584u) >> 2u) * 4 + 0)) - _58705;
                                         precise float _58718 = exp2(_58715) * _58716;
                                         precise float _58719 = _58718 + _58705;
                                         _58721 = asuint(_58719);
@@ -19795,6 +19854,7 @@ void comp_main()
                                             uint _70131 = min((((_133 + 256u) >> 5u) << 2u), 2147483584u);
                                             uint _70136 = asuint(asfloat(table_lists.Load<uint>((_70131 >> 2u) * 4 + 0)));
                                             uint _70137 = min(_70136, NULL_SLOT);
+                                            ByteAddressBuffer _hb_70137 = heap_ByteAddressBuffer(_70137);
                                             uint _70146 = asuint(asfloat(view_shifts.Load<uint>((min((min(_70136, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                             uint _70155 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 320u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                             uint _70156 = min(_70155, NULL_SLOT);
@@ -19815,7 +19875,7 @@ void comp_main()
                                             uint _70739;
                                             uint _70740;
                                             uint _70741;
-                                            if (asuint(asfloat(heap_ByteAddressBuffer(_70156).Load<uint>((min(((_70186 < _70165) ? 1808u : _70186), 2147483584u) >> 2u) * 4 + 0))) == asuint(asfloat(heap_ByteAddressBuffer(_70137).Load<uint>((min(((_70168 < _70146) ? _70167 : _70168), 2147483584u) >> 2u) * 4 + 0))))
+                                            if (asuint(asfloat(heap_ByteAddressBuffer(_70156).Load<uint>((min(((_70186 < _70165) ? 1808u : _70186), 2147483584u) >> 2u) * 4 + 0))) == asuint(asfloat(_hb_70137.Load<uint>((min(((_70168 < _70146) ? _70167 : _70168), 2147483584u) >> 2u) * 4 + 0))))
                                             {
                                                 uint _70200 = asuint(asfloat(table_lists.Load<uint>((_70131 >> 2u) * 4 + 0)));
                                                 uint _70201 = min(_70200, NULL_SLOT);
@@ -19920,6 +19980,7 @@ void comp_main()
                                                     {
                                                         uint _70329 = asuint(asfloat(table_lists.Load<uint>((_70131 >> 2u) * 4 + 0)));
                                                         uint _70330 = min(_70329, NULL_SLOT);
+                                                        ByteAddressBuffer _hb_70330 = heap_ByteAddressBuffer(_70330);
                                                         uint _70339 = asuint(asfloat(view_shifts.Load<uint>((min((min(_70329, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                         float _70340 = asfloat(_70319);
                                                         precise float _70341 = 1.0f - _70340;
@@ -19929,8 +19990,8 @@ void comp_main()
                                                         uint _70345 = _70344 + _70339;
                                                         uint _70354 = _70166 + 24u;
                                                         uint _70355 = _70354 + _70339;
-                                                        uint _70363 = asuint(asfloat(heap_ByteAddressBuffer(_70330).Load<uint>((min(((_70355 < _70339) ? _70354 : _70355), 2147483584u) >> 2u) * 4 + 0)));
-                                                        uint _70364 = asuint(asfloat(heap_ByteAddressBuffer(_70330).Load<uint>((min(((_70345 < _70339) ? _70344 : _70345), 2147483584u) >> 2u) * 4 + 0))) << 5u;
+                                                        uint _70363 = asuint(asfloat(_hb_70330.Load<uint>((min(((_70355 < _70339) ? _70354 : _70355), 2147483584u) >> 2u) * 4 + 0)));
+                                                        uint _70364 = asuint(asfloat(_hb_70330.Load<uint>((min(((_70345 < _70339) ? _70344 : _70345), 2147483584u) >> 2u) * 4 + 0))) << 5u;
                                                         bool _70365 = int(0u) > int(_70363);
                                                         uint _70514;
                                                         uint _70515;
@@ -20009,7 +20070,7 @@ void comp_main()
                                                         uint _70561 = _70166 + 28u;
                                                         uint _70562 = _70561 + _70559;
                                                         uint _70566 = min(((_70562 < _70559) ? _70561 : _70562), 2147483584u) >> 2u;
-                                                        float2 _70573 = asfloat(uint2(heap_ByteAddressBuffer(_70550).Load<uint>(_70566 * 4 + 0), heap_ByteAddressBuffer(_70550).Load<uint>((_70566 + 1u) * 4 + 0)));
+                                                        float2 _70573 = asfloat(heap_ByteAddressBuffer(_70550).Load2(_70566 * 4 + 0));
                                                         uint _70575 = asuint(_70573.x);
                                                         uint _70577 = asuint(_70573.y);
                                                         uint _70583 = min(min(((_70320 << 5u) >> 5u), TITLE_LIMIT), NULL_SLOT);
@@ -20138,7 +20199,7 @@ void comp_main()
                                                 _70740 = _69820;
                                                 _70741 = _69823;
                                             }
-                                            bool _70743 = 3u == (23u & asuint(asfloat(heap_ByteAddressBuffer(_70137).Load<uint>((min(((_70177 < _70146) ? _70166 : _70177), 2147483584u) >> 2u) * 4 + 0))));
+                                            bool _70743 = 3u == (23u & asuint(asfloat(_hb_70137.Load<uint>((min(((_70177 < _70146) ? _70166 : _70177), 2147483584u) >> 2u) * 4 + 0))));
                                             _182484 = _69815;
                                             _182488 = _69816;
                                             _182492 = _70121;
@@ -20587,7 +20648,7 @@ void comp_main()
                                     bool _70857 = (_70855 >> 31u) != 0u;
                                     uint _70861 = min((_70857 ? HEAP_VIEW_SLOT : _70855), NULL_SLOT);
                                     uint _70865 = min(((_70857 ? (_70855 << 4u) : 0u) + 256u), 2147483584u) >> 2u;
-                                    float2 _70872 = asfloat(uint2(heap_ByteAddressBuffer(_70861).Load<uint>(_70865 * 4 + 0), heap_ByteAddressBuffer(_70861).Load<uint>((_70865 + 1u) * 4 + 0)));
+                                    float2 _70872 = asfloat(heap_ByteAddressBuffer(_70861).Load2(_70865 * 4 + 0));
                                     float _70873 = _70872.x;
                                     uint _70875 = 7u & _70846;
                                     bool _70877 = 5u != _70875;
@@ -20617,12 +20678,13 @@ void comp_main()
                                     {
                                         uint _70931 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 320u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                         uint _70932 = min(_70931, NULL_SLOT);
+                                        ByteAddressBuffer _hb_70932 = heap_ByteAddressBuffer(_70932);
                                         uint _70941 = asuint(asfloat(view_shifts.Load<uint>((min((min(_70931, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                         uint _70942 = 1532u + _70941;
                                         uint _70951 = 1536u + _70941;
                                         uint _70960 = 1520u + _70941;
-                                        precise float _70973 = 0.3333333432674407958984375f * float(asuint(asfloat(heap_ByteAddressBuffer(_70932).Load<uint>((min(((_70951 < _70941) ? 1536u : _70951), 2147483584u) >> 2u) * 4 + 0))) + _491);
-                                        precise float _70974 = 0.3333333432674407958984375f * float(asuint(asfloat(heap_ByteAddressBuffer(_70932).Load<uint>((min(((_70942 < _70941) ? 1532u : _70942), 2147483584u) >> 2u) * 4 + 0))) + _490);
+                                        precise float _70973 = 0.3333333432674407958984375f * float(asuint(asfloat(_hb_70932.Load<uint>((min(((_70951 < _70941) ? 1536u : _70951), 2147483584u) >> 2u) * 4 + 0))) + _491);
+                                        precise float _70974 = 0.3333333432674407958984375f * float(asuint(asfloat(_hb_70932.Load<uint>((min(((_70942 < _70941) ? 1532u : _70942), 2147483584u) >> 2u) * 4 + 0))) + _490);
                                         float _70975 = frac(_70973);
                                         float _70977 = (_70975 >= 1.0f) ? 0.999999940395355224609375f : _70975;
                                         precise float _70978 = (-0.0f) - _70973;
@@ -20635,7 +20697,7 @@ void comp_main()
                                         precise float _70998 = 3.0f * _70991;
                                         precise float _70999 = 3.0f * ((_317 ? false : (_319 ? false : (_321 ? false : (_322 ? false : (_70974 >= _70989))))) ? _70988 : _70996);
                                         precise float _71000 = _70999 + _70998;
-                                        uint _71002 = asuint(asfloat(heap_ByteAddressBuffer(_70932).Load<uint>((min(((_70960 < _70941) ? 1520u : _70960), 2147483584u) >> 2u) * 4 + 0))) + uint(int(_71000));
+                                        uint _71002 = asuint(asfloat(_hb_70932.Load<uint>((min(((_70960 < _70941) ? 1520u : _70960), 2147483584u) >> 2u) * 4 + 0))) + uint(int(_71000));
                                         uint _71007 = uint((954437177ull * uint64_t(_71002)) >> 32ull) >> 1u;
                                         uint _71010 = _71002 - ((_71007 << 3u) + _71007);
                                         bool _71011 = 0u != _71010;
@@ -20701,6 +20763,7 @@ void comp_main()
                                             {
                                                 uint _71136 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 640u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                 uint _71137 = min(_71136, NULL_SLOT);
+                                                ByteAddressBuffer _hb_71137 = heap_ByteAddressBuffer(_71137);
                                                 uint _71146 = asuint(asfloat(view_shifts.Load<uint>((min((min(_71136, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                 precise float _71147 = 1.0f - _70795;
                                                 uint _71149 = _70781 * 48u;
@@ -20708,11 +20771,11 @@ void comp_main()
                                                 uint _71151 = _71150 + _71146;
                                                 uint _71159 = _71149 + 40u;
                                                 uint _71160 = _71159 + _71146;
-                                                float _71167 = asfloat(heap_ByteAddressBuffer(_71137).Load<uint>((min(((_71160 < _71146) ? _71159 : _71160), 2147483584u) >> 2u) * 4 + 0));
+                                                float _71167 = asfloat(_hb_71137.Load<uint>((min(((_71160 < _71146) ? _71159 : _71160), 2147483584u) >> 2u) * 4 + 0));
                                                 uint _71168 = _71149 + 44u;
                                                 uint _71169 = _71168 + _71146;
-                                                precise float _71177 = asfloat(heap_ByteAddressBuffer(_71137).Load<uint>((min(((_71151 < _71146) ? _71150 : _71151), 2147483584u) >> 2u) * 4 + 0)) * log2(_71147);
-                                                precise float _71178 = asfloat(heap_ByteAddressBuffer(_71137).Load<uint>((min(((_71169 < _71146) ? _71168 : _71169), 2147483584u) >> 2u) * 4 + 0)) - _71167;
+                                                precise float _71177 = asfloat(_hb_71137.Load<uint>((min(((_71151 < _71146) ? _71150 : _71151), 2147483584u) >> 2u) * 4 + 0)) * log2(_71147);
+                                                precise float _71178 = asfloat(_hb_71137.Load<uint>((min(((_71169 < _71146) ? _71168 : _71169), 2147483584u) >> 2u) * 4 + 0)) - _71167;
                                                 precise float _71180 = exp2(_71177) * _71178;
                                                 precise float _71181 = _71180 + _71167;
                                                 _71183 = asuint(_71181);
@@ -21621,6 +21684,7 @@ void comp_main()
                                                     uint _82467 = min((((_133 + 256u) >> 5u) << 2u), 2147483584u);
                                                     uint _82472 = asuint(asfloat(table_lists.Load<uint>((_82467 >> 2u) * 4 + 0)));
                                                     uint _82473 = min(_82472, NULL_SLOT);
+                                                    ByteAddressBuffer _hb_82473 = heap_ByteAddressBuffer(_82473);
                                                     uint _82482 = asuint(asfloat(view_shifts.Load<uint>((min((min(_82472, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                     uint _82491 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 320u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                     uint _82492 = min(_82491, NULL_SLOT);
@@ -21631,7 +21695,7 @@ void comp_main()
                                                     uint _82513 = _82502 + _82482;
                                                     uint _82522 = 1808u + _82501;
                                                     uint _83055;
-                                                    if (asuint(asfloat(heap_ByteAddressBuffer(_82492).Load<uint>((min(((_82522 < _82501) ? 1808u : _82522), 2147483584u) >> 2u) * 4 + 0))) == asuint(asfloat(heap_ByteAddressBuffer(_82473).Load<uint>((min(((_82504 < _82482) ? _82503 : _82504), 2147483584u) >> 2u) * 4 + 0))))
+                                                    if (asuint(asfloat(heap_ByteAddressBuffer(_82492).Load<uint>((min(((_82522 < _82501) ? 1808u : _82522), 2147483584u) >> 2u) * 4 + 0))) == asuint(asfloat(_hb_82473.Load<uint>((min(((_82504 < _82482) ? _82503 : _82504), 2147483584u) >> 2u) * 4 + 0))))
                                                     {
                                                         uint _82536 = asuint(asfloat(table_lists.Load<uint>((_82467 >> 2u) * 4 + 0)));
                                                         uint _82537 = min(_82536, NULL_SLOT);
@@ -21699,6 +21763,7 @@ void comp_main()
                                                             {
                                                                 uint _82661 = asuint(asfloat(table_lists.Load<uint>((_82467 >> 2u) * 4 + 0)));
                                                                 uint _82662 = min(_82661, NULL_SLOT);
+                                                                ByteAddressBuffer _hb_82662 = heap_ByteAddressBuffer(_82662);
                                                                 uint _82671 = asuint(asfloat(view_shifts.Load<uint>((min((min(_82661, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                                 float _82672 = asfloat(_82653);
                                                                 precise float _82673 = 1.0f - _82672;
@@ -21708,8 +21773,8 @@ void comp_main()
                                                                 uint _82677 = _82676 + _82671;
                                                                 uint _82686 = _82502 + 24u;
                                                                 uint _82687 = _82686 + _82671;
-                                                                uint _82695 = asuint(asfloat(heap_ByteAddressBuffer(_82662).Load<uint>((min(((_82687 < _82671) ? _82686 : _82687), 2147483584u) >> 2u) * 4 + 0)));
-                                                                uint _82696 = asuint(asfloat(heap_ByteAddressBuffer(_82662).Load<uint>((min(((_82677 < _82671) ? _82676 : _82677), 2147483584u) >> 2u) * 4 + 0))) << 5u;
+                                                                uint _82695 = asuint(asfloat(_hb_82662.Load<uint>((min(((_82687 < _82671) ? _82686 : _82687), 2147483584u) >> 2u) * 4 + 0)));
+                                                                uint _82696 = asuint(asfloat(_hb_82662.Load<uint>((min(((_82677 < _82671) ? _82676 : _82677), 2147483584u) >> 2u) * 4 + 0))) << 5u;
                                                                 bool _82697 = int(0u) > int(_82695);
                                                                 uint _82846;
                                                                 uint _82847;
@@ -21788,7 +21853,7 @@ void comp_main()
                                                                 uint _82893 = _82502 + 28u;
                                                                 uint _82894 = _82893 + _82891;
                                                                 uint _82898 = min(((_82894 < _82891) ? _82893 : _82894), 2147483584u) >> 2u;
-                                                                float2 _82905 = asfloat(uint2(heap_ByteAddressBuffer(_82882).Load<uint>(_82898 * 4 + 0), heap_ByteAddressBuffer(_82882).Load<uint>((_82898 + 1u) * 4 + 0)));
+                                                                float2 _82905 = asfloat(heap_ByteAddressBuffer(_82882).Load2(_82898 * 4 + 0));
                                                                 uint _82907 = asuint(_82905.x);
                                                                 uint _82909 = asuint(_82905.y);
                                                                 uint _82915 = min(min(((_82654 << 5u) >> 5u), TITLE_LIMIT), NULL_SLOT);
@@ -21862,7 +21927,7 @@ void comp_main()
                                                     {
                                                         _83055 = 0u;
                                                     }
-                                                    bool _83057 = 3u == (23u & asuint(asfloat(heap_ByteAddressBuffer(_82473).Load<uint>((min(((_82513 < _82482) ? _82502 : _82513), 2147483584u) >> 2u) * 4 + 0))));
+                                                    bool _83057 = 3u == (23u & asuint(asfloat(_hb_82473.Load<uint>((min(((_82513 < _82482) ? _82502 : _82513), 2147483584u) >> 2u) * 4 + 0))));
                                                     _181914 = _82161;
                                                     _181919 = _82162;
                                                     _181924 = _82457;
@@ -22095,14 +22160,15 @@ void comp_main()
                                 {
                                     uint _83215 = asuint(asfloat(table_lists.Load<uint>((_109 >> 2u) * 4 + 0)));
                                     uint _83216 = min(_83215, NULL_SLOT);
+                                    ByteAddressBuffer _hb_83216 = heap_ByteAddressBuffer(_83216);
                                     uint _83225 = asuint(asfloat(view_shifts.Load<uint>((min((min(_83215, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                     uint _83248 = asuint(heap_Texture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_354 >> 2u) * 4 + 0))), NULL_SLOT)).Load(int3(uint2(_283, _284), 0u)).y);
                                     uint _83249 = 8u + _83225;
                                     uint _83257 = 12u + _83225;
-                                    precise float _83265 = asfloat(heap_ByteAddressBuffer(_83216).Load<uint>((min(((_83257 < _83225) ? 12u : _83257), 2147483584u) >> 2u) * 4 + 0)) + 1.0f;
+                                    precise float _83265 = asfloat(_hb_83216.Load<uint>((min(((_83257 < _83225) ? 12u : _83257), 2147483584u) >> 2u) * 4 + 0)) + 1.0f;
                                     precise float _83266 = _83265 - heap_Texture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_340 >> 2u) * 4 + 0))), NULL_SLOT)).Load(int3(uint2(_283, _284), 0u)).x;
                                     precise float _83270 = 1.0f / _83266;
-                                    precise float _83274 = asfloat(heap_ByteAddressBuffer(_83216).Load<uint>((min(((_83249 < _83225) ? 8u : _83249), 2147483584u) >> 2u) * 4 + 0)) * _83270;
+                                    precise float _83274 = asfloat(_hb_83216.Load<uint>((min(((_83249 < _83225) ? 8u : _83249), 2147483584u) >> 2u) * 4 + 0)) * _83270;
                                     bool _83278 = _83196 ? false : ((1u == (3u & _83248)) || ((2u == (7u & _83248)) || (1u == (1u & (_83248 >> 6u)))));
                                     bool _83279 = _83194 ? false : _83278;
                                     precise float _83288 = (-0.0f) - _83274;
@@ -22133,21 +22199,22 @@ void comp_main()
                                 {
                                     uint _83347 = asuint(asfloat(table_lists.Load<uint>((_109 >> 2u) * 4 + 0)));
                                     uint _83348 = min(_83347, NULL_SLOT);
+                                    ByteAddressBuffer _hb_83348 = heap_ByteAddressBuffer(_83348);
                                     uint _83357 = asuint(asfloat(view_shifts.Load<uint>((min((min(_83347, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                     float4 _83358 = heap_Texture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_56130 >> 2u) * 4 + 0))), NULL_SLOT)).Load(int3(uint2(_283, _284), 0u));
                                     uint _83379 = 40u + _83357;
-                                    float _83386 = asfloat(heap_ByteAddressBuffer(_83348).Load<uint>((min(((_83379 < _83357) ? 40u : _83379), 2147483584u) >> 2u) * 4 + 0));
+                                    float _83386 = asfloat(_hb_83348.Load<uint>((min(((_83379 < _83357) ? 40u : _83379), 2147483584u) >> 2u) * 4 + 0));
                                     uint _83387 = 44u + _83357;
-                                    float _83394 = asfloat(heap_ByteAddressBuffer(_83348).Load<uint>((min(((_83387 < _83357) ? 44u : _83387), 2147483584u) >> 2u) * 4 + 0));
+                                    float _83394 = asfloat(_hb_83348.Load<uint>((min(((_83387 < _83357) ? 44u : _83387), 2147483584u) >> 2u) * 4 + 0));
                                     uint _83395 = 48u + _83357;
-                                    float _83402 = asfloat(heap_ByteAddressBuffer(_83348).Load<uint>((min(((_83395 < _83357) ? 48u : _83395), 2147483584u) >> 2u) * 4 + 0));
+                                    float _83402 = asfloat(_hb_83348.Load<uint>((min(((_83395 < _83357) ? 48u : _83395), 2147483584u) >> 2u) * 4 + 0));
                                     uint _83403 = 68u + _83357;
-                                    float _83410 = asfloat(heap_ByteAddressBuffer(_83348).Load<uint>((min(((_83403 < _83357) ? 68u : _83403), 2147483584u) >> 2u) * 4 + 0));
+                                    float _83410 = asfloat(_hb_83348.Load<uint>((min(((_83403 < _83357) ? 68u : _83403), 2147483584u) >> 2u) * 4 + 0));
                                     uint _83411 = 72u + _83357;
                                     uint _83419 = 76u + _83357;
-                                    float _83426 = asfloat(heap_ByteAddressBuffer(_83348).Load<uint>((min(((_83419 < _83357) ? 76u : _83419), 2147483584u) >> 2u) * 4 + 0));
+                                    float _83426 = asfloat(_hb_83348.Load<uint>((min(((_83419 < _83357) ? 76u : _83419), 2147483584u) >> 2u) * 4 + 0));
                                     uint _83427 = 80u + _83357;
-                                    float _83434 = asfloat(heap_ByteAddressBuffer(_83348).Load<uint>((min(((_83427 < _83357) ? 80u : _83427), 2147483584u) >> 2u) * 4 + 0));
+                                    float _83434 = asfloat(_hb_83348.Load<uint>((min(((_83427 < _83357) ? 80u : _83427), 2147483584u) >> 2u) * 4 + 0));
                                     uint _83441 = asuint(heap_Texture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_354 >> 2u) * 4 + 0))), NULL_SLOT)).Load(int3(uint2(_283, _284), 0u)).y);
                                     uint _83442 = 8u + _83357;
                                     uint _83450 = 12u + _83357;
@@ -22160,7 +22227,7 @@ void comp_main()
                                     precise float _83506 = _83426 * _309;
                                     precise float _83507 = _83506 * 2.0f;
                                     precise float _83508 = _83507 + (-1.0f);
-                                    precise float _83509 = asfloat(heap_ByteAddressBuffer(_83348).Load<uint>((min(((_83450 < _83357) ? 12u : _83450), 2147483584u) >> 2u) * 4 + 0)) + 1.0f;
+                                    precise float _83509 = asfloat(_hb_83348.Load<uint>((min(((_83450 < _83357) ? 12u : _83450), 2147483584u) >> 2u) * 4 + 0)) + 1.0f;
                                     precise float _83510 = 255.0f * _83358.y;
                                     precise float _83511 = 255.0f * _83358.z;
                                     precise float _83512 = 255.0f * _83358.w;
@@ -22172,7 +22239,7 @@ void comp_main()
                                     precise float _83531 = 0.00024420025874860584735870361328125f * float((((uint(_83512) << 16u) | _83516) >> 12u) & 4095u);
                                     precise float _83532 = _83529 * 2.0f;
                                     precise float _83533 = _83532 + (-1.0f);
-                                    precise float _83536 = asfloat(heap_ByteAddressBuffer(_83348).Load<uint>((min(((_83442 < _83357) ? 8u : _83442), 2147483584u) >> 2u) * 4 + 0)) * _83527;
+                                    precise float _83536 = asfloat(_hb_83348.Load<uint>((min(((_83442 < _83357) ? 8u : _83442), 2147483584u) >> 2u) * 4 + 0)) * _83527;
                                     precise float _83537 = _83531 * 2.0f;
                                     precise float _83538 = _83537 + (-1.0f);
                                     precise float _83540 = 1.0f - abs(_83533);
@@ -22189,23 +22256,23 @@ void comp_main()
                                     precise float _83571 = _83566 * _83566;
                                     precise float _83572 = _83571 + _83567;
                                     bool _83573 = 1u == (3u & _83441);
-                                    precise float _83574 = asfloat(heap_ByteAddressBuffer(_83348).Load<uint>((min(((_83466 < _83357) ? 20u : _83466), 2147483584u) >> 2u) * 4 + 0)) * _83570;
-                                    precise float _83575 = asfloat(heap_ByteAddressBuffer(_83348).Load<uint>((min(((_83490 < _83357) ? 32u : _83490), 2147483584u) >> 2u) * 4 + 0)) * _83570;
+                                    precise float _83574 = asfloat(_hb_83348.Load<uint>((min(((_83466 < _83357) ? 20u : _83466), 2147483584u) >> 2u) * 4 + 0)) * _83570;
+                                    precise float _83575 = asfloat(_hb_83348.Load<uint>((min(((_83490 < _83357) ? 32u : _83490), 2147483584u) >> 2u) * 4 + 0)) * _83570;
                                     precise float _83576 = _83394 * _83570;
                                     precise float _83577 = _83543 * _83543;
                                     precise float _83578 = _83577 + _83572;
-                                    precise float _83579 = asfloat(heap_ByteAddressBuffer(_83348).Load<uint>((min(((_83458 < _83357) ? 16u : _83458), 2147483584u) >> 2u) * 4 + 0)) * _83508;
+                                    precise float _83579 = asfloat(_hb_83348.Load<uint>((min(((_83458 < _83357) ? 16u : _83458), 2147483584u) >> 2u) * 4 + 0)) * _83508;
                                     precise float _83580 = _83579 + _83574;
                                     precise float _83581 = _83386 * _83508;
                                     precise float _83582 = _83581 + _83576;
                                     float _83583 = rsqrt(_83578);
-                                    precise float _83584 = asfloat(heap_ByteAddressBuffer(_83348).Load<uint>((min(((_83482 < _83357) ? 28u : _83482), 2147483584u) >> 2u) * 4 + 0)) * _83508;
+                                    precise float _83584 = asfloat(_hb_83348.Load<uint>((min(((_83482 < _83357) ? 28u : _83482), 2147483584u) >> 2u) * 4 + 0)) * _83508;
                                     precise float _83585 = _83584 + _83575;
                                     precise float _83592 = (-0.0f) - _83536;
                                     float _83593 = (_317 ? false : (_319 ? false : (_321 ? false : (_322 ? false : ((1u == (1u & (_83441 >> 6u))) || ((2u == _83526) || _83573)))))) ? _83592 : _83536;
-                                    precise float _83595 = asfloat(heap_ByteAddressBuffer(_83348).Load<uint>((min(((_83474 < _83357) ? 24u : _83474), 2147483584u) >> 2u) * 4 + 0)) + _83580;
+                                    precise float _83595 = asfloat(_hb_83348.Load<uint>((min(((_83474 < _83357) ? 24u : _83474), 2147483584u) >> 2u) * 4 + 0)) + _83580;
                                     precise float _83596 = _83402 + _83582;
-                                    precise float _83598 = asfloat(heap_ByteAddressBuffer(_83348).Load<uint>((min(((_83498 < _83357) ? 36u : _83498), 2147483584u) >> 2u) * 4 + 0)) + _83585;
+                                    precise float _83598 = asfloat(_hb_83348.Load<uint>((min(((_83498 < _83357) ? 36u : _83498), 2147483584u) >> 2u) * 4 + 0)) + _83585;
                                     float _83599 = abs(_83593);
                                     precise float _83600 = _83599 * _55758;
                                     precise float _83602 = _83599 * _83596;
@@ -22279,6 +22346,7 @@ void comp_main()
                                     {
                                         uint _83748 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 288u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                         uint _83749 = min(_83748, NULL_SLOT);
+                                        ByteAddressBuffer _hb_83749 = heap_ByteAddressBuffer(_83749);
                                         uint _83758 = asuint(asfloat(view_shifts.Load<uint>((min((min(_83748, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                         uint _83759 = 580u + _83758;
                                         uint _83767 = 584u + _83758;
@@ -22286,12 +22354,13 @@ void comp_main()
                                         bool _83781 = (_83779 >> 31u) != 0u;
                                         uint _83784 = _83781 ? (_83779 << 4u) : 0u;
                                         uint _83785 = min((_83781 ? HEAP_VIEW_SLOT : _83779), NULL_SLOT);
+                                        ByteAddressBuffer _hb_83785 = heap_ByteAddressBuffer(_83785);
                                         uint _83789 = min((_83784 + 528u), 2147483584u) >> 2u;
-                                        float4 _83802 = asfloat(uint4(heap_ByteAddressBuffer(_83785).Load<uint>(_83789 * 4 + 0), heap_ByteAddressBuffer(_83785).Load<uint>((_83789 + 1u) * 4 + 0), heap_ByteAddressBuffer(_83785).Load<uint>((_83789 + 2u) * 4 + 0), heap_ByteAddressBuffer(_83785).Load<uint>((_83789 + 3u) * 4 + 0)));
+                                        float4 _83802 = asfloat(_hb_83785.Load4(_83789 * 4 + 0));
                                         uint _83809 = min((_83784 + 544u), 2147483584u) >> 2u;
-                                        float4 _83822 = asfloat(uint4(heap_ByteAddressBuffer(_83785).Load<uint>(_83809 * 4 + 0), heap_ByteAddressBuffer(_83785).Load<uint>((_83809 + 1u) * 4 + 0), heap_ByteAddressBuffer(_83785).Load<uint>((_83809 + 2u) * 4 + 0), heap_ByteAddressBuffer(_83785).Load<uint>((_83809 + 3u) * 4 + 0)));
+                                        float4 _83822 = asfloat(_hb_83785.Load4(_83809 * 4 + 0));
                                         uint _83829 = min((_83784 + 560u), 2147483584u) >> 2u;
-                                        float4 _83842 = asfloat(uint4(heap_ByteAddressBuffer(_83785).Load<uint>(_83829 * 4 + 0), heap_ByteAddressBuffer(_83785).Load<uint>((_83829 + 1u) * 4 + 0), heap_ByteAddressBuffer(_83785).Load<uint>((_83829 + 2u) * 4 + 0), heap_ByteAddressBuffer(_83785).Load<uint>((_83829 + 3u) * 4 + 0)));
+                                        float4 _83842 = asfloat(_hb_83785.Load4(_83829 * 4 + 0));
                                         precise float _83847 = _83802.x * _83611;
                                         precise float _83848 = _83822.x * _83611;
                                         precise float _83849 = _83842.x * _83611;
@@ -22343,9 +22412,9 @@ void comp_main()
                                         float _83927 = ((asuint(_83922) & 2147483647u) == 0u) ? 0.0f : max(0.0f, _83922);
                                         uint _83931 = _83916 | asuint(_83927);
                                         precise float _83936 = (-1.44269502162933349609375f) * (((_83931 & 2147483647u) == 0u) ? asfloat(_83931) : min(asfloat(_83916), _83927));
-                                        precise float _83938 = asfloat(heap_ByteAddressBuffer(_83749).Load<uint>((min(((_83767 < _83758) ? 584u : _83767), 2147483584u) >> 2u) * 4 + 0)) + exp2(_83936);
+                                        precise float _83938 = asfloat(_hb_83749.Load<uint>((min(((_83767 < _83758) ? 584u : _83767), 2147483584u) >> 2u) * 4 + 0)) + exp2(_83936);
                                         float _83939 = clamp(_83938, 0.0f, 1.0f);
-                                        precise float _83940 = asfloat(heap_ByteAddressBuffer(_83749).Load<uint>((min(((_83759 < _83758) ? 580u : _83759), 2147483584u) >> 2u) * 4 + 0)) - _83939;
+                                        precise float _83940 = asfloat(_hb_83749.Load<uint>((min(((_83759 < _83758) ? 580u : _83759), 2147483584u) >> 2u) * 4 + 0)) - _83939;
                                         precise float _83942 = asfloat(_83917) * _83940;
                                         precise float _83943 = _83942 + _83939;
                                         _83945 = asuint(_83943);
@@ -22369,8 +22438,9 @@ void comp_main()
                                         uint _83975 = asuint(asfloat(table_lists.Load<uint>((_55740 >> 2u) * 4 + 0)));
                                         bool _83977 = (_83975 >> 31u) != 0u;
                                         uint _83981 = min((_83977 ? HEAP_VIEW_SLOT : _83975), NULL_SLOT);
+                                        ByteAddressBuffer _hb_83981 = heap_ByteAddressBuffer(_83981);
                                         uint _83985 = min(((_83977 ? (_83975 << 4u) : 0u) + 176u), 2147483584u) >> 2u;
-                                        float4 _83993 = asfloat(uint4(_1127, _1127, heap_ByteAddressBuffer(_83981).Load<uint>((_83985 + 2u) * 4 + 0), heap_ByteAddressBuffer(_83981).Load<uint>((_83985 + 3u) * 4 + 0)));
+                                        float4 _83993 = asfloat(uint4(_1127, _1127, _hb_83981.Load<uint>((_83985 + 2u) * 4 + 0), _hb_83981.Load<uint>((_83985 + 3u) * 4 + 0)));
                                         float _83995 = _83993.w;
                                         precise float _83996 = _83993.z - _83995;
                                         precise float _83998 = asfloat(_83945) * _83996;
@@ -22384,8 +22454,9 @@ void comp_main()
                                         uint _84007 = asuint(asfloat(table_lists.Load<uint>((_55740 >> 2u) * 4 + 0)));
                                         bool _84009 = (_84007 >> 31u) != 0u;
                                         uint _84013 = min((_84009 ? HEAP_VIEW_SLOT : _84007), NULL_SLOT);
+                                        ByteAddressBuffer _hb_84013 = heap_ByteAddressBuffer(_84013);
                                         uint _84017 = min(((_84009 ? (_84007 << 4u) : 0u) + 192u), 2147483584u) >> 2u;
-                                        float4 _84025 = asfloat(uint4(_1127, _1127, heap_ByteAddressBuffer(_84013).Load<uint>((_84017 + 2u) * 4 + 0), heap_ByteAddressBuffer(_84013).Load<uint>((_84017 + 3u) * 4 + 0)));
+                                        float4 _84025 = asfloat(uint4(_1127, _1127, _hb_84013.Load<uint>((_84017 + 2u) * 4 + 0), _hb_84013.Load<uint>((_84017 + 3u) * 4 + 0)));
                                         float _84027 = _84025.w;
                                         precise float _84028 = _84025.z - _84027;
                                         precise float _84030 = asfloat(_83945) * _84028;
@@ -22448,10 +22519,11 @@ void comp_main()
                                     bool _84187 = (_84185 >> 31u) != 0u;
                                     uint _84190 = _84187 ? (_84185 << 4u) : 0u;
                                     uint _84191 = min((_84187 ? HEAP_VIEW_SLOT : _84185), NULL_SLOT);
+                                    ByteAddressBuffer _hb_84191 = heap_ByteAddressBuffer(_84191);
                                     uint _84195 = min((_84190 + 208u), 2147483584u) >> 2u;
-                                    float3 _84205 = asfloat(uint3(heap_ByteAddressBuffer(_84191).Load<uint>(_84195 * 4 + 0), heap_ByteAddressBuffer(_84191).Load<uint>((_84195 + 1u) * 4 + 0), heap_ByteAddressBuffer(_84191).Load<uint>((_84195 + 2u) * 4 + 0)));
+                                    float3 _84205 = asfloat(_hb_84191.Load3(_84195 * 4 + 0));
                                     uint _84211 = min((_84190 + 224u), 2147483584u) >> 2u;
-                                    float3 _84221 = asfloat(uint3(heap_ByteAddressBuffer(_84191).Load<uint>(_84211 * 4 + 0), heap_ByteAddressBuffer(_84191).Load<uint>((_84211 + 1u) * 4 + 0), heap_ByteAddressBuffer(_84191).Load<uint>((_84211 + 2u) * 4 + 0)));
+                                    float3 _84221 = asfloat(_hb_84191.Load3(_84211 * 4 + 0));
                                     float _84225 = asfloat(_84096 ? asuint(_84078) : _84076);
                                     precise float _84226 = _84225 * ((_84154 == 0.5f) ? 0.0f : sin(_84152));
                                     precise float _84227 = _84225 * ((_84154 == 0.25f) ? 0.0f : cos(_84152));
@@ -22725,7 +22797,7 @@ void comp_main()
                                     }
                                     precise float _84312 = _83410 + (-1.0f);
                                     float _84313 = float(int(_283));
-                                    precise float _84314 = asfloat(heap_ByteAddressBuffer(_83348).Load<uint>((min(((_83411 < _83357) ? 72u : _83411), 2147483584u) >> 2u) * 4 + 0)) + (-1.0f);
+                                    precise float _84314 = asfloat(_hb_83348.Load<uint>((min(((_83411 < _83357) ? 72u : _83411), 2147483584u) >> 2u) * 4 + 0)) + (-1.0f);
                                     float _84315 = float(int(_284));
                                     uint _84321 = min(asuint(asfloat(table_lists.Load<uint>((_56912 >> 2u) * 4 + 0))), NULL_SLOT);
                                     uint _84333 = uint(int(_84312));
@@ -22762,21 +22834,22 @@ void comp_main()
                                     float4 _84400 = heap_Texture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_57125 >> 2u) * 4 + 0))), NULL_SLOT)).Load(int3(uint2(_283, _284), 0u));
                                     uint _84410 = asuint(asfloat(table_lists.Load<uint>((_109 >> 2u) * 4 + 0)));
                                     uint _84411 = min(_84410, NULL_SLOT);
+                                    ByteAddressBuffer _hb_84411 = heap_ByteAddressBuffer(_84411);
                                     uint _84420 = asuint(asfloat(view_shifts.Load<uint>((min((min(_84410, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                     uint _84421 = 8u + _84420;
-                                    float _84428 = asfloat(heap_ByteAddressBuffer(_84411).Load<uint>((min(((_84421 < _84420) ? 8u : _84421), 2147483584u) >> 2u) * 4 + 0));
+                                    float _84428 = asfloat(_hb_84411.Load<uint>((min(((_84421 < _84420) ? 8u : _84421), 2147483584u) >> 2u) * 4 + 0));
                                     uint _84429 = 16u + _84420;
-                                    float _84436 = asfloat(heap_ByteAddressBuffer(_84411).Load<uint>((min(((_84429 < _84420) ? 16u : _84429), 2147483584u) >> 2u) * 4 + 0));
+                                    float _84436 = asfloat(_hb_84411.Load<uint>((min(((_84429 < _84420) ? 16u : _84429), 2147483584u) >> 2u) * 4 + 0));
                                     uint _84437 = 20u + _84420;
-                                    float _84444 = asfloat(heap_ByteAddressBuffer(_84411).Load<uint>((min(((_84437 < _84420) ? 20u : _84437), 2147483584u) >> 2u) * 4 + 0));
+                                    float _84444 = asfloat(_hb_84411.Load<uint>((min(((_84437 < _84420) ? 20u : _84437), 2147483584u) >> 2u) * 4 + 0));
                                     uint _84445 = 24u + _84420;
-                                    float _84452 = asfloat(heap_ByteAddressBuffer(_84411).Load<uint>((min(((_84445 < _84420) ? 24u : _84445), 2147483584u) >> 2u) * 4 + 0));
+                                    float _84452 = asfloat(_hb_84411.Load<uint>((min(((_84445 < _84420) ? 24u : _84445), 2147483584u) >> 2u) * 4 + 0));
                                     uint _84453 = 28u + _84420;
-                                    float _84460 = asfloat(heap_ByteAddressBuffer(_84411).Load<uint>((min(((_84453 < _84420) ? 28u : _84453), 2147483584u) >> 2u) * 4 + 0));
+                                    float _84460 = asfloat(_hb_84411.Load<uint>((min(((_84453 < _84420) ? 28u : _84453), 2147483584u) >> 2u) * 4 + 0));
                                     uint _84461 = 32u + _84420;
-                                    float _84468 = asfloat(heap_ByteAddressBuffer(_84411).Load<uint>((min(((_84461 < _84420) ? 32u : _84461), 2147483584u) >> 2u) * 4 + 0));
+                                    float _84468 = asfloat(_hb_84411.Load<uint>((min(((_84461 < _84420) ? 32u : _84461), 2147483584u) >> 2u) * 4 + 0));
                                     uint _84469 = 36u + _84420;
-                                    float _84476 = asfloat(heap_ByteAddressBuffer(_84411).Load<uint>((min(((_84469 < _84420) ? 36u : _84469), 2147483584u) >> 2u) * 4 + 0));
+                                    float _84476 = asfloat(_hb_84411.Load<uint>((min(((_84469 < _84420) ? 36u : _84469), 2147483584u) >> 2u) * 4 + 0));
                                     precise float _84477 = (-0.0f) - _84393;
                                     precise float _84478 = _83434 * _84477;
                                     precise float _84479 = _84478 + _84381;
@@ -23249,18 +23322,19 @@ void comp_main()
                                                     {
                                                         uint _84950 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 480u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                         uint _84951 = min(_84950, NULL_SLOT);
+                                                        ByteAddressBuffer _hb_84951 = heap_ByteAddressBuffer(_84951);
                                                         uint _84960 = asuint(asfloat(view_shifts.Load<uint>((min((min(_84950, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                         uint _84961 = _84923 * 32u;
                                                         uint _84962 = _84961 + _84960;
                                                         uint _84966 = min(((_84962 < _84960) ? _84961 : _84962), 2147483584u) >> 2u;
-                                                        float3 _84976 = asfloat(uint3(heap_ByteAddressBuffer(_84951).Load<uint>(_84966 * 4 + 0), heap_ByteAddressBuffer(_84951).Load<uint>((_84966 + 1u) * 4 + 0), heap_ByteAddressBuffer(_84951).Load<uint>((_84966 + 2u) * 4 + 0)));
+                                                        float3 _84976 = asfloat(_hb_84951.Load3(_84966 * 4 + 0));
                                                         float _84977 = _84976.x;
                                                         float _84978 = _84976.y;
                                                         float _84979 = _84976.z;
                                                         uint _84980 = _84961 + 12u;
                                                         uint _84981 = _84980 + _84960;
                                                         uint _84985 = min(((_84981 < _84960) ? _84980 : _84981), 2147483584u) >> 2u;
-                                                        float3 _84995 = asfloat(uint3(heap_ByteAddressBuffer(_84951).Load<uint>(_84985 * 4 + 0), heap_ByteAddressBuffer(_84951).Load<uint>((_84985 + 1u) * 4 + 0), heap_ByteAddressBuffer(_84951).Load<uint>((_84985 + 2u) * 4 + 0)));
+                                                        float3 _84995 = asfloat(_hb_84951.Load3(_84985 * 4 + 0));
                                                         float _84996 = _84995.x;
                                                         uint _84997 = asuint(_84996);
                                                         float _84998 = _84995.y;
@@ -23337,8 +23411,9 @@ void comp_main()
                                                             uint _85063 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 2112u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                             bool _85065 = (_85063 >> 31u) != 0u;
                                                             uint _85069 = min((_85065 ? HEAP_VIEW_SLOT : _85063), NULL_SLOT);
+                                                            ByteAddressBuffer _hb_85069 = heap_ByteAddressBuffer(_85069);
                                                             uint _85073 = min(((_85065 ? (_85063 << 4u) : 0u) + 48u), 2147483584u) >> 2u;
-                                                            float4 _85081 = asfloat(uint4(_1127, _1127, heap_ByteAddressBuffer(_85069).Load<uint>((_85073 + 2u) * 4 + 0), heap_ByteAddressBuffer(_85069).Load<uint>((_85073 + 3u) * 4 + 0)));
+                                                            float4 _85081 = asfloat(uint4(_1127, _1127, _hb_85069.Load<uint>((_85073 + 2u) * 4 + 0), _hb_85069.Load<uint>((_85073 + 3u) * 4 + 0)));
                                                             float _85082 = _85081.z;
                                                             float _85083 = _85081.w;
                                                             precise float _85097 = _85083 * asfloat(_84863);
@@ -23496,7 +23571,7 @@ void comp_main()
                                                         bool _85218 = (_85216 >> 31u) != 0u;
                                                         uint _85222 = min((_85218 ? HEAP_VIEW_SLOT : _85216), NULL_SLOT);
                                                         uint _85226 = min(((_85218 ? (_85216 << 4u) : 0u) + 80u), 2147483584u) >> 2u;
-                                                        float3 _85236 = asfloat(uint3(heap_ByteAddressBuffer(_85222).Load<uint>(_85226 * 4 + 0), heap_ByteAddressBuffer(_85222).Load<uint>((_85226 + 1u) * 4 + 0), heap_ByteAddressBuffer(_85222).Load<uint>((_85226 + 2u) * 4 + 0)));
+                                                        float3 _85236 = asfloat(heap_ByteAddressBuffer(_85222).Load3(_85226 * 4 + 0));
                                                         float _85238 = _85236.y;
                                                         precise float _85240 = _85201 * _85201;
                                                         precise float _85241 = _85240 + _85205;
@@ -23918,7 +23993,7 @@ void comp_main()
                                         bool _85514 = (_85512 >> 31u) != 0u;
                                         uint _85518 = min((_85514 ? HEAP_VIEW_SLOT : _85512), NULL_SLOT);
                                         uint _85522 = min(((_85514 ? (_85512 << 4u) : 0u) + 256u), 2147483584u) >> 2u;
-                                        float2 _85529 = asfloat(uint2(heap_ByteAddressBuffer(_85518).Load<uint>(_85522 * 4 + 0), heap_ByteAddressBuffer(_85518).Load<uint>((_85522 + 1u) * 4 + 0)));
+                                        float2 _85529 = asfloat(heap_ByteAddressBuffer(_85518).Load2(_85522 * 4 + 0));
                                         float _85530 = _85529.x;
                                         bool _85535 = _317 ? false : (_319 ? false : (_321 ? false : (_322 ? false : _83573)));
                                         uint _85536 = _85535 ? 0u : asuint(_85499);
@@ -23941,12 +24016,13 @@ void comp_main()
                                         {
                                             uint _85570 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 320u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                             uint _85571 = min(_85570, NULL_SLOT);
+                                            ByteAddressBuffer _hb_85571 = heap_ByteAddressBuffer(_85571);
                                             uint _85580 = asuint(asfloat(view_shifts.Load<uint>((min((min(_85570, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                             uint _85581 = 1532u + _85580;
                                             uint _85590 = 1536u + _85580;
                                             uint _85599 = 1520u + _85580;
-                                            precise float _85612 = 0.3333333432674407958984375f * float(asuint(asfloat(heap_ByteAddressBuffer(_85571).Load<uint>((min(((_85590 < _85580) ? 1536u : _85590), 2147483584u) >> 2u) * 4 + 0))) + _284);
-                                            precise float _85613 = 0.3333333432674407958984375f * float(asuint(asfloat(heap_ByteAddressBuffer(_85571).Load<uint>((min(((_85581 < _85580) ? 1532u : _85581), 2147483584u) >> 2u) * 4 + 0))) + _283);
+                                            precise float _85612 = 0.3333333432674407958984375f * float(asuint(asfloat(_hb_85571.Load<uint>((min(((_85590 < _85580) ? 1536u : _85590), 2147483584u) >> 2u) * 4 + 0))) + _284);
+                                            precise float _85613 = 0.3333333432674407958984375f * float(asuint(asfloat(_hb_85571.Load<uint>((min(((_85581 < _85580) ? 1532u : _85581), 2147483584u) >> 2u) * 4 + 0))) + _283);
                                             float _85614 = frac(_85612);
                                             float _85616 = (_85614 >= 1.0f) ? 0.999999940395355224609375f : _85614;
                                             precise float _85617 = (-0.0f) - _85612;
@@ -23959,7 +24035,7 @@ void comp_main()
                                             precise float _85637 = 3.0f * _85630;
                                             precise float _85638 = 3.0f * ((_317 ? false : (_319 ? false : (_321 ? false : (_322 ? false : (_85613 >= _85628))))) ? _85627 : _85635);
                                             precise float _85639 = _85638 + _85637;
-                                            uint _85641 = asuint(asfloat(heap_ByteAddressBuffer(_85571).Load<uint>((min(((_85599 < _85580) ? 1520u : _85599), 2147483584u) >> 2u) * 4 + 0))) + uint(int(_85639));
+                                            uint _85641 = asuint(asfloat(_hb_85571.Load<uint>((min(((_85599 < _85580) ? 1520u : _85599), 2147483584u) >> 2u) * 4 + 0))) + uint(int(_85639));
                                             uint _85646 = uint((954437177ull * uint64_t(_85641)) >> 32ull) >> 1u;
                                             uint _85649 = _85641 - ((_85646 << 3u) + _85646);
                                             bool _85650 = 0u != _85649;
@@ -24042,6 +24118,7 @@ void comp_main()
                                                 {
                                                     uint _85779 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 640u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                     uint _85780 = min(_85779, NULL_SLOT);
+                                                    ByteAddressBuffer _hb_85780 = heap_ByteAddressBuffer(_85780);
                                                     uint _85789 = asuint(asfloat(view_shifts.Load<uint>((min((min(_85779, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                     precise float _85790 = 1.0f - _85478;
                                                     float _85791 = log2(_85790);
@@ -24050,11 +24127,11 @@ void comp_main()
                                                     uint _85795 = _85794 + _85789;
                                                     uint _85803 = _85793 + 40u;
                                                     uint _85804 = _85803 + _85789;
-                                                    float _85811 = asfloat(heap_ByteAddressBuffer(_85780).Load<uint>((min(((_85804 < _85789) ? _85803 : _85804), 2147483584u) >> 2u) * 4 + 0));
+                                                    float _85811 = asfloat(_hb_85780.Load<uint>((min(((_85804 < _85789) ? _85803 : _85804), 2147483584u) >> 2u) * 4 + 0));
                                                     uint _85812 = _85793 + 44u;
                                                     uint _85813 = _85812 + _85789;
-                                                    precise float _85821 = asfloat(heap_ByteAddressBuffer(_85780).Load<uint>((min(((_85795 < _85789) ? _85794 : _85795), 2147483584u) >> 2u) * 4 + 0)) * _85791;
-                                                    precise float _85822 = asfloat(heap_ByteAddressBuffer(_85780).Load<uint>((min(((_85813 < _85789) ? _85812 : _85813), 2147483584u) >> 2u) * 4 + 0)) - _85811;
+                                                    precise float _85821 = asfloat(_hb_85780.Load<uint>((min(((_85795 < _85789) ? _85794 : _85795), 2147483584u) >> 2u) * 4 + 0)) * _85791;
+                                                    precise float _85822 = asfloat(_hb_85780.Load<uint>((min(((_85813 < _85789) ? _85812 : _85813), 2147483584u) >> 2u) * 4 + 0)) - _85811;
                                                     precise float _85824 = exp2(_85821) * _85822;
                                                     precise float _85825 = _85824 + _85811;
                                                     _85827 = asuint(_85825);
@@ -25289,6 +25366,7 @@ void comp_main()
                                                         uint _97047 = min((((_133 + 256u) >> 5u) << 2u), 2147483584u);
                                                         uint _97052 = asuint(asfloat(table_lists.Load<uint>((_97047 >> 2u) * 4 + 0)));
                                                         uint _97053 = min(_97052, NULL_SLOT);
+                                                        ByteAddressBuffer _hb_97053 = heap_ByteAddressBuffer(_97053);
                                                         uint _97062 = asuint(asfloat(view_shifts.Load<uint>((min((min(_97052, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                         uint _97071 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 320u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                         uint _97072 = min(_97071, NULL_SLOT);
@@ -25296,7 +25374,7 @@ void comp_main()
                                                         uint _97082 = _97042 * 116u;
                                                         uint _97083 = _97082 + 8u;
                                                         uint _97084 = _97083 + _97062;
-                                                        uint _97092 = asuint(asfloat(heap_ByteAddressBuffer(_97053).Load<uint>((min(((_97084 < _97062) ? _97083 : _97084), 2147483584u) >> 2u) * 4 + 0)));
+                                                        uint _97092 = asuint(asfloat(_hb_97053.Load<uint>((min(((_97084 < _97062) ? _97083 : _97084), 2147483584u) >> 2u) * 4 + 0)));
                                                         uint _97093 = _97082 + _97062;
                                                         uint _97102 = 1808u + _97081;
                                                         uint _97706;
@@ -25441,6 +25519,7 @@ void comp_main()
                                                                 {
                                                                     uint _97265 = asuint(asfloat(table_lists.Load<uint>((_97047 >> 2u) * 4 + 0)));
                                                                     uint _97266 = min(_97265, NULL_SLOT);
+                                                                    ByteAddressBuffer _hb_97266 = heap_ByteAddressBuffer(_97266);
                                                                     uint _97275 = asuint(asfloat(view_shifts.Load<uint>((min((min(_97265, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                                     float _97276 = asfloat(_97256);
                                                                     precise float _97277 = 1.0f - _97276;
@@ -25450,8 +25529,8 @@ void comp_main()
                                                                     uint _97281 = _97280 + _97275;
                                                                     uint _97290 = _97082 + 24u;
                                                                     uint _97291 = _97290 + _97275;
-                                                                    uint _97299 = asuint(asfloat(heap_ByteAddressBuffer(_97266).Load<uint>((min(((_97291 < _97275) ? _97290 : _97291), 2147483584u) >> 2u) * 4 + 0)));
-                                                                    uint _97300 = asuint(asfloat(heap_ByteAddressBuffer(_97266).Load<uint>((min(((_97281 < _97275) ? _97280 : _97281), 2147483584u) >> 2u) * 4 + 0))) << 5u;
+                                                                    uint _97299 = asuint(asfloat(_hb_97266.Load<uint>((min(((_97291 < _97275) ? _97290 : _97291), 2147483584u) >> 2u) * 4 + 0)));
+                                                                    uint _97300 = asuint(asfloat(_hb_97266.Load<uint>((min(((_97281 < _97275) ? _97280 : _97281), 2147483584u) >> 2u) * 4 + 0))) << 5u;
                                                                     bool _97301 = int(0u) > int(_97299);
                                                                     uint _97450;
                                                                     uint _97451;
@@ -25526,7 +25605,7 @@ void comp_main()
                                                                     uint _97496 = _97082 + 28u;
                                                                     uint _97497 = _97496 + _97494;
                                                                     uint _97501 = min(((_97497 < _97494) ? _97496 : _97497), 2147483584u) >> 2u;
-                                                                    float2 _97508 = asfloat(uint2(heap_ByteAddressBuffer(_97485).Load<uint>(_97501 * 4 + 0), heap_ByteAddressBuffer(_97485).Load<uint>((_97501 + 1u) * 4 + 0)));
+                                                                    float2 _97508 = asfloat(heap_ByteAddressBuffer(_97485).Load2(_97501 * 4 + 0));
                                                                     uint _97510 = asuint(_97508.x);
                                                                     uint _97512 = asuint(_97508.y);
                                                                     uint _97518 = min(min(((_97257 << 5u) >> 5u), TITLE_LIMIT), NULL_SLOT);
@@ -25677,7 +25756,7 @@ void comp_main()
                                                             _97719 = _96730;
                                                             _97720 = _97042;
                                                         }
-                                                        uint _97721 = 23u & asuint(asfloat(heap_ByteAddressBuffer(_97053).Load<uint>((min(((_97093 < _97062) ? _97082 : _97093), 2147483584u) >> 2u) * 4 + 0)));
+                                                        uint _97721 = 23u & asuint(asfloat(_hb_97053.Load<uint>((min(((_97093 < _97062) ? _97082 : _97093), 2147483584u) >> 2u) * 4 + 0)));
                                                         _181016 = _97721;
                                                         _181020 = _97706;
                                                         _181024 = _97707;
@@ -26146,7 +26225,7 @@ void comp_main()
                                                 bool _97843 = (_97841 >> 31u) != 0u;
                                                 uint _97847 = min((_97843 ? HEAP_VIEW_SLOT : _97841), NULL_SLOT);
                                                 uint _97851 = min(((_97843 ? (_97841 << 4u) : 0u) + 256u), 2147483584u) >> 2u;
-                                                float2 _97858 = asfloat(uint2(heap_ByteAddressBuffer(_97847).Load<uint>(_97851 * 4 + 0), heap_ByteAddressBuffer(_97847).Load<uint>((_97851 + 1u) * 4 + 0)));
+                                                float2 _97858 = asfloat(heap_ByteAddressBuffer(_97847).Load2(_97851 * 4 + 0));
                                                 float _97859 = _97858.x;
                                                 bool _97864 = _317 ? false : (_319 ? false : (_321 ? false : (_322 ? false : _83573)));
                                                 uint _97865 = _97864 ? 0u : asuint(_97827);
@@ -26172,12 +26251,13 @@ void comp_main()
                                                 {
                                                     uint _97902 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 320u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                     uint _97903 = min(_97902, NULL_SLOT);
+                                                    ByteAddressBuffer _hb_97903 = heap_ByteAddressBuffer(_97903);
                                                     uint _97912 = asuint(asfloat(view_shifts.Load<uint>((min((min(_97902, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                     uint _97913 = 1532u + _97912;
                                                     uint _97922 = 1536u + _97912;
                                                     uint _97931 = 1520u + _97912;
-                                                    precise float _97944 = 0.3333333432674407958984375f * float(asuint(asfloat(heap_ByteAddressBuffer(_97903).Load<uint>((min(((_97922 < _97912) ? 1536u : _97922), 2147483584u) >> 2u) * 4 + 0))) + _284);
-                                                    precise float _97945 = 0.3333333432674407958984375f * float(asuint(asfloat(heap_ByteAddressBuffer(_97903).Load<uint>((min(((_97913 < _97912) ? 1532u : _97913), 2147483584u) >> 2u) * 4 + 0))) + _283);
+                                                    precise float _97944 = 0.3333333432674407958984375f * float(asuint(asfloat(_hb_97903.Load<uint>((min(((_97922 < _97912) ? 1536u : _97922), 2147483584u) >> 2u) * 4 + 0))) + _284);
+                                                    precise float _97945 = 0.3333333432674407958984375f * float(asuint(asfloat(_hb_97903.Load<uint>((min(((_97913 < _97912) ? 1532u : _97913), 2147483584u) >> 2u) * 4 + 0))) + _283);
                                                     float _97946 = frac(_97944);
                                                     float _97948 = (_97946 >= 1.0f) ? 0.999999940395355224609375f : _97946;
                                                     precise float _97949 = (-0.0f) - _97944;
@@ -26190,7 +26270,7 @@ void comp_main()
                                                     precise float _97969 = 3.0f * _97962;
                                                     precise float _97970 = 3.0f * ((_317 ? false : (_319 ? false : (_321 ? false : (_322 ? false : (_97945 >= _97960))))) ? _97959 : _97967);
                                                     precise float _97971 = _97970 + _97969;
-                                                    uint _97973 = asuint(asfloat(heap_ByteAddressBuffer(_97903).Load<uint>((min(((_97931 < _97912) ? 1520u : _97931), 2147483584u) >> 2u) * 4 + 0))) + uint(int(_97971));
+                                                    uint _97973 = asuint(asfloat(_hb_97903.Load<uint>((min(((_97931 < _97912) ? 1520u : _97931), 2147483584u) >> 2u) * 4 + 0))) + uint(int(_97971));
                                                     uint _97978 = uint((954437177ull * uint64_t(_97973)) >> 32ull) >> 1u;
                                                     uint _97981 = _97973 - ((_97978 << 3u) + _97978);
                                                     bool _97982 = 0u != _97981;
@@ -26263,6 +26343,7 @@ void comp_main()
                                                         {
                                                             uint _98109 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 640u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                             uint _98110 = min(_98109, NULL_SLOT);
+                                                            ByteAddressBuffer _hb_98110 = heap_ByteAddressBuffer(_98110);
                                                             uint _98119 = asuint(asfloat(view_shifts.Load<uint>((min((min(_98109, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                             precise float _98120 = 1.0f - _97780;
                                                             uint _98122 = _97767 * 48u;
@@ -26270,11 +26351,11 @@ void comp_main()
                                                             uint _98124 = _98123 + _98119;
                                                             uint _98132 = _98122 + 40u;
                                                             uint _98133 = _98132 + _98119;
-                                                            float _98140 = asfloat(heap_ByteAddressBuffer(_98110).Load<uint>((min(((_98133 < _98119) ? _98132 : _98133), 2147483584u) >> 2u) * 4 + 0));
+                                                            float _98140 = asfloat(_hb_98110.Load<uint>((min(((_98133 < _98119) ? _98132 : _98133), 2147483584u) >> 2u) * 4 + 0));
                                                             uint _98141 = _98122 + 44u;
                                                             uint _98142 = _98141 + _98119;
-                                                            precise float _98150 = asfloat(heap_ByteAddressBuffer(_98110).Load<uint>((min(((_98124 < _98119) ? _98123 : _98124), 2147483584u) >> 2u) * 4 + 0)) * log2(_98120);
-                                                            precise float _98151 = asfloat(heap_ByteAddressBuffer(_98110).Load<uint>((min(((_98142 < _98119) ? _98141 : _98142), 2147483584u) >> 2u) * 4 + 0)) - _98140;
+                                                            precise float _98150 = asfloat(_hb_98110.Load<uint>((min(((_98124 < _98119) ? _98123 : _98124), 2147483584u) >> 2u) * 4 + 0)) * log2(_98120);
+                                                            precise float _98151 = asfloat(_hb_98110.Load<uint>((min(((_98142 < _98119) ? _98141 : _98142), 2147483584u) >> 2u) * 4 + 0)) - _98140;
                                                             precise float _98153 = exp2(_98150) * _98151;
                                                             precise float _98154 = _98153 + _98140;
                                                             _98156 = asuint(_98154);
@@ -27136,6 +27217,7 @@ void comp_main()
                                                                 uint _108841 = min((((_133 + 256u) >> 5u) << 2u), 2147483584u);
                                                                 uint _108846 = asuint(asfloat(table_lists.Load<uint>((_108841 >> 2u) * 4 + 0)));
                                                                 uint _108847 = min(_108846, NULL_SLOT);
+                                                                ByteAddressBuffer _hb_108847 = heap_ByteAddressBuffer(_108847);
                                                                 uint _108856 = asuint(asfloat(view_shifts.Load<uint>((min((min(_108846, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                                 uint _108865 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 320u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                                 uint _108866 = min(_108865, NULL_SLOT);
@@ -27146,7 +27228,7 @@ void comp_main()
                                                                 uint _108887 = _108876 + _108856;
                                                                 uint _108896 = 1808u + _108875;
                                                                 uint _109488;
-                                                                if (asuint(asfloat(heap_ByteAddressBuffer(_108866).Load<uint>((min(((_108896 < _108875) ? 1808u : _108896), 2147483584u) >> 2u) * 4 + 0))) == asuint(asfloat(heap_ByteAddressBuffer(_108847).Load<uint>((min(((_108878 < _108856) ? _108877 : _108878), 2147483584u) >> 2u) * 4 + 0))))
+                                                                if (asuint(asfloat(heap_ByteAddressBuffer(_108866).Load<uint>((min(((_108896 < _108875) ? 1808u : _108896), 2147483584u) >> 2u) * 4 + 0))) == asuint(asfloat(_hb_108847.Load<uint>((min(((_108878 < _108856) ? _108877 : _108878), 2147483584u) >> 2u) * 4 + 0))))
                                                                 {
                                                                     uint _108910 = asuint(asfloat(table_lists.Load<uint>((_108841 >> 2u) * 4 + 0)));
                                                                     uint _108911 = min(_108910, NULL_SLOT);
@@ -27223,6 +27305,7 @@ void comp_main()
                                                                         {
                                                                             uint _109056 = asuint(asfloat(table_lists.Load<uint>((_108841 >> 2u) * 4 + 0)));
                                                                             uint _109057 = min(_109056, NULL_SLOT);
+                                                                            ByteAddressBuffer _hb_109057 = heap_ByteAddressBuffer(_109057);
                                                                             uint _109066 = asuint(asfloat(view_shifts.Load<uint>((min((min(_109056, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                                             float _109067 = asfloat(_109049);
                                                                             precise float _109068 = 1.0f - _109067;
@@ -27232,8 +27315,8 @@ void comp_main()
                                                                             uint _109072 = _109071 + _109066;
                                                                             uint _109081 = _108876 + 24u;
                                                                             uint _109082 = _109081 + _109066;
-                                                                            uint _109090 = asuint(asfloat(heap_ByteAddressBuffer(_109057).Load<uint>((min(((_109082 < _109066) ? _109081 : _109082), 2147483584u) >> 2u) * 4 + 0)));
-                                                                            uint _109091 = asuint(asfloat(heap_ByteAddressBuffer(_109057).Load<uint>((min(((_109072 < _109066) ? _109071 : _109072), 2147483584u) >> 2u) * 4 + 0))) << 5u;
+                                                                            uint _109090 = asuint(asfloat(_hb_109057.Load<uint>((min(((_109082 < _109066) ? _109081 : _109082), 2147483584u) >> 2u) * 4 + 0)));
+                                                                            uint _109091 = asuint(asfloat(_hb_109057.Load<uint>((min(((_109072 < _109066) ? _109071 : _109072), 2147483584u) >> 2u) * 4 + 0))) << 5u;
                                                                             bool _109092 = int(0u) > int(_109090);
                                                                             uint _109241;
                                                                             uint _109242;
@@ -27308,7 +27391,7 @@ void comp_main()
                                                                             uint _109287 = _108876 + 28u;
                                                                             uint _109288 = _109287 + _109285;
                                                                             uint _109292 = min(((_109288 < _109285) ? _109287 : _109288), 2147483584u) >> 2u;
-                                                                            float2 _109299 = asfloat(uint2(heap_ByteAddressBuffer(_109276).Load<uint>(_109292 * 4 + 0), heap_ByteAddressBuffer(_109276).Load<uint>((_109292 + 1u) * 4 + 0)));
+                                                                            float2 _109299 = asfloat(heap_ByteAddressBuffer(_109276).Load2(_109292 * 4 + 0));
                                                                             uint _109301 = asuint(_109299.x);
                                                                             uint _109303 = asuint(_109299.y);
                                                                             uint _109309 = min(min(((_109050 << 5u) >> 5u), TITLE_LIMIT), NULL_SLOT);
@@ -27378,7 +27461,7 @@ void comp_main()
                                                                 {
                                                                     _109488 = 0u;
                                                                 }
-                                                                uint _109489 = 23u & asuint(asfloat(heap_ByteAddressBuffer(_108847).Load<uint>((min(((_108887 < _108856) ? _108876 : _108887), 2147483584u) >> 2u) * 4 + 0)));
+                                                                uint _109489 = 23u & asuint(asfloat(_hb_108847.Load<uint>((min(((_108887 < _108856) ? _108876 : _108887), 2147483584u) >> 2u) * 4 + 0)));
                                                                 _180506 = _109489;
                                                                 _180511 = _109488;
                                                                 _180516 = _108831;
@@ -27558,6 +27641,7 @@ void comp_main()
                                 {
                                     uint _109558 = asuint(asfloat(table_lists.Load<uint>((_109 >> 2u) * 4 + 0)));
                                     uint _109559 = min(_109558, NULL_SLOT);
+                                    ByteAddressBuffer _hb_109559 = heap_ByteAddressBuffer(_109559);
                                     uint _109568 = asuint(asfloat(view_shifts.Load<uint>((min((min(_109558, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                     float4 _109569 = heap_Texture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_56130 >> 2u) * 4 + 0))), NULL_SLOT)).Load(int3(uint2(_490, _491), 0u));
                                     float _109571 = _109569.y;
@@ -27565,19 +27649,19 @@ void comp_main()
                                     float _109573 = _109569.w;
                                     uint _109574 = 28u + _109568;
                                     uint _109578 = min(((_109574 < _109568) ? 28u : _109574), 2147483584u) >> 2u;
-                                    float3 _109588 = asfloat(uint3(heap_ByteAddressBuffer(_109559).Load<uint>(_109578 * 4 + 0), heap_ByteAddressBuffer(_109559).Load<uint>((_109578 + 1u) * 4 + 0), heap_ByteAddressBuffer(_109559).Load<uint>((_109578 + 2u) * 4 + 0)));
+                                    float3 _109588 = asfloat(_hb_109559.Load3(_109578 * 4 + 0));
                                     float _109589 = _109588.x;
                                     float _109590 = _109588.y;
                                     float _109591 = _109588.z;
                                     uint _109600 = 16u + _109568;
                                     uint _109604 = min(((_109600 < _109568) ? 16u : _109600), 2147483584u) >> 2u;
-                                    float3 _109614 = asfloat(uint3(heap_ByteAddressBuffer(_109559).Load<uint>(_109604 * 4 + 0), heap_ByteAddressBuffer(_109559).Load<uint>((_109604 + 1u) * 4 + 0), heap_ByteAddressBuffer(_109559).Load<uint>((_109604 + 2u) * 4 + 0)));
+                                    float3 _109614 = asfloat(_hb_109559.Load3(_109604 * 4 + 0));
                                     float _109615 = _109614.x;
                                     float _109616 = _109614.y;
                                     float _109617 = _109614.z;
                                     uint _109618 = 40u + _109568;
                                     uint _109622 = min(((_109618 < _109568) ? 40u : _109618), 2147483584u) >> 2u;
-                                    float3 _109632 = asfloat(uint3(heap_ByteAddressBuffer(_109559).Load<uint>(_109622 * 4 + 0), heap_ByteAddressBuffer(_109559).Load<uint>((_109622 + 1u) * 4 + 0), heap_ByteAddressBuffer(_109559).Load<uint>((_109622 + 2u) * 4 + 0)));
+                                    float3 _109632 = asfloat(_hb_109559.Load3(_109622 * 4 + 0));
                                     float _109633 = _109632.x;
                                     float _109634 = _109632.y;
                                     float _109635 = _109632.z;
@@ -27637,22 +27721,24 @@ void comp_main()
                                     {
                                         uint _109809 = asuint(asfloat(table_lists.Load<uint>((min(((_101 >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                         uint _109810 = min(_109809, NULL_SLOT);
+                                        ByteAddressBuffer _hb_109810 = heap_ByteAddressBuffer(_109810);
                                         uint _109819 = asuint(asfloat(view_shifts.Load<uint>((min((min(_109809, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                         uint _109824 = asuint(asfloat(table_lists.Load<uint>((_109 >> 2u) * 4 + 0)));
                                         uint _109825 = min(_109824, NULL_SLOT);
+                                        ByteAddressBuffer _hb_109825 = heap_ByteAddressBuffer(_109825);
                                         uint _109834 = asuint(asfloat(view_shifts.Load<uint>((min((min(_109824, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                         float4 _109835 = heap_Texture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((min((((_101 + 288u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), NULL_SLOT)).Load(int3(uint2(_490, _491), 0u));
                                         uint _109839 = 272u + _109819;
                                         uint _109847 = 276u + _109819;
                                         uint _109855 = 280u + _109819;
                                         uint _109863 = 68u + _109834;
-                                        float _109870 = asfloat(heap_ByteAddressBuffer(_109825).Load<uint>((min(((_109863 < _109834) ? 68u : _109863), 2147483584u) >> 2u) * 4 + 0));
+                                        float _109870 = asfloat(_hb_109825.Load<uint>((min(((_109863 < _109834) ? 68u : _109863), 2147483584u) >> 2u) * 4 + 0));
                                         uint _109871 = 72u + _109834;
-                                        float _109878 = asfloat(heap_ByteAddressBuffer(_109825).Load<uint>((min(((_109871 < _109834) ? 72u : _109871), 2147483584u) >> 2u) * 4 + 0));
+                                        float _109878 = asfloat(_hb_109825.Load<uint>((min(((_109871 < _109834) ? 72u : _109871), 2147483584u) >> 2u) * 4 + 0));
                                         uint _109879 = 76u + _109834;
-                                        float _109886 = asfloat(heap_ByteAddressBuffer(_109825).Load<uint>((min(((_109879 < _109834) ? 76u : _109879), 2147483584u) >> 2u) * 4 + 0));
+                                        float _109886 = asfloat(_hb_109825.Load<uint>((min(((_109879 < _109834) ? 76u : _109879), 2147483584u) >> 2u) * 4 + 0));
                                         uint _109887 = 80u + _109834;
-                                        float _109894 = asfloat(heap_ByteAddressBuffer(_109825).Load<uint>((min(((_109887 < _109834) ? 80u : _109887), 2147483584u) >> 2u) * 4 + 0));
+                                        float _109894 = asfloat(_hb_109825.Load<uint>((min(((_109887 < _109834) ? 80u : _109887), 2147483584u) >> 2u) * 4 + 0));
                                         precise float _109895 = 1.0f / _109870;
                                         precise float _109896 = 1.0f / _109878;
                                         precise float _109897 = _109835.x + _55693;
@@ -27749,14 +27835,15 @@ void comp_main()
                                             bool _110095 = (_110093 >> 31u) != 0u;
                                             uint _110098 = _110095 ? (_110093 << 4u) : 0u;
                                             uint _110099 = min((_110095 ? HEAP_VIEW_SLOT : _110093), NULL_SLOT);
+                                            ByteAddressBuffer _hb_110099 = heap_ByteAddressBuffer(_110099);
                                             uint _110102 = min(_110098, 2147483584u) >> 2u;
-                                            float3 _110112 = asfloat(uint3(heap_ByteAddressBuffer(_110099).Load<uint>(_110102 * 4 + 0), heap_ByteAddressBuffer(_110099).Load<uint>((_110102 + 1u) * 4 + 0), heap_ByteAddressBuffer(_110099).Load<uint>((_110102 + 2u) * 4 + 0)));
+                                            float3 _110112 = asfloat(_hb_110099.Load3(_110102 * 4 + 0));
                                             uint _110118 = min((_110098 + 16u), 2147483584u) >> 2u;
-                                            float3 _110128 = asfloat(uint3(heap_ByteAddressBuffer(_110099).Load<uint>(_110118 * 4 + 0), heap_ByteAddressBuffer(_110099).Load<uint>((_110118 + 1u) * 4 + 0), heap_ByteAddressBuffer(_110099).Load<uint>((_110118 + 2u) * 4 + 0)));
+                                            float3 _110128 = asfloat(_hb_110099.Load3(_110118 * 4 + 0));
                                             uint _110134 = min((_110098 + 32u), 2147483584u) >> 2u;
-                                            float3 _110144 = asfloat(uint3(heap_ByteAddressBuffer(_110099).Load<uint>(_110134 * 4 + 0), heap_ByteAddressBuffer(_110099).Load<uint>((_110134 + 1u) * 4 + 0), heap_ByteAddressBuffer(_110099).Load<uint>((_110134 + 2u) * 4 + 0)));
+                                            float3 _110144 = asfloat(_hb_110099.Load3(_110134 * 4 + 0));
                                             uint _110150 = min((_110098 + 48u), 2147483584u) >> 2u;
-                                            float3 _110160 = asfloat(uint3(heap_ByteAddressBuffer(_110099).Load<uint>(_110150 * 4 + 0), heap_ByteAddressBuffer(_110099).Load<uint>((_110150 + 1u) * 4 + 0), heap_ByteAddressBuffer(_110099).Load<uint>((_110150 + 2u) * 4 + 0)));
+                                            float3 _110160 = asfloat(_hb_110099.Load3(_110150 * 4 + 0));
                                             float _110161 = _110160.x;
                                             float _110162 = _110160.y;
                                             float _110163 = _110160.z;
@@ -27813,7 +27900,7 @@ void comp_main()
                                             precise float _110268 = _110162 + mad(_110088, _56284, _110254);
                                             precise float _110269 = _110161 + mad(_110087, _56284, _110250);
                                             precise float _110270 = _110161 + mad(_110087, _56284, _110252);
-                                            precise float _110271 = (-0.0f) - asfloat(heap_ByteAddressBuffer(_109810).Load<uint>((min(((_109847 < _109819) ? 276u : _109847), 2147483584u) >> 2u) * 4 + 0));
+                                            precise float _110271 = (-0.0f) - asfloat(_hb_109810.Load<uint>((min(((_109847 < _109819) ? 276u : _109847), 2147483584u) >> 2u) * 4 + 0));
                                             precise float _110272 = _110271 * _110258;
                                             bool _110273 = _110271 == 0.0f;
                                             bool _110274 = _110258 == 0.0f;
@@ -27831,9 +27918,9 @@ void comp_main()
                                             precise float _110295 = _110271 * _110268;
                                             bool _110296 = _110268 == 0.0f;
                                             precise float _110299 = _110268 * _110268;
-                                            precise float _110301 = (-0.0f) - asfloat(heap_ByteAddressBuffer(_109810).Load<uint>((min(((_109839 < _109819) ? 272u : _109839), 2147483584u) >> 2u) * 4 + 0));
+                                            precise float _110301 = (-0.0f) - asfloat(_hb_109810.Load<uint>((min(((_109839 < _109819) ? 272u : _109839), 2147483584u) >> 2u) * 4 + 0));
                                             precise float _110304 = _110163 + mad(_110086, _56284, _110264);
-                                            precise float _110311 = (-0.0f) - asfloat(heap_ByteAddressBuffer(_109810).Load<uint>((min(((_109855 < _109819) ? 280u : _109855), 2147483584u) >> 2u) * 4 + 0));
+                                            precise float _110311 = (-0.0f) - asfloat(_hb_109810.Load<uint>((min(((_109855 < _109819) ? 280u : _109855), 2147483584u) >> 2u) * 4 + 0));
                                             float _110312 = mad(_110311, _110287, mad(_110301, _110269, (_110273 || _110274) ? 0.0f : _110272));
                                             float _110314 = mad(_110311, _110304, mad(_110301, _110284, (_110273 || _110281) ? 0.0f : _110280));
                                             float _110316 = mad(_110311, _110267, mad(_110301, _110292, (_110273 || _110289) ? 0.0f : _110288));
@@ -28069,9 +28156,11 @@ void comp_main()
                         {
                             uint _110737 = asuint(asfloat(table_lists.Load<uint>((_109 >> 2u) * 4 + 0)));
                             uint _110738 = min(_110737, NULL_SLOT);
+                            ByteAddressBuffer _hb_110738 = heap_ByteAddressBuffer(_110738);
                             uint _110747 = asuint(asfloat(view_shifts.Load<uint>((min((min(_110737, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                             uint _110767 = asuint(asfloat(table_lists.Load<uint>((min(((_101 >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                             uint _110768 = min(_110767, NULL_SLOT);
+                            ByteAddressBuffer _hb_110768 = heap_ByteAddressBuffer(_110768);
                             uint _110777 = asuint(asfloat(view_shifts.Load<uint>((min((min(_110767, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                             precise float _110778 = 1.0f - _110730;
                             precise float _110779 = _315 * (-2.0f);
@@ -28098,41 +28187,42 @@ void comp_main()
                             bool _110874 = (_110872 >> 31u) != 0u;
                             uint _110877 = _110874 ? (_110872 << 4u) : 0u;
                             uint _110878 = min((_110874 ? HEAP_VIEW_SLOT : _110872), NULL_SLOT);
+                            ByteAddressBuffer _hb_110878 = heap_ByteAddressBuffer(_110878);
                             uint _110881 = min(_110877, 2147483584u) >> 2u;
-                            float3 _110891 = asfloat(uint3(heap_ByteAddressBuffer(_110878).Load<uint>(_110881 * 4 + 0), heap_ByteAddressBuffer(_110878).Load<uint>((_110881 + 1u) * 4 + 0), heap_ByteAddressBuffer(_110878).Load<uint>((_110881 + 2u) * 4 + 0)));
+                            float3 _110891 = asfloat(_hb_110878.Load3(_110881 * 4 + 0));
                             uint _110897 = min((_110877 + 16u), 2147483584u) >> 2u;
-                            float3 _110907 = asfloat(uint3(heap_ByteAddressBuffer(_110878).Load<uint>(_110897 * 4 + 0), heap_ByteAddressBuffer(_110878).Load<uint>((_110897 + 1u) * 4 + 0), heap_ByteAddressBuffer(_110878).Load<uint>((_110897 + 2u) * 4 + 0)));
+                            float3 _110907 = asfloat(_hb_110878.Load3(_110897 * 4 + 0));
                             uint _110913 = min((_110877 + 32u), 2147483584u) >> 2u;
-                            float3 _110923 = asfloat(uint3(heap_ByteAddressBuffer(_110878).Load<uint>(_110913 * 4 + 0), heap_ByteAddressBuffer(_110878).Load<uint>((_110913 + 1u) * 4 + 0), heap_ByteAddressBuffer(_110878).Load<uint>((_110913 + 2u) * 4 + 0)));
+                            float3 _110923 = asfloat(_hb_110878.Load3(_110913 * 4 + 0));
                             uint _110929 = min((_110877 + 48u), 2147483584u) >> 2u;
-                            float3 _110939 = asfloat(uint3(heap_ByteAddressBuffer(_110878).Load<uint>(_110929 * 4 + 0), heap_ByteAddressBuffer(_110878).Load<uint>((_110929 + 1u) * 4 + 0), heap_ByteAddressBuffer(_110878).Load<uint>((_110929 + 2u) * 4 + 0)));
+                            float3 _110939 = asfloat(_hb_110878.Load3(_110929 * 4 + 0));
                             uint _110943 = 44u + _110747;
                             uint _110951 = 48u + _110747;
                             uint _110959 = 272u + _110777;
                             uint _110967 = 276u + _110777;
                             uint _110975 = 280u + _110777;
-                            precise float _110983 = asfloat(heap_ByteAddressBuffer(_110738).Load<uint>((min(((_110793 < _110747) ? 20u : _110793), 2147483584u) >> 2u) * 4 + 0)) * _110780;
-                            precise float _110984 = asfloat(heap_ByteAddressBuffer(_110738).Load<uint>((min(((_110844 < _110747) ? 32u : _110844), 2147483584u) >> 2u) * 4 + 0)) * _110780;
-                            precise float _110985 = asfloat(heap_ByteAddressBuffer(_110738).Load<uint>((min(((_110785 < _110747) ? 16u : _110785), 2147483584u) >> 2u) * 4 + 0)) * _110782;
+                            precise float _110983 = asfloat(_hb_110738.Load<uint>((min(((_110793 < _110747) ? 20u : _110793), 2147483584u) >> 2u) * 4 + 0)) * _110780;
+                            precise float _110984 = asfloat(_hb_110738.Load<uint>((min(((_110844 < _110747) ? 32u : _110844), 2147483584u) >> 2u) * 4 + 0)) * _110780;
+                            precise float _110985 = asfloat(_hb_110738.Load<uint>((min(((_110785 < _110747) ? 16u : _110785), 2147483584u) >> 2u) * 4 + 0)) * _110782;
                             precise float _110986 = _110985 + _110983;
                             precise float _110987 = _110907.y * _110778;
                             precise float _110988 = _110891.y * _110778;
                             precise float _110989 = _110923.y * _110778;
-                            precise float _110990 = asfloat(heap_ByteAddressBuffer(_110738).Load<uint>((min(((_110809 < _110747) ? 28u : _110809), 2147483584u) >> 2u) * 4 + 0)) * _110782;
+                            precise float _110990 = asfloat(_hb_110738.Load<uint>((min(((_110809 < _110747) ? 28u : _110809), 2147483584u) >> 2u) * 4 + 0)) * _110782;
                             precise float _110991 = _110990 + _110984;
-                            precise float _110992 = asfloat(heap_ByteAddressBuffer(_110738).Load<uint>((min(((_110943 < _110747) ? 44u : _110943), 2147483584u) >> 2u) * 4 + 0)) * _110780;
+                            precise float _110992 = asfloat(_hb_110738.Load<uint>((min(((_110943 < _110747) ? 44u : _110943), 2147483584u) >> 2u) * 4 + 0)) * _110780;
                             precise float _110993 = _110907.x * _110723;
                             precise float _110994 = _110993 + _110987;
                             precise float _110995 = _110891.x * _110723;
                             precise float _110996 = _110995 + _110988;
                             precise float _110997 = _110923.x * _110723;
                             precise float _110998 = _110997 + _110989;
-                            precise float _110999 = asfloat(heap_ByteAddressBuffer(_110738).Load<uint>((min(((_110852 < _110747) ? 36u : _110852), 2147483584u) >> 2u) * 4 + 0)) + _110991;
-                            precise float _111000 = asfloat(heap_ByteAddressBuffer(_110738).Load<uint>((min(((_110860 < _110747) ? 40u : _110860), 2147483584u) >> 2u) * 4 + 0)) * _110782;
+                            precise float _110999 = asfloat(_hb_110738.Load<uint>((min(((_110852 < _110747) ? 36u : _110852), 2147483584u) >> 2u) * 4 + 0)) + _110991;
+                            precise float _111000 = asfloat(_hb_110738.Load<uint>((min(((_110860 < _110747) ? 40u : _110860), 2147483584u) >> 2u) * 4 + 0)) * _110782;
                             precise float _111001 = _111000 + _110992;
                             precise float _111002 = _110907.z + _110994;
                             precise float _111003 = _110891.z + _110996;
-                            precise float _111004 = asfloat(heap_ByteAddressBuffer(_110738).Load<uint>((min(((_110801 < _110747) ? 24u : _110801), 2147483584u) >> 2u) * 4 + 0)) + _110986;
+                            precise float _111004 = asfloat(_hb_110738.Load<uint>((min(((_110801 < _110747) ? 24u : _110801), 2147483584u) >> 2u) * 4 + 0)) + _110986;
                             precise float _111005 = _110923.z + _110998;
                             float _111006 = abs(heap_Texture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((min((((_101 + 256u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), NULL_SLOT)).SampleGrad(_65, float2(_110717, _110720), float2(_110834, _110836), float2(_110835, _110837)).x);
                             precise float _111007 = _111006 * _111002;
@@ -28144,17 +28234,17 @@ void comp_main()
                             precise float _111013 = (-0.0f) - _111008;
                             precise float _111014 = _110783 * _111004;
                             precise float _111015 = _111014 + _111013;
-                            precise float _111016 = asfloat(heap_ByteAddressBuffer(_110738).Load<uint>((min(((_110951 < _110747) ? 48u : _110951), 2147483584u) >> 2u) * 4 + 0)) + _111001;
+                            precise float _111016 = asfloat(_hb_110738.Load<uint>((min(((_110951 < _110747) ? 48u : _110951), 2147483584u) >> 2u) * 4 + 0)) + _111001;
                             precise float _111017 = 1.0f / _275;
                             precise float _111018 = _110939.y + _111012;
                             precise float _111019 = _110939.x + _111015;
                             precise float _111020 = (-0.0f) - _111009;
                             precise float _111021 = _110783 * _111016;
                             precise float _111022 = _111021 + _111020;
-                            precise float _111023 = asfloat(heap_ByteAddressBuffer(_110768).Load<uint>((min(((_110967 < _110777) ? 276u : _110967), 2147483584u) >> 2u) * 4 + 0)) * _111018;
+                            precise float _111023 = asfloat(_hb_110768.Load<uint>((min(((_110967 < _110777) ? 276u : _110967), 2147483584u) >> 2u) * 4 + 0)) * _111018;
                             precise float _111024 = _111018 * _111018;
                             precise float _111025 = _110939.z + _111022;
-                            precise float _111026 = (-0.0f) - asfloat(heap_ByteAddressBuffer(_110768).Load<uint>((min(((_110959 < _110777) ? 272u : _110959), 2147483584u) >> 2u) * 4 + 0));
+                            precise float _111026 = (-0.0f) - asfloat(_hb_110768.Load<uint>((min(((_110959 < _110777) ? 272u : _110959), 2147483584u) >> 2u) * 4 + 0));
                             precise float _111027 = (-0.0f) - _111023;
                             precise float _111028 = _111019 * _111026;
                             precise float _111029 = _111028 + _111027;
@@ -28162,7 +28252,7 @@ void comp_main()
                             precise float _111031 = _111030 + _111024;
                             precise float _111032 = _385 * _110784;
                             precise float _111033 = (-0.0f) - _111025;
-                            precise float _111034 = asfloat(heap_ByteAddressBuffer(_110768).Load<uint>((min(((_110975 < _110777) ? 280u : _110975), 2147483584u) >> 2u) * 4 + 0)) * _111033;
+                            precise float _111034 = asfloat(_hb_110768.Load<uint>((min(((_110975 < _110777) ? 280u : _110975), 2147483584u) >> 2u) * 4 + 0)) * _111033;
                             precise float _111035 = _111034 + _111029;
                             precise float _111036 = _111025 * _111025;
                             precise float _111037 = _111036 + _111031;
@@ -28183,6 +28273,7 @@ void comp_main()
                     uint _111068 = min((((_133 + 1664u) >> 5u) << 2u), 2147483584u);
                     uint _111081 = asuint(asfloat(table_lists.Load<uint>((_109 >> 2u) * 4 + 0)));
                     uint _111082 = min(_111081, NULL_SLOT);
+                    ByteAddressBuffer _hb_111082 = heap_ByteAddressBuffer(_111082);
                     uint _111091 = asuint(asfloat(view_shifts.Load<uint>((min((min(_111081, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                     precise float _111092 = _315 * (-2.0f);
                     precise float _111093 = _111092 + 1.0f;
@@ -28190,11 +28281,11 @@ void comp_main()
                     precise float _111095 = _111094 + (-1.0f);
                     float4 _111096 = heap_Texture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_111068 >> 2u) * 4 + 0))), NULL_SLOT)).Load(int3(uint2(_283, _284), 0u));
                     uint _111101 = 40u + _111091;
-                    float _111108 = asfloat(heap_ByteAddressBuffer(_111082).Load<uint>((min(((_111101 < _111091) ? 40u : _111101), 2147483584u) >> 2u) * 4 + 0));
+                    float _111108 = asfloat(_hb_111082.Load<uint>((min(((_111101 < _111091) ? 40u : _111101), 2147483584u) >> 2u) * 4 + 0));
                     uint _111109 = 44u + _111091;
-                    float _111116 = asfloat(heap_ByteAddressBuffer(_111082).Load<uint>((min(((_111109 < _111091) ? 44u : _111109), 2147483584u) >> 2u) * 4 + 0));
+                    float _111116 = asfloat(_hb_111082.Load<uint>((min(((_111109 < _111091) ? 44u : _111109), 2147483584u) >> 2u) * 4 + 0));
                     uint _111117 = 48u + _111091;
-                    float _111124 = asfloat(heap_ByteAddressBuffer(_111082).Load<uint>((min(((_111117 < _111091) ? 48u : _111117), 2147483584u) >> 2u) * 4 + 0));
+                    float _111124 = asfloat(_hb_111082.Load<uint>((min(((_111117 < _111091) ? 48u : _111117), 2147483584u) >> 2u) * 4 + 0));
                     uint _111125 = 16u + _111091;
                     uint _111133 = 20u + _111091;
                     uint _111141 = 24u + _111091;
@@ -28206,17 +28297,18 @@ void comp_main()
                     bool _111183 = (_111181 >> 31u) != 0u;
                     uint _111186 = _111183 ? (_111181 << 4u) : 0u;
                     uint _111187 = min((_111183 ? HEAP_VIEW_SLOT : _111181), NULL_SLOT);
+                    ByteAddressBuffer _hb_111187 = heap_ByteAddressBuffer(_111187);
                     precise float _111215 = _111116 * _111093;
-                    precise float _111216 = asfloat(heap_ByteAddressBuffer(_111082).Load<uint>((min(((_111133 < _111091) ? 20u : _111133), 2147483584u) >> 2u) * 4 + 0)) * _111093;
-                    precise float _111217 = asfloat(heap_ByteAddressBuffer(_111082).Load<uint>((min(((_111157 < _111091) ? 32u : _111157), 2147483584u) >> 2u) * 4 + 0)) * _111093;
+                    precise float _111216 = asfloat(_hb_111082.Load<uint>((min(((_111133 < _111091) ? 20u : _111133), 2147483584u) >> 2u) * 4 + 0)) * _111093;
+                    precise float _111217 = asfloat(_hb_111082.Load<uint>((min(((_111157 < _111091) ? 32u : _111157), 2147483584u) >> 2u) * 4 + 0)) * _111093;
                     precise float _111218 = _111108 * _111095;
                     precise float _111219 = _111218 + _111215;
-                    precise float _111220 = asfloat(heap_ByteAddressBuffer(_111082).Load<uint>((min(((_111125 < _111091) ? 16u : _111125), 2147483584u) >> 2u) * 4 + 0)) * _111095;
+                    precise float _111220 = asfloat(_hb_111082.Load<uint>((min(((_111125 < _111091) ? 16u : _111125), 2147483584u) >> 2u) * 4 + 0)) * _111095;
                     precise float _111221 = _111220 + _111216;
-                    precise float _111222 = asfloat(heap_ByteAddressBuffer(_111082).Load<uint>((min(((_111149 < _111091) ? 28u : _111149), 2147483584u) >> 2u) * 4 + 0)) * _111095;
+                    precise float _111222 = asfloat(_hb_111082.Load<uint>((min(((_111149 < _111091) ? 28u : _111149), 2147483584u) >> 2u) * 4 + 0)) * _111095;
                     precise float _111223 = _111222 + _111217;
                     precise float _111224 = _111124 + _111219;
-                    precise float _111225 = asfloat(heap_ByteAddressBuffer(_111082).Load<uint>((min(((_111141 < _111091) ? 24u : _111141), 2147483584u) >> 2u) * 4 + 0)) + _111221;
+                    precise float _111225 = asfloat(_hb_111082.Load<uint>((min(((_111141 < _111091) ? 24u : _111141), 2147483584u) >> 2u) * 4 + 0)) + _111221;
                     float _111226 = asfloat(_110673);
                     precise float _111227 = _111226 * _111224;
                     precise float _111228 = _111227 + 0.0f;
@@ -28241,7 +28333,7 @@ void comp_main()
                     bool _111279 = 4294967295u == _110672;
                     precise float _111280 = _111251 + ((_317 ? false : (_319 ? false : (_321 ? false : (_322 ? false : (0.0f <= _111251))))) ? _111270 : _111265);
                     precise float _111282 = _111273 * _111273;
-                    precise float _111283 = asfloat(heap_ByteAddressBuffer(_111082).Load<uint>((min(((_111165 < _111091) ? 36u : _111165), 2147483584u) >> 2u) * 4 + 0)) + _111223;
+                    precise float _111283 = asfloat(_hb_111082.Load<uint>((min(((_111165 < _111091) ? 36u : _111165), 2147483584u) >> 2u) * 4 + 0)) + _111223;
                     precise float _111284 = _111280 * _111280;
                     precise float _111285 = _111284 + _111282;
                     precise float _111286 = _111226 * _111283;
@@ -28313,6 +28405,7 @@ void comp_main()
                     {
                         uint _111428 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 288u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                         uint _111429 = min(_111428, NULL_SLOT);
+                        ByteAddressBuffer _hb_111429 = heap_ByteAddressBuffer(_111429);
                         uint _111438 = asuint(asfloat(view_shifts.Load<uint>((min((min(_111428, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                         uint _111439 = 580u + _111438;
                         uint _111447 = 584u + _111438;
@@ -28320,12 +28413,13 @@ void comp_main()
                         bool _111461 = (_111459 >> 31u) != 0u;
                         uint _111464 = _111461 ? (_111459 << 4u) : 0u;
                         uint _111465 = min((_111461 ? HEAP_VIEW_SLOT : _111459), NULL_SLOT);
+                        ByteAddressBuffer _hb_111465 = heap_ByteAddressBuffer(_111465);
                         uint _111469 = min((_111464 + 528u), 2147483584u) >> 2u;
-                        float4 _111482 = asfloat(uint4(heap_ByteAddressBuffer(_111465).Load<uint>(_111469 * 4 + 0), heap_ByteAddressBuffer(_111465).Load<uint>((_111469 + 1u) * 4 + 0), heap_ByteAddressBuffer(_111465).Load<uint>((_111469 + 2u) * 4 + 0), heap_ByteAddressBuffer(_111465).Load<uint>((_111469 + 3u) * 4 + 0)));
+                        float4 _111482 = asfloat(_hb_111465.Load4(_111469 * 4 + 0));
                         uint _111489 = min((_111464 + 544u), 2147483584u) >> 2u;
-                        float4 _111502 = asfloat(uint4(heap_ByteAddressBuffer(_111465).Load<uint>(_111489 * 4 + 0), heap_ByteAddressBuffer(_111465).Load<uint>((_111489 + 1u) * 4 + 0), heap_ByteAddressBuffer(_111465).Load<uint>((_111489 + 2u) * 4 + 0), heap_ByteAddressBuffer(_111465).Load<uint>((_111489 + 3u) * 4 + 0)));
+                        float4 _111502 = asfloat(_hb_111465.Load4(_111489 * 4 + 0));
                         uint _111509 = min((_111464 + 560u), 2147483584u) >> 2u;
-                        float4 _111522 = asfloat(uint4(heap_ByteAddressBuffer(_111465).Load<uint>(_111509 * 4 + 0), heap_ByteAddressBuffer(_111465).Load<uint>((_111509 + 1u) * 4 + 0), heap_ByteAddressBuffer(_111465).Load<uint>((_111509 + 2u) * 4 + 0), heap_ByteAddressBuffer(_111465).Load<uint>((_111509 + 3u) * 4 + 0)));
+                        float4 _111522 = asfloat(_hb_111465.Load4(_111509 * 4 + 0));
                         precise float _111527 = _111482.x * _111231;
                         precise float _111528 = _111502.x * _111231;
                         precise float _111529 = _111522.x * _111231;
@@ -28377,9 +28471,9 @@ void comp_main()
                         float _111608 = ((asuint(_111603) & 2147483647u) == 0u) ? 0.0f : max(0.0f, _111603);
                         uint _111612 = _111597 | asuint(_111608);
                         precise float _111617 = (-1.44269502162933349609375f) * (((_111612 & 2147483647u) == 0u) ? asfloat(_111612) : min(asfloat(_111597), _111608));
-                        precise float _111619 = asfloat(heap_ByteAddressBuffer(_111429).Load<uint>((min(((_111447 < _111438) ? 584u : _111447), 2147483584u) >> 2u) * 4 + 0)) + exp2(_111617);
+                        precise float _111619 = asfloat(_hb_111429.Load<uint>((min(((_111447 < _111438) ? 584u : _111447), 2147483584u) >> 2u) * 4 + 0)) + exp2(_111617);
                         float _111620 = clamp(_111619, 0.0f, 1.0f);
-                        precise float _111621 = asfloat(heap_ByteAddressBuffer(_111429).Load<uint>((min(((_111439 < _111438) ? 580u : _111439), 2147483584u) >> 2u) * 4 + 0)) - _111620;
+                        precise float _111621 = asfloat(_hb_111429.Load<uint>((min(((_111439 < _111438) ? 580u : _111439), 2147483584u) >> 2u) * 4 + 0)) - _111620;
                         precise float _111623 = asfloat(_111598) * _111621;
                         precise float _111624 = _111623 + _111620;
                         _111626 = asuint(_111624);
@@ -28406,8 +28500,9 @@ void comp_main()
                         uint _111661 = asuint(asfloat(table_lists.Load<uint>((_110678 >> 2u) * 4 + 0)));
                         bool _111663 = (_111661 >> 31u) != 0u;
                         uint _111667 = min((_111663 ? HEAP_VIEW_SLOT : _111661), NULL_SLOT);
+                        ByteAddressBuffer _hb_111667 = heap_ByteAddressBuffer(_111667);
                         uint _111671 = min(((_111663 ? (_111661 << 4u) : 0u) + 176u), 2147483584u) >> 2u;
-                        float4 _111679 = asfloat(uint4(_1127, _1127, heap_ByteAddressBuffer(_111667).Load<uint>((_111671 + 2u) * 4 + 0), heap_ByteAddressBuffer(_111667).Load<uint>((_111671 + 3u) * 4 + 0)));
+                        float4 _111679 = asfloat(uint4(_1127, _1127, _hb_111667.Load<uint>((_111671 + 2u) * 4 + 0), _hb_111667.Load<uint>((_111671 + 3u) * 4 + 0)));
                         float _111681 = _111679.w;
                         precise float _111682 = _111679.z - _111681;
                         precise float _111684 = asfloat(_111626) * _111682;
@@ -28421,8 +28516,9 @@ void comp_main()
                         uint _111693 = asuint(asfloat(table_lists.Load<uint>((_110678 >> 2u) * 4 + 0)));
                         bool _111695 = (_111693 >> 31u) != 0u;
                         uint _111699 = min((_111695 ? HEAP_VIEW_SLOT : _111693), NULL_SLOT);
+                        ByteAddressBuffer _hb_111699 = heap_ByteAddressBuffer(_111699);
                         uint _111703 = min(((_111695 ? (_111693 << 4u) : 0u) + 192u), 2147483584u) >> 2u;
-                        float4 _111711 = asfloat(uint4(_1127, _1127, heap_ByteAddressBuffer(_111699).Load<uint>((_111703 + 2u) * 4 + 0), heap_ByteAddressBuffer(_111699).Load<uint>((_111703 + 3u) * 4 + 0)));
+                        float4 _111711 = asfloat(uint4(_1127, _1127, _hb_111699.Load<uint>((_111703 + 2u) * 4 + 0), _hb_111699.Load<uint>((_111703 + 3u) * 4 + 0)));
                         float _111713 = _111711.w;
                         precise float _111714 = _111711.z - _111713;
                         precise float _111716 = asfloat(_111626) * _111714;
@@ -28497,10 +28593,11 @@ void comp_main()
                     bool _111921 = (_111919 >> 31u) != 0u;
                     uint _111924 = _111921 ? (_111919 << 4u) : 0u;
                     uint _111925 = min((_111921 ? HEAP_VIEW_SLOT : _111919), NULL_SLOT);
+                    ByteAddressBuffer _hb_111925 = heap_ByteAddressBuffer(_111925);
                     uint _111929 = min((_111924 + 208u), 2147483584u) >> 2u;
-                    float3 _111939 = asfloat(uint3(heap_ByteAddressBuffer(_111925).Load<uint>(_111929 * 4 + 0), heap_ByteAddressBuffer(_111925).Load<uint>((_111929 + 1u) * 4 + 0), heap_ByteAddressBuffer(_111925).Load<uint>((_111929 + 2u) * 4 + 0)));
+                    float3 _111939 = asfloat(_hb_111925.Load3(_111929 * 4 + 0));
                     uint _111945 = min((_111924 + 224u), 2147483584u) >> 2u;
-                    float3 _111955 = asfloat(uint3(heap_ByteAddressBuffer(_111925).Load<uint>(_111945 * 4 + 0), heap_ByteAddressBuffer(_111925).Load<uint>((_111945 + 1u) * 4 + 0), heap_ByteAddressBuffer(_111925).Load<uint>((_111945 + 2u) * 4 + 0)));
+                    float3 _111955 = asfloat(_hb_111925.Load3(_111945 * 4 + 0));
                     float _111959 = asfloat(_111811 ? asuint(_111793) : _111791);
                     precise float _111960 = _111959 * ((_111885 == 0.5f) ? 0.0f : sin(_111883));
                     precise float _111961 = _111959 * ((_111885 == 0.25f) ? 0.0f : cos(_111883));
@@ -28520,18 +28617,18 @@ void comp_main()
                     precise float _111975 = _111939.z * _111963;
                     precise float _111976 = _111975 + _111969;
                     float _111977 = sqrt(_111970);
-                    precise float _111978 = (-0.0f) - asfloat(uint3(_1127, _1127, heap_ByteAddressBuffer(_111187).Load<uint>(((min(_111186, 2147483584u) >> 2u) + 2u) * 4 + 0))).z;
+                    precise float _111978 = (-0.0f) - asfloat(uint3(_1127, _1127, _hb_111187.Load<uint>(((min(_111186, 2147483584u) >> 2u) + 2u) * 4 + 0))).z;
                     precise float _111979 = _111978 * _111977;
                     precise float _111980 = _111979 + _111972;
                     uint _111981 = asuint(_111980);
-                    precise float _111982 = (-0.0f) - asfloat(uint3(_1127, _1127, heap_ByteAddressBuffer(_111187).Load<uint>(((min((_111186 + 32u), 2147483584u) >> 2u) + 2u) * 4 + 0))).z;
+                    precise float _111982 = (-0.0f) - asfloat(uint3(_1127, _1127, _hb_111187.Load<uint>(((min((_111186 + 32u), 2147483584u) >> 2u) + 2u) * 4 + 0))).z;
                     precise float _111983 = _111982 * _111977;
                     precise float _111984 = _111983 + _111976;
                     uint _111985 = asuint(_111984);
                     precise float _111986 = 255.0f * heap_Texture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_111828 >> 2u) * 4 + 0))), NULL_SLOT)).Load(int3(uint2(_283, _284), 0u)).w;
                     precise float _111987 = 255.0f * _111891.z;
                     precise float _111988 = 255.0f * _111891.w;
-                    precise float _111993 = (-0.0f) - asfloat(uint3(_1127, _1127, heap_ByteAddressBuffer(_111187).Load<uint>(((min((_111186 + 16u), 2147483584u) >> 2u) + 2u) * 4 + 0))).z;
+                    precise float _111993 = (-0.0f) - asfloat(uint3(_1127, _1127, _hb_111187.Load<uint>(((min((_111186 + 16u), 2147483584u) >> 2u) + 2u) * 4 + 0))).z;
                     precise float _111994 = _111993 * _111977;
                     precise float _111995 = _111994 + _111974;
                     uint _111996 = asuint(_111995);
@@ -28818,22 +28915,23 @@ void comp_main()
                     float4 _112143 = heap_Texture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_112064 >> 2u) * 4 + 0))), NULL_SLOT)).Load(int3(uint2(_283, _284), 0u));
                     uint _112153 = asuint(asfloat(table_lists.Load<uint>((_109 >> 2u) * 4 + 0)));
                     uint _112154 = min(_112153, NULL_SLOT);
+                    ByteAddressBuffer _hb_112154 = heap_ByteAddressBuffer(_112154);
                     uint _112163 = asuint(asfloat(view_shifts.Load<uint>((min((min(_112153, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                     uint _112164 = 8u + _112163;
-                    float _112171 = asfloat(heap_ByteAddressBuffer(_112154).Load<uint>((min(((_112164 < _112163) ? 8u : _112164), 2147483584u) >> 2u) * 4 + 0));
+                    float _112171 = asfloat(_hb_112154.Load<uint>((min(((_112164 < _112163) ? 8u : _112164), 2147483584u) >> 2u) * 4 + 0));
                     uint _112172 = 12u + _112163;
                     uint _112180 = 16u + _112163;
-                    float _112187 = asfloat(heap_ByteAddressBuffer(_112154).Load<uint>((min(((_112180 < _112163) ? 16u : _112180), 2147483584u) >> 2u) * 4 + 0));
+                    float _112187 = asfloat(_hb_112154.Load<uint>((min(((_112180 < _112163) ? 16u : _112180), 2147483584u) >> 2u) * 4 + 0));
                     uint _112188 = 20u + _112163;
-                    float _112195 = asfloat(heap_ByteAddressBuffer(_112154).Load<uint>((min(((_112188 < _112163) ? 20u : _112188), 2147483584u) >> 2u) * 4 + 0));
+                    float _112195 = asfloat(_hb_112154.Load<uint>((min(((_112188 < _112163) ? 20u : _112188), 2147483584u) >> 2u) * 4 + 0));
                     uint _112196 = 24u + _112163;
-                    float _112203 = asfloat(heap_ByteAddressBuffer(_112154).Load<uint>((min(((_112196 < _112163) ? 24u : _112196), 2147483584u) >> 2u) * 4 + 0));
+                    float _112203 = asfloat(_hb_112154.Load<uint>((min(((_112196 < _112163) ? 24u : _112196), 2147483584u) >> 2u) * 4 + 0));
                     uint _112204 = 28u + _112163;
-                    float _112211 = asfloat(heap_ByteAddressBuffer(_112154).Load<uint>((min(((_112204 < _112163) ? 28u : _112204), 2147483584u) >> 2u) * 4 + 0));
+                    float _112211 = asfloat(_hb_112154.Load<uint>((min(((_112204 < _112163) ? 28u : _112204), 2147483584u) >> 2u) * 4 + 0));
                     uint _112212 = 32u + _112163;
-                    float _112219 = asfloat(heap_ByteAddressBuffer(_112154).Load<uint>((min(((_112212 < _112163) ? 32u : _112212), 2147483584u) >> 2u) * 4 + 0));
+                    float _112219 = asfloat(_hb_112154.Load<uint>((min(((_112212 < _112163) ? 32u : _112212), 2147483584u) >> 2u) * 4 + 0));
                     uint _112220 = 36u + _112163;
-                    float _112227 = asfloat(heap_ByteAddressBuffer(_112154).Load<uint>((min(((_112220 < _112163) ? 36u : _112220), 2147483584u) >> 2u) * 4 + 0));
+                    float _112227 = asfloat(_hb_112154.Load<uint>((min(((_112220 < _112163) ? 36u : _112220), 2147483584u) >> 2u) * 4 + 0));
                     precise float _112228 = (-0.0f) - _112135;
                     precise float _112229 = _112228 * _277;
                     precise float _112230 = _112229 + _112122;
@@ -28843,7 +28941,7 @@ void comp_main()
                     precise float _112234 = _112233 + _112102;
                     precise float _112235 = _111108 * _112139;
                     precise float _112236 = _112235 + _112231;
-                    precise float _112237 = asfloat(heap_ByteAddressBuffer(_112154).Load<uint>((min(((_112172 < _112163) ? 12u : _112172), 2147483584u) >> 2u) * 4 + 0)) + 1.0f;
+                    precise float _112237 = asfloat(_hb_112154.Load<uint>((min(((_112172 < _112163) ? 12u : _112172), 2147483584u) >> 2u) * 4 + 0)) + 1.0f;
                     precise float _112238 = _112195 * _112137;
                     precise float _112239 = _112219 * _112137;
                     precise float _112240 = _112195 * _112230;
@@ -29309,18 +29407,19 @@ void comp_main()
                                     {
                                         uint _112702 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 480u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                         uint _112703 = min(_112702, NULL_SLOT);
+                                        ByteAddressBuffer _hb_112703 = heap_ByteAddressBuffer(_112703);
                                         uint _112712 = asuint(asfloat(view_shifts.Load<uint>((min((min(_112702, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                         uint _112713 = _112675 * 32u;
                                         uint _112714 = _112713 + _112712;
                                         uint _112718 = min(((_112714 < _112712) ? _112713 : _112714), 2147483584u) >> 2u;
-                                        float3 _112728 = asfloat(uint3(heap_ByteAddressBuffer(_112703).Load<uint>(_112718 * 4 + 0), heap_ByteAddressBuffer(_112703).Load<uint>((_112718 + 1u) * 4 + 0), heap_ByteAddressBuffer(_112703).Load<uint>((_112718 + 2u) * 4 + 0)));
+                                        float3 _112728 = asfloat(_hb_112703.Load3(_112718 * 4 + 0));
                                         float _112729 = _112728.x;
                                         float _112730 = _112728.y;
                                         float _112731 = _112728.z;
                                         uint _112732 = _112713 + 12u;
                                         uint _112733 = _112732 + _112712;
                                         uint _112737 = min(((_112733 < _112712) ? _112732 : _112733), 2147483584u) >> 2u;
-                                        float3 _112747 = asfloat(uint3(heap_ByteAddressBuffer(_112703).Load<uint>(_112737 * 4 + 0), heap_ByteAddressBuffer(_112703).Load<uint>((_112737 + 1u) * 4 + 0), heap_ByteAddressBuffer(_112703).Load<uint>((_112737 + 2u) * 4 + 0)));
+                                        float3 _112747 = asfloat(_hb_112703.Load3(_112737 * 4 + 0));
                                         float _112748 = _112747.x;
                                         uint _112749 = asuint(_112748);
                                         float _112750 = _112747.y;
@@ -29395,8 +29494,9 @@ void comp_main()
                                             uint _112814 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 2112u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                             bool _112816 = (_112814 >> 31u) != 0u;
                                             uint _112820 = min((_112816 ? HEAP_VIEW_SLOT : _112814), NULL_SLOT);
+                                            ByteAddressBuffer _hb_112820 = heap_ByteAddressBuffer(_112820);
                                             uint _112824 = min(((_112816 ? (_112814 << 4u) : 0u) + 48u), 2147483584u) >> 2u;
-                                            float4 _112832 = asfloat(uint4(_1127, _1127, heap_ByteAddressBuffer(_112820).Load<uint>((_112824 + 2u) * 4 + 0), heap_ByteAddressBuffer(_112820).Load<uint>((_112824 + 3u) * 4 + 0)));
+                                            float4 _112832 = asfloat(uint4(_1127, _1127, _hb_112820.Load<uint>((_112824 + 2u) * 4 + 0), _hb_112820.Load<uint>((_112824 + 3u) * 4 + 0)));
                                             float _112833 = _112832.z;
                                             float _112834 = _112832.w;
                                             precise float _112848 = _112834 * asfloat(_112616);
@@ -29548,7 +29648,7 @@ void comp_main()
                                         bool _112967 = (_112965 >> 31u) != 0u;
                                         uint _112971 = min((_112967 ? HEAP_VIEW_SLOT : _112965), NULL_SLOT);
                                         uint _112975 = min(((_112967 ? (_112965 << 4u) : 0u) + 80u), 2147483584u) >> 2u;
-                                        float3 _112985 = asfloat(uint3(heap_ByteAddressBuffer(_112971).Load<uint>(_112975 * 4 + 0), heap_ByteAddressBuffer(_112971).Load<uint>((_112975 + 1u) * 4 + 0), heap_ByteAddressBuffer(_112971).Load<uint>((_112975 + 2u) * 4 + 0)));
+                                        float3 _112985 = asfloat(heap_ByteAddressBuffer(_112971).Load3(_112975 * 4 + 0));
                                         float _112987 = _112985.y;
                                         precise float _112989 = _112951 * _112951;
                                         precise float _112990 = _112989 + _112955;
@@ -29881,7 +29981,7 @@ void comp_main()
                     bool _113218 = (_113216 >> 31u) != 0u;
                     uint _113222 = min((_113218 ? HEAP_VIEW_SLOT : _113216), NULL_SLOT);
                     uint _113226 = min(((_113218 ? (_113216 << 4u) : 0u) + 176u), 2147483584u) >> 2u;
-                    float2 _113233 = asfloat(uint2(heap_ByteAddressBuffer(_113222).Load<uint>(_113226 * 4 + 0), heap_ByteAddressBuffer(_113222).Load<uint>((_113226 + 1u) * 4 + 0)));
+                    float2 _113233 = asfloat(heap_ByteAddressBuffer(_113222).Load2(_113226 * 4 + 0));
                     float _113235 = _113233.y;
                     precise float _113236 = _113233.x - _113235;
                     float _113237 = asfloat(_111626);
@@ -29894,7 +29994,7 @@ void comp_main()
                         bool _113247 = (_113245 >> 31u) != 0u;
                         uint _113251 = min((_113247 ? HEAP_VIEW_SLOT : _113245), NULL_SLOT);
                         uint _113255 = min(((_113247 ? (_113245 << 4u) : 0u) + 192u), 2147483584u) >> 2u;
-                        float2 _113262 = asfloat(uint2(heap_ByteAddressBuffer(_113251).Load<uint>(_113255 * 4 + 0), heap_ByteAddressBuffer(_113251).Load<uint>((_113255 + 1u) * 4 + 0)));
+                        float2 _113262 = asfloat(heap_ByteAddressBuffer(_113251).Load2(_113255 * 4 + 0));
                         float _113264 = _113262.y;
                         precise float _113265 = _113262.x - _113264;
                         precise float _113266 = _113237 * _113265;
@@ -29960,7 +30060,7 @@ void comp_main()
                         bool _113312 = (_113310 >> 31u) != 0u;
                         uint _113316 = min((_113312 ? HEAP_VIEW_SLOT : _113310), NULL_SLOT);
                         uint _113320 = min(((_113312 ? (_113310 << 4u) : 0u) + 256u), 2147483584u) >> 2u;
-                        float2 _113327 = asfloat(uint2(heap_ByteAddressBuffer(_113316).Load<uint>(_113320 * 4 + 0), heap_ByteAddressBuffer(_113316).Load<uint>((_113320 + 1u) * 4 + 0)));
+                        float2 _113327 = asfloat(heap_ByteAddressBuffer(_113316).Load2(_113320 * 4 + 0));
                         float _113328 = _113327.x;
                         uint _113330 = 7u & _113301;
                         bool _113332 = 5u != _113330;
@@ -29987,12 +30087,13 @@ void comp_main()
                         {
                             uint _113382 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 320u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                             uint _113383 = min(_113382, NULL_SLOT);
+                            ByteAddressBuffer _hb_113383 = heap_ByteAddressBuffer(_113383);
                             uint _113392 = asuint(asfloat(view_shifts.Load<uint>((min((min(_113382, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                             uint _113393 = 1532u + _113392;
                             uint _113402 = 1536u + _113392;
                             uint _113411 = 1520u + _113392;
-                            precise float _113424 = 0.3333333432674407958984375f * float(asuint(asfloat(heap_ByteAddressBuffer(_113383).Load<uint>((min(((_113402 < _113392) ? 1536u : _113402), 2147483584u) >> 2u) * 4 + 0))) + _284);
-                            precise float _113425 = 0.3333333432674407958984375f * float(asuint(asfloat(heap_ByteAddressBuffer(_113383).Load<uint>((min(((_113393 < _113392) ? 1532u : _113393), 2147483584u) >> 2u) * 4 + 0))) + _283);
+                            precise float _113424 = 0.3333333432674407958984375f * float(asuint(asfloat(_hb_113383.Load<uint>((min(((_113402 < _113392) ? 1536u : _113402), 2147483584u) >> 2u) * 4 + 0))) + _284);
+                            precise float _113425 = 0.3333333432674407958984375f * float(asuint(asfloat(_hb_113383.Load<uint>((min(((_113393 < _113392) ? 1532u : _113393), 2147483584u) >> 2u) * 4 + 0))) + _283);
                             float _113426 = frac(_113424);
                             float _113428 = (_113426 >= 1.0f) ? 0.999999940395355224609375f : _113426;
                             precise float _113429 = (-0.0f) - _113424;
@@ -30005,7 +30106,7 @@ void comp_main()
                             precise float _113449 = 3.0f * _113442;
                             precise float _113450 = 3.0f * ((_317 ? false : (_319 ? false : (_321 ? false : (_322 ? false : (_113425 >= _113440))))) ? _113439 : _113447);
                             precise float _113451 = _113450 + _113449;
-                            uint _113453 = asuint(asfloat(heap_ByteAddressBuffer(_113383).Load<uint>((min(((_113411 < _113392) ? 1520u : _113411), 2147483584u) >> 2u) * 4 + 0))) + uint(int(_113451));
+                            uint _113453 = asuint(asfloat(_hb_113383.Load<uint>((min(((_113411 < _113392) ? 1520u : _113411), 2147483584u) >> 2u) * 4 + 0))) + uint(int(_113451));
                             uint _113458 = uint((954437177ull * uint64_t(_113453)) >> 32ull) >> 1u;
                             uint _113461 = _113453 - ((_113458 << 3u) + _113458);
                             bool _113462 = 0u != _113461;
@@ -30072,6 +30173,7 @@ void comp_main()
                                 {
                                     uint _113588 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 640u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                     uint _113589 = min(_113588, NULL_SLOT);
+                                    ByteAddressBuffer _hb_113589 = heap_ByteAddressBuffer(_113589);
                                     uint _113598 = asuint(asfloat(view_shifts.Load<uint>((min((min(_113588, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                     precise float _113599 = 1.0f - _113284;
                                     uint _113601 = _113207 * 48u;
@@ -30079,11 +30181,11 @@ void comp_main()
                                     uint _113603 = _113602 + _113598;
                                     uint _113611 = _113601 + 40u;
                                     uint _113612 = _113611 + _113598;
-                                    float _113619 = asfloat(heap_ByteAddressBuffer(_113589).Load<uint>((min(((_113612 < _113598) ? _113611 : _113612), 2147483584u) >> 2u) * 4 + 0));
+                                    float _113619 = asfloat(_hb_113589.Load<uint>((min(((_113612 < _113598) ? _113611 : _113612), 2147483584u) >> 2u) * 4 + 0));
                                     uint _113620 = _113601 + 44u;
                                     uint _113621 = _113620 + _113598;
-                                    precise float _113629 = asfloat(heap_ByteAddressBuffer(_113589).Load<uint>((min(((_113603 < _113598) ? _113602 : _113603), 2147483584u) >> 2u) * 4 + 0)) * log2(_113599);
-                                    precise float _113630 = asfloat(heap_ByteAddressBuffer(_113589).Load<uint>((min(((_113621 < _113598) ? _113620 : _113621), 2147483584u) >> 2u) * 4 + 0)) - _113619;
+                                    precise float _113629 = asfloat(_hb_113589.Load<uint>((min(((_113603 < _113598) ? _113602 : _113603), 2147483584u) >> 2u) * 4 + 0)) * log2(_113599);
+                                    precise float _113630 = asfloat(_hb_113589.Load<uint>((min(((_113621 < _113598) ? _113620 : _113621), 2147483584u) >> 2u) * 4 + 0)) - _113619;
                                     precise float _113632 = exp2(_113629) * _113630;
                                     precise float _113633 = _113632 + _113619;
                                     _113635 = asuint(_113633);
@@ -31161,6 +31263,7 @@ void comp_main()
                                         uint _124979 = min((((_133 + 256u) >> 5u) << 2u), 2147483584u);
                                         uint _124984 = asuint(asfloat(table_lists.Load<uint>((_124979 >> 2u) * 4 + 0)));
                                         uint _124985 = min(_124984, NULL_SLOT);
+                                        ByteAddressBuffer _hb_124985 = heap_ByteAddressBuffer(_124985);
                                         uint _124994 = asuint(asfloat(view_shifts.Load<uint>((min((min(_124984, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                         uint _125003 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 320u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                         uint _125004 = min(_125003, NULL_SLOT);
@@ -31183,7 +31286,7 @@ void comp_main()
                                         uint _125588;
                                         uint _125589;
                                         uint _125590;
-                                        if (asuint(asfloat(heap_ByteAddressBuffer(_125004).Load<uint>((min(((_125034 < _125013) ? 1808u : _125034), 2147483584u) >> 2u) * 4 + 0))) == asuint(asfloat(heap_ByteAddressBuffer(_124985).Load<uint>((min(((_125016 < _124994) ? _125015 : _125016), 2147483584u) >> 2u) * 4 + 0))))
+                                        if (asuint(asfloat(heap_ByteAddressBuffer(_125004).Load<uint>((min(((_125034 < _125013) ? 1808u : _125034), 2147483584u) >> 2u) * 4 + 0))) == asuint(asfloat(_hb_124985.Load<uint>((min(((_125016 < _124994) ? _125015 : _125016), 2147483584u) >> 2u) * 4 + 0))))
                                         {
                                             uint _125048 = asuint(asfloat(table_lists.Load<uint>((_124979 >> 2u) * 4 + 0)));
                                             uint _125049 = min(_125048, NULL_SLOT);
@@ -31291,6 +31394,7 @@ void comp_main()
                                                 {
                                                     uint _125175 = asuint(asfloat(table_lists.Load<uint>((_124979 >> 2u) * 4 + 0)));
                                                     uint _125176 = min(_125175, NULL_SLOT);
+                                                    ByteAddressBuffer _hb_125176 = heap_ByteAddressBuffer(_125176);
                                                     uint _125185 = asuint(asfloat(view_shifts.Load<uint>((min((min(_125175, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                     float _125186 = asfloat(_125166);
                                                     precise float _125187 = 1.0f - _125186;
@@ -31300,8 +31404,8 @@ void comp_main()
                                                     uint _125191 = _125190 + _125185;
                                                     uint _125200 = _125014 + 24u;
                                                     uint _125201 = _125200 + _125185;
-                                                    uint _125209 = asuint(asfloat(heap_ByteAddressBuffer(_125176).Load<uint>((min(((_125201 < _125185) ? _125200 : _125201), 2147483584u) >> 2u) * 4 + 0)));
-                                                    uint _125210 = asuint(asfloat(heap_ByteAddressBuffer(_125176).Load<uint>((min(((_125191 < _125185) ? _125190 : _125191), 2147483584u) >> 2u) * 4 + 0))) << 5u;
+                                                    uint _125209 = asuint(asfloat(_hb_125176.Load<uint>((min(((_125201 < _125185) ? _125200 : _125201), 2147483584u) >> 2u) * 4 + 0)));
+                                                    uint _125210 = asuint(asfloat(_hb_125176.Load<uint>((min(((_125191 < _125185) ? _125190 : _125191), 2147483584u) >> 2u) * 4 + 0))) << 5u;
                                                     bool _125211 = int(0u) > int(_125209);
                                                     uint _125360;
                                                     uint _125361;
@@ -31380,7 +31484,7 @@ void comp_main()
                                                     uint _125407 = _125014 + 28u;
                                                     uint _125408 = _125407 + _125405;
                                                     uint _125412 = min(((_125408 < _125405) ? _125407 : _125408), 2147483584u) >> 2u;
-                                                    float2 _125419 = asfloat(uint2(heap_ByteAddressBuffer(_125396).Load<uint>(_125412 * 4 + 0), heap_ByteAddressBuffer(_125396).Load<uint>((_125412 + 1u) * 4 + 0)));
+                                                    float2 _125419 = asfloat(heap_ByteAddressBuffer(_125396).Load2(_125412 * 4 + 0));
                                                     uint _125421 = asuint(_125419.x);
                                                     uint _125423 = asuint(_125419.y);
                                                     uint _125429 = min(min(((_125167 << 5u) >> 5u), TITLE_LIMIT), NULL_SLOT);
@@ -31518,7 +31622,7 @@ void comp_main()
                                             _125589 = _124673;
                                             _125590 = _124676;
                                         }
-                                        bool _125592 = 3u == (23u & asuint(asfloat(heap_ByteAddressBuffer(_124985).Load<uint>((min(((_125025 < _124994) ? _125014 : _125025), 2147483584u) >> 2u) * 4 + 0))));
+                                        bool _125592 = 3u == (23u & asuint(asfloat(_hb_124985.Load<uint>((min(((_125025 < _124994) ? _125014 : _125025), 2147483584u) >> 2u) * 4 + 0))));
                                         _179685 = _124666;
                                         _179689 = _124667;
                                         _179693 = _124968;
@@ -31911,7 +32015,7 @@ void comp_main()
                                 bool _125704 = (_125702 >> 31u) != 0u;
                                 uint _125708 = min((_125704 ? HEAP_VIEW_SLOT : _125702), NULL_SLOT);
                                 uint _125712 = min(((_125704 ? (_125702 << 4u) : 0u) + 256u), 2147483584u) >> 2u;
-                                float2 _125719 = asfloat(uint2(heap_ByteAddressBuffer(_125708).Load<uint>(_125712 * 4 + 0), heap_ByteAddressBuffer(_125708).Load<uint>((_125712 + 1u) * 4 + 0)));
+                                float2 _125719 = asfloat(heap_ByteAddressBuffer(_125708).Load2(_125712 * 4 + 0));
                                 float _125720 = _125719.x;
                                 uint _125722 = 7u & _125693;
                                 bool _125724 = 5u != _125722;
@@ -31941,12 +32045,13 @@ void comp_main()
                                 {
                                     uint _125778 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 320u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                     uint _125779 = min(_125778, NULL_SLOT);
+                                    ByteAddressBuffer _hb_125779 = heap_ByteAddressBuffer(_125779);
                                     uint _125788 = asuint(asfloat(view_shifts.Load<uint>((min((min(_125778, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                     uint _125789 = 1532u + _125788;
                                     uint _125798 = 1536u + _125788;
                                     uint _125807 = 1520u + _125788;
-                                    precise float _125820 = 0.3333333432674407958984375f * float(asuint(asfloat(heap_ByteAddressBuffer(_125779).Load<uint>((min(((_125798 < _125788) ? 1536u : _125798), 2147483584u) >> 2u) * 4 + 0))) + _284);
-                                    precise float _125821 = 0.3333333432674407958984375f * float(asuint(asfloat(heap_ByteAddressBuffer(_125779).Load<uint>((min(((_125789 < _125788) ? 1532u : _125789), 2147483584u) >> 2u) * 4 + 0))) + _283);
+                                    precise float _125820 = 0.3333333432674407958984375f * float(asuint(asfloat(_hb_125779.Load<uint>((min(((_125798 < _125788) ? 1536u : _125798), 2147483584u) >> 2u) * 4 + 0))) + _284);
+                                    precise float _125821 = 0.3333333432674407958984375f * float(asuint(asfloat(_hb_125779.Load<uint>((min(((_125789 < _125788) ? 1532u : _125789), 2147483584u) >> 2u) * 4 + 0))) + _283);
                                     float _125822 = frac(_125820);
                                     float _125824 = (_125822 >= 1.0f) ? 0.999999940395355224609375f : _125822;
                                     precise float _125825 = (-0.0f) - _125820;
@@ -31959,7 +32064,7 @@ void comp_main()
                                     precise float _125845 = 3.0f * _125838;
                                     precise float _125846 = 3.0f * ((_317 ? false : (_319 ? false : (_321 ? false : (_322 ? false : (_125821 >= _125836))))) ? _125835 : _125843);
                                     precise float _125847 = _125846 + _125845;
-                                    uint _125849 = asuint(asfloat(heap_ByteAddressBuffer(_125779).Load<uint>((min(((_125807 < _125788) ? 1520u : _125807), 2147483584u) >> 2u) * 4 + 0))) + uint(int(_125847));
+                                    uint _125849 = asuint(asfloat(_hb_125779.Load<uint>((min(((_125807 < _125788) ? 1520u : _125807), 2147483584u) >> 2u) * 4 + 0))) + uint(int(_125847));
                                     uint _125854 = uint((954437177ull * uint64_t(_125849)) >> 32ull) >> 1u;
                                     uint _125857 = _125849 - ((_125854 << 3u) + _125854);
                                     bool _125858 = 0u != _125857;
@@ -32025,6 +32130,7 @@ void comp_main()
                                         {
                                             uint _125983 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 640u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                             uint _125984 = min(_125983, NULL_SLOT);
+                                            ByteAddressBuffer _hb_125984 = heap_ByteAddressBuffer(_125984);
                                             uint _125993 = asuint(asfloat(view_shifts.Load<uint>((min((min(_125983, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                             precise float _125994 = 1.0f - _125642;
                                             uint _125996 = _125630 * 48u;
@@ -32032,11 +32138,11 @@ void comp_main()
                                             uint _125998 = _125997 + _125993;
                                             uint _126006 = _125996 + 40u;
                                             uint _126007 = _126006 + _125993;
-                                            float _126014 = asfloat(heap_ByteAddressBuffer(_125984).Load<uint>((min(((_126007 < _125993) ? _126006 : _126007), 2147483584u) >> 2u) * 4 + 0));
+                                            float _126014 = asfloat(_hb_125984.Load<uint>((min(((_126007 < _125993) ? _126006 : _126007), 2147483584u) >> 2u) * 4 + 0));
                                             uint _126015 = _125996 + 44u;
                                             uint _126016 = _126015 + _125993;
-                                            precise float _126024 = asfloat(heap_ByteAddressBuffer(_125984).Load<uint>((min(((_125998 < _125993) ? _125997 : _125998), 2147483584u) >> 2u) * 4 + 0)) * log2(_125994);
-                                            precise float _126025 = asfloat(heap_ByteAddressBuffer(_125984).Load<uint>((min(((_126016 < _125993) ? _126015 : _126016), 2147483584u) >> 2u) * 4 + 0)) - _126014;
+                                            precise float _126024 = asfloat(_hb_125984.Load<uint>((min(((_125998 < _125993) ? _125997 : _125998), 2147483584u) >> 2u) * 4 + 0)) * log2(_125994);
+                                            precise float _126025 = asfloat(_hb_125984.Load<uint>((min(((_126016 < _125993) ? _126015 : _126016), 2147483584u) >> 2u) * 4 + 0)) - _126014;
                                             precise float _126027 = exp2(_126024) * _126025;
                                             precise float _126028 = _126027 + _126014;
                                             _126030 = asuint(_126028);
@@ -32860,6 +32966,7 @@ void comp_main()
                                                 uint _137264 = min((((_133 + 256u) >> 5u) << 2u), 2147483584u);
                                                 uint _137269 = asuint(asfloat(table_lists.Load<uint>((_137264 >> 2u) * 4 + 0)));
                                                 uint _137270 = min(_137269, NULL_SLOT);
+                                                ByteAddressBuffer _hb_137270 = heap_ByteAddressBuffer(_137270);
                                                 uint _137279 = asuint(asfloat(view_shifts.Load<uint>((min((min(_137269, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                 uint _137288 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 320u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                 uint _137289 = min(_137288, NULL_SLOT);
@@ -32870,7 +32977,7 @@ void comp_main()
                                                 uint _137310 = _137299 + _137279;
                                                 uint _137319 = 1808u + _137298;
                                                 uint _137850;
-                                                if (asuint(asfloat(heap_ByteAddressBuffer(_137289).Load<uint>((min(((_137319 < _137298) ? 1808u : _137319), 2147483584u) >> 2u) * 4 + 0))) == asuint(asfloat(heap_ByteAddressBuffer(_137270).Load<uint>((min(((_137301 < _137279) ? _137300 : _137301), 2147483584u) >> 2u) * 4 + 0))))
+                                                if (asuint(asfloat(heap_ByteAddressBuffer(_137289).Load<uint>((min(((_137319 < _137298) ? 1808u : _137319), 2147483584u) >> 2u) * 4 + 0))) == asuint(asfloat(_hb_137270.Load<uint>((min(((_137301 < _137279) ? _137300 : _137301), 2147483584u) >> 2u) * 4 + 0))))
                                                 {
                                                     uint _137333 = asuint(asfloat(table_lists.Load<uint>((_137264 >> 2u) * 4 + 0)));
                                                     uint _137334 = min(_137333, NULL_SLOT);
@@ -32934,6 +33041,7 @@ void comp_main()
                                                         {
                                                             uint _137456 = asuint(asfloat(table_lists.Load<uint>((_137264 >> 2u) * 4 + 0)));
                                                             uint _137457 = min(_137456, NULL_SLOT);
+                                                            ByteAddressBuffer _hb_137457 = heap_ByteAddressBuffer(_137457);
                                                             uint _137466 = asuint(asfloat(view_shifts.Load<uint>((min((min(_137456, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                             float _137467 = asfloat(_137449);
                                                             precise float _137468 = 1.0f - _137467;
@@ -32943,8 +33051,8 @@ void comp_main()
                                                             uint _137472 = _137471 + _137466;
                                                             uint _137481 = _137299 + 24u;
                                                             uint _137482 = _137481 + _137466;
-                                                            uint _137490 = asuint(asfloat(heap_ByteAddressBuffer(_137457).Load<uint>((min(((_137482 < _137466) ? _137481 : _137482), 2147483584u) >> 2u) * 4 + 0)));
-                                                            uint _137491 = asuint(asfloat(heap_ByteAddressBuffer(_137457).Load<uint>((min(((_137472 < _137466) ? _137471 : _137472), 2147483584u) >> 2u) * 4 + 0))) << 5u;
+                                                            uint _137490 = asuint(asfloat(_hb_137457.Load<uint>((min(((_137482 < _137466) ? _137481 : _137482), 2147483584u) >> 2u) * 4 + 0)));
+                                                            uint _137491 = asuint(asfloat(_hb_137457.Load<uint>((min(((_137472 < _137466) ? _137471 : _137472), 2147483584u) >> 2u) * 4 + 0))) << 5u;
                                                             bool _137492 = int(0u) > int(_137490);
                                                             uint _137641;
                                                             uint _137642;
@@ -33023,7 +33131,7 @@ void comp_main()
                                                             uint _137688 = _137299 + 28u;
                                                             uint _137689 = _137688 + _137686;
                                                             uint _137693 = min(((_137689 < _137686) ? _137688 : _137689), 2147483584u) >> 2u;
-                                                            float2 _137700 = asfloat(uint2(heap_ByteAddressBuffer(_137677).Load<uint>(_137693 * 4 + 0), heap_ByteAddressBuffer(_137677).Load<uint>((_137693 + 1u) * 4 + 0)));
+                                                            float2 _137700 = asfloat(heap_ByteAddressBuffer(_137677).Load2(_137693 * 4 + 0));
                                                             uint _137702 = asuint(_137700.x);
                                                             uint _137704 = asuint(_137700.y);
                                                             uint _137710 = min(min(((_137450 << 5u) >> 5u), TITLE_LIMIT), NULL_SLOT);
@@ -33097,7 +33205,7 @@ void comp_main()
                                                 {
                                                     _137850 = 0u;
                                                 }
-                                                bool _137852 = 3u == (23u & asuint(asfloat(heap_ByteAddressBuffer(_137270).Load<uint>((min(((_137310 < _137279) ? _137299 : _137310), 2147483584u) >> 2u) * 4 + 0))));
+                                                bool _137852 = 3u == (23u & asuint(asfloat(_hb_137270.Load<uint>((min(((_137310 < _137279) ? _137299 : _137310), 2147483584u) >> 2u) * 4 + 0))));
                                                 _179180 = _136961;
                                                 _179185 = _136962;
                                                 _179190 = _137254;
@@ -33282,14 +33390,15 @@ void comp_main()
                             {
                                 uint _138006 = asuint(asfloat(table_lists.Load<uint>((_109 >> 2u) * 4 + 0)));
                                 uint _138007 = min(_138006, NULL_SLOT);
+                                ByteAddressBuffer _hb_138007 = heap_ByteAddressBuffer(_138007);
                                 uint _138016 = asuint(asfloat(view_shifts.Load<uint>((min((min(_138006, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                 uint _138039 = asuint(heap_Texture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_354 >> 2u) * 4 + 0))), NULL_SLOT)).Load(int3(uint2(_283, _284), 0u)).y);
                                 uint _138040 = 8u + _138016;
                                 uint _138048 = 12u + _138016;
-                                precise float _138056 = asfloat(heap_ByteAddressBuffer(_138007).Load<uint>((min(((_138048 < _138016) ? 12u : _138048), 2147483584u) >> 2u) * 4 + 0)) + 1.0f;
+                                precise float _138056 = asfloat(_hb_138007.Load<uint>((min(((_138048 < _138016) ? 12u : _138048), 2147483584u) >> 2u) * 4 + 0)) + 1.0f;
                                 precise float _138057 = _138056 - heap_Texture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_340 >> 2u) * 4 + 0))), NULL_SLOT)).Load(int3(uint2(_283, _284), 0u)).x;
                                 precise float _138061 = 1.0f / _138057;
-                                precise float _138066 = asfloat(heap_ByteAddressBuffer(_138007).Load<uint>((min(((_138040 < _138016) ? 8u : _138040), 2147483584u) >> 2u) * 4 + 0)) * _138061;
+                                precise float _138066 = asfloat(_hb_138007.Load<uint>((min(((_138040 < _138016) ? 8u : _138040), 2147483584u) >> 2u) * 4 + 0)) * _138061;
                                 bool _138069 = _137996 ? false : ((1u == (3u & _138039)) || ((2u == (7u & _138039)) || (1u == (1u & (_138039 >> 6u)))));
                                 bool _138070 = _137985 ? false : _138069;
                                 precise float _138079 = (-0.0f) - _138066;
@@ -33317,21 +33426,22 @@ void comp_main()
                             {
                                 uint _138138 = asuint(asfloat(table_lists.Load<uint>((_109 >> 2u) * 4 + 0)));
                                 uint _138139 = min(_138138, NULL_SLOT);
+                                ByteAddressBuffer _hb_138139 = heap_ByteAddressBuffer(_138139);
                                 uint _138148 = asuint(asfloat(view_shifts.Load<uint>((min((min(_138138, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                 float4 _138149 = heap_Texture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_111068 >> 2u) * 4 + 0))), NULL_SLOT)).Load(int3(uint2(_283, _284), 0u));
                                 uint _138170 = 40u + _138148;
-                                float _138177 = asfloat(heap_ByteAddressBuffer(_138139).Load<uint>((min(((_138170 < _138148) ? 40u : _138170), 2147483584u) >> 2u) * 4 + 0));
+                                float _138177 = asfloat(_hb_138139.Load<uint>((min(((_138170 < _138148) ? 40u : _138170), 2147483584u) >> 2u) * 4 + 0));
                                 uint _138178 = 44u + _138148;
-                                float _138185 = asfloat(heap_ByteAddressBuffer(_138139).Load<uint>((min(((_138178 < _138148) ? 44u : _138178), 2147483584u) >> 2u) * 4 + 0));
+                                float _138185 = asfloat(_hb_138139.Load<uint>((min(((_138178 < _138148) ? 44u : _138178), 2147483584u) >> 2u) * 4 + 0));
                                 uint _138186 = 48u + _138148;
-                                float _138193 = asfloat(heap_ByteAddressBuffer(_138139).Load<uint>((min(((_138186 < _138148) ? 48u : _138186), 2147483584u) >> 2u) * 4 + 0));
+                                float _138193 = asfloat(_hb_138139.Load<uint>((min(((_138186 < _138148) ? 48u : _138186), 2147483584u) >> 2u) * 4 + 0));
                                 uint _138194 = 68u + _138148;
-                                float _138201 = asfloat(heap_ByteAddressBuffer(_138139).Load<uint>((min(((_138194 < _138148) ? 68u : _138194), 2147483584u) >> 2u) * 4 + 0));
+                                float _138201 = asfloat(_hb_138139.Load<uint>((min(((_138194 < _138148) ? 68u : _138194), 2147483584u) >> 2u) * 4 + 0));
                                 uint _138202 = 72u + _138148;
                                 uint _138210 = 76u + _138148;
-                                float _138217 = asfloat(heap_ByteAddressBuffer(_138139).Load<uint>((min(((_138210 < _138148) ? 76u : _138210), 2147483584u) >> 2u) * 4 + 0));
+                                float _138217 = asfloat(_hb_138139.Load<uint>((min(((_138210 < _138148) ? 76u : _138210), 2147483584u) >> 2u) * 4 + 0));
                                 uint _138218 = 80u + _138148;
-                                float _138225 = asfloat(heap_ByteAddressBuffer(_138139).Load<uint>((min(((_138218 < _138148) ? 80u : _138218), 2147483584u) >> 2u) * 4 + 0));
+                                float _138225 = asfloat(_hb_138139.Load<uint>((min(((_138218 < _138148) ? 80u : _138218), 2147483584u) >> 2u) * 4 + 0));
                                 uint _138232 = asuint(heap_Texture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_354 >> 2u) * 4 + 0))), NULL_SLOT)).Load(int3(uint2(_283, _284), 0u)).y);
                                 uint _138233 = 8u + _138148;
                                 uint _138241 = 12u + _138148;
@@ -33345,8 +33455,8 @@ void comp_main()
                                 precise float _138298 = _138217 * _309;
                                 precise float _138299 = _138297 * (-2.0f);
                                 precise float _138300 = _138299 + 1.0f;
-                                precise float _138301 = asfloat(heap_ByteAddressBuffer(_138139).Load<uint>((min(((_138241 < _138148) ? 12u : _138241), 2147483584u) >> 2u) * 4 + 0)) + 1.0f;
-                                precise float _138302 = asfloat(heap_ByteAddressBuffer(_138139).Load<uint>((min(((_138281 < _138148) ? 32u : _138281), 2147483584u) >> 2u) * 4 + 0)) * _138300;
+                                precise float _138301 = asfloat(_hb_138139.Load<uint>((min(((_138241 < _138148) ? 12u : _138241), 2147483584u) >> 2u) * 4 + 0)) + 1.0f;
+                                precise float _138302 = asfloat(_hb_138139.Load<uint>((min(((_138281 < _138148) ? 32u : _138281), 2147483584u) >> 2u) * 4 + 0)) * _138300;
                                 precise float _138303 = 255.0f * _138149.y;
                                 precise float _138304 = 255.0f * _138149.z;
                                 precise float _138305 = 255.0f * _138149.w;
@@ -33357,13 +33467,13 @@ void comp_main()
                                 precise float _138320 = _138319 + (-1.0f);
                                 precise float _138321 = 1.0f / _138314;
                                 precise float _138323 = 0.00024420025874860584735870361328125f * float(4095u & _138309);
-                                precise float _138324 = asfloat(heap_ByteAddressBuffer(_138139).Load<uint>((min(((_138273 < _138148) ? 28u : _138273), 2147483584u) >> 2u) * 4 + 0)) * _138320;
+                                precise float _138324 = asfloat(_hb_138139.Load<uint>((min(((_138273 < _138148) ? 28u : _138273), 2147483584u) >> 2u) * 4 + 0)) * _138320;
                                 precise float _138325 = _138324 + _138302;
                                 precise float _138326 = 0.00024420025874860584735870361328125f * float((((uint(_138305) << 16u) | _138309) >> 12u) & 4095u);
                                 precise float _138327 = _138323 * 2.0f;
                                 precise float _138328 = _138327 + (-1.0f);
-                                precise float _138329 = asfloat(heap_ByteAddressBuffer(_138139).Load<uint>((min(((_138289 < _138148) ? 36u : _138289), 2147483584u) >> 2u) * 4 + 0)) + _138325;
-                                precise float _138330 = asfloat(heap_ByteAddressBuffer(_138139).Load<uint>((min(((_138233 < _138148) ? 8u : _138233), 2147483584u) >> 2u) * 4 + 0)) * _138321;
+                                precise float _138329 = asfloat(_hb_138139.Load<uint>((min(((_138289 < _138148) ? 36u : _138289), 2147483584u) >> 2u) * 4 + 0)) + _138325;
+                                precise float _138330 = asfloat(_hb_138139.Load<uint>((min(((_138233 < _138148) ? 8u : _138233), 2147483584u) >> 2u) * 4 + 0)) * _138321;
                                 precise float _138331 = _138326 * 2.0f;
                                 precise float _138332 = _138331 + (-1.0f);
                                 precise float _138334 = 1.0f - abs(_138328);
@@ -33375,11 +33485,11 @@ void comp_main()
                                 precise float _138365 = _138328 + ((_317 ? false : (_319 ? false : (_321 ? false : (_322 ? false : (0.0f <= _138328))))) ? _138353 : _138346);
                                 precise float _138366 = _138357 * _138357;
                                 bool _138367 = 1u == (3u & _138232);
-                                precise float _138368 = asfloat(heap_ByteAddressBuffer(_138139).Load<uint>((min(((_138257 < _138148) ? 20u : _138257), 2147483584u) >> 2u) * 4 + 0)) * _138300;
+                                precise float _138368 = asfloat(_hb_138139.Load<uint>((min(((_138257 < _138148) ? 20u : _138257), 2147483584u) >> 2u) * 4 + 0)) * _138300;
                                 precise float _138369 = _138185 * _138300;
                                 precise float _138370 = _138365 * _138365;
                                 precise float _138371 = _138370 + _138366;
-                                precise float _138372 = asfloat(heap_ByteAddressBuffer(_138139).Load<uint>((min(((_138249 < _138148) ? 16u : _138249), 2147483584u) >> 2u) * 4 + 0)) * _138320;
+                                precise float _138372 = asfloat(_hb_138139.Load<uint>((min(((_138249 < _138148) ? 16u : _138249), 2147483584u) >> 2u) * 4 + 0)) * _138320;
                                 precise float _138373 = _138372 + _138368;
                                 precise float _138374 = _138177 * _138320;
                                 precise float _138375 = _138374 + _138369;
@@ -33387,7 +33497,7 @@ void comp_main()
                                 precise float _138377 = _138376 + _138371;
                                 precise float _138384 = (-0.0f) - _138330;
                                 float _138385 = (_317 ? false : (_319 ? false : (_321 ? false : (_322 ? false : ((1u == (1u & (_138232 >> 6u))) || ((2u == _138318) || _138367)))))) ? _138384 : _138330;
-                                precise float _138387 = asfloat(heap_ByteAddressBuffer(_138139).Load<uint>((min(((_138265 < _138148) ? 24u : _138265), 2147483584u) >> 2u) * 4 + 0)) + _138373;
+                                precise float _138387 = asfloat(_hb_138139.Load<uint>((min(((_138265 < _138148) ? 24u : _138265), 2147483584u) >> 2u) * 4 + 0)) + _138373;
                                 precise float _138388 = _138193 + _138375;
                                 float _138389 = rsqrt(_138377);
                                 float _138390 = abs(_138385);
@@ -33464,6 +33574,7 @@ void comp_main()
                                 {
                                     uint _138540 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 288u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                     uint _138541 = min(_138540, NULL_SLOT);
+                                    ByteAddressBuffer _hb_138541 = heap_ByteAddressBuffer(_138541);
                                     uint _138550 = asuint(asfloat(view_shifts.Load<uint>((min((min(_138540, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                     uint _138551 = 580u + _138550;
                                     uint _138559 = 584u + _138550;
@@ -33471,12 +33582,13 @@ void comp_main()
                                     bool _138573 = (_138571 >> 31u) != 0u;
                                     uint _138576 = _138573 ? (_138571 << 4u) : 0u;
                                     uint _138577 = min((_138573 ? HEAP_VIEW_SLOT : _138571), NULL_SLOT);
+                                    ByteAddressBuffer _hb_138577 = heap_ByteAddressBuffer(_138577);
                                     uint _138581 = min((_138576 + 528u), 2147483584u) >> 2u;
-                                    float4 _138594 = asfloat(uint4(heap_ByteAddressBuffer(_138577).Load<uint>(_138581 * 4 + 0), heap_ByteAddressBuffer(_138577).Load<uint>((_138581 + 1u) * 4 + 0), heap_ByteAddressBuffer(_138577).Load<uint>((_138581 + 2u) * 4 + 0), heap_ByteAddressBuffer(_138577).Load<uint>((_138581 + 3u) * 4 + 0)));
+                                    float4 _138594 = asfloat(_hb_138577.Load4(_138581 * 4 + 0));
                                     uint _138601 = min((_138576 + 544u), 2147483584u) >> 2u;
-                                    float4 _138614 = asfloat(uint4(heap_ByteAddressBuffer(_138577).Load<uint>(_138601 * 4 + 0), heap_ByteAddressBuffer(_138577).Load<uint>((_138601 + 1u) * 4 + 0), heap_ByteAddressBuffer(_138577).Load<uint>((_138601 + 2u) * 4 + 0), heap_ByteAddressBuffer(_138577).Load<uint>((_138601 + 3u) * 4 + 0)));
+                                    float4 _138614 = asfloat(_hb_138577.Load4(_138601 * 4 + 0));
                                     uint _138621 = min((_138576 + 560u), 2147483584u) >> 2u;
-                                    float4 _138634 = asfloat(uint4(heap_ByteAddressBuffer(_138577).Load<uint>(_138621 * 4 + 0), heap_ByteAddressBuffer(_138577).Load<uint>((_138621 + 1u) * 4 + 0), heap_ByteAddressBuffer(_138577).Load<uint>((_138621 + 2u) * 4 + 0), heap_ByteAddressBuffer(_138577).Load<uint>((_138621 + 3u) * 4 + 0)));
+                                    float4 _138634 = asfloat(_hb_138577.Load4(_138621 * 4 + 0));
                                     precise float _138639 = _138594.x * _138400;
                                     precise float _138640 = _138614.x * _138400;
                                     precise float _138641 = _138634.x * _138400;
@@ -33528,9 +33640,9 @@ void comp_main()
                                     float _138719 = ((asuint(_138714) & 2147483647u) == 0u) ? 0.0f : max(0.0f, _138714);
                                     uint _138723 = _138708 | asuint(_138719);
                                     precise float _138728 = (-1.44269502162933349609375f) * (((_138723 & 2147483647u) == 0u) ? asfloat(_138723) : min(asfloat(_138708), _138719));
-                                    precise float _138730 = asfloat(heap_ByteAddressBuffer(_138541).Load<uint>((min(((_138559 < _138550) ? 584u : _138559), 2147483584u) >> 2u) * 4 + 0)) + exp2(_138728);
+                                    precise float _138730 = asfloat(_hb_138541.Load<uint>((min(((_138559 < _138550) ? 584u : _138559), 2147483584u) >> 2u) * 4 + 0)) + exp2(_138728);
                                     float _138731 = clamp(_138730, 0.0f, 1.0f);
-                                    precise float _138732 = asfloat(heap_ByteAddressBuffer(_138541).Load<uint>((min(((_138551 < _138550) ? 580u : _138551), 2147483584u) >> 2u) * 4 + 0)) - _138731;
+                                    precise float _138732 = asfloat(_hb_138541.Load<uint>((min(((_138551 < _138550) ? 580u : _138551), 2147483584u) >> 2u) * 4 + 0)) - _138731;
                                     precise float _138734 = asfloat(_138709) * _138732;
                                     precise float _138735 = _138734 + _138731;
                                     _138737 = asuint(_138735);
@@ -33554,8 +33666,9 @@ void comp_main()
                                     uint _138767 = asuint(asfloat(table_lists.Load<uint>((_110678 >> 2u) * 4 + 0)));
                                     bool _138769 = (_138767 >> 31u) != 0u;
                                     uint _138773 = min((_138769 ? HEAP_VIEW_SLOT : _138767), NULL_SLOT);
+                                    ByteAddressBuffer _hb_138773 = heap_ByteAddressBuffer(_138773);
                                     uint _138777 = min(((_138769 ? (_138767 << 4u) : 0u) + 176u), 2147483584u) >> 2u;
-                                    float4 _138785 = asfloat(uint4(_1127, _1127, heap_ByteAddressBuffer(_138773).Load<uint>((_138777 + 2u) * 4 + 0), heap_ByteAddressBuffer(_138773).Load<uint>((_138777 + 3u) * 4 + 0)));
+                                    float4 _138785 = asfloat(uint4(_1127, _1127, _hb_138773.Load<uint>((_138777 + 2u) * 4 + 0), _hb_138773.Load<uint>((_138777 + 3u) * 4 + 0)));
                                     float _138787 = _138785.w;
                                     precise float _138788 = _138785.z - _138787;
                                     precise float _138790 = asfloat(_138737) * _138788;
@@ -33569,8 +33682,9 @@ void comp_main()
                                     uint _138799 = asuint(asfloat(table_lists.Load<uint>((_110678 >> 2u) * 4 + 0)));
                                     bool _138801 = (_138799 >> 31u) != 0u;
                                     uint _138805 = min((_138801 ? HEAP_VIEW_SLOT : _138799), NULL_SLOT);
+                                    ByteAddressBuffer _hb_138805 = heap_ByteAddressBuffer(_138805);
                                     uint _138809 = min(((_138801 ? (_138799 << 4u) : 0u) + 192u), 2147483584u) >> 2u;
-                                    float4 _138817 = asfloat(uint4(_1127, _1127, heap_ByteAddressBuffer(_138805).Load<uint>((_138809 + 2u) * 4 + 0), heap_ByteAddressBuffer(_138805).Load<uint>((_138809 + 3u) * 4 + 0)));
+                                    float4 _138817 = asfloat(uint4(_1127, _1127, _hb_138805.Load<uint>((_138809 + 2u) * 4 + 0), _hb_138805.Load<uint>((_138809 + 3u) * 4 + 0)));
                                     float _138819 = _138817.w;
                                     precise float _138820 = _138817.z - _138819;
                                     precise float _138822 = asfloat(_138737) * _138820;
@@ -33634,10 +33748,11 @@ void comp_main()
                                 bool _138976 = (_138974 >> 31u) != 0u;
                                 uint _138979 = _138976 ? (_138974 << 4u) : 0u;
                                 uint _138980 = min((_138976 ? HEAP_VIEW_SLOT : _138974), NULL_SLOT);
+                                ByteAddressBuffer _hb_138980 = heap_ByteAddressBuffer(_138980);
                                 uint _138984 = min((_138979 + 208u), 2147483584u) >> 2u;
-                                float3 _138994 = asfloat(uint3(heap_ByteAddressBuffer(_138980).Load<uint>(_138984 * 4 + 0), heap_ByteAddressBuffer(_138980).Load<uint>((_138984 + 1u) * 4 + 0), heap_ByteAddressBuffer(_138980).Load<uint>((_138984 + 2u) * 4 + 0)));
+                                float3 _138994 = asfloat(_hb_138980.Load3(_138984 * 4 + 0));
                                 uint _139000 = min((_138979 + 224u), 2147483584u) >> 2u;
-                                float3 _139010 = asfloat(uint3(heap_ByteAddressBuffer(_138980).Load<uint>(_139000 * 4 + 0), heap_ByteAddressBuffer(_138980).Load<uint>((_139000 + 1u) * 4 + 0), heap_ByteAddressBuffer(_138980).Load<uint>((_139000 + 2u) * 4 + 0)));
+                                float3 _139010 = asfloat(_hb_138980.Load3(_139000 * 4 + 0));
                                 float _139014 = asfloat(_138885 ? _138880 : _138865);
                                 precise float _139015 = _139014 * ((_138943 == 0.5f) ? 0.0f : sin(_138941));
                                 precise float _139016 = _139014 * ((_138943 == 0.25f) ? 0.0f : cos(_138941));
@@ -33910,7 +34025,7 @@ void comp_main()
                                     _139100 = 0u;
                                 }
                                 precise float _139101 = _138201 + (-1.0f);
-                                precise float _139102 = asfloat(heap_ByteAddressBuffer(_138139).Load<uint>((min(((_138202 < _138148) ? 72u : _138202), 2147483584u) >> 2u) * 4 + 0)) + (-1.0f);
+                                precise float _139102 = asfloat(_hb_138139.Load<uint>((min(((_138202 < _138148) ? 72u : _138202), 2147483584u) >> 2u) * 4 + 0)) + (-1.0f);
                                 uint _139108 = min(asuint(asfloat(table_lists.Load<uint>((_111852 >> 2u) * 4 + 0))), NULL_SLOT);
                                 uint _139120 = uint(int(_139102));
                                 uint _139121 = uint(int(_139101));
@@ -33943,21 +34058,22 @@ void comp_main()
                                 float4 _139180 = heap_Texture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_112064 >> 2u) * 4 + 0))), NULL_SLOT)).Load(int3(uint2(_283, _284), 0u));
                                 uint _139190 = asuint(asfloat(table_lists.Load<uint>((_109 >> 2u) * 4 + 0)));
                                 uint _139191 = min(_139190, NULL_SLOT);
+                                ByteAddressBuffer _hb_139191 = heap_ByteAddressBuffer(_139191);
                                 uint _139200 = asuint(asfloat(view_shifts.Load<uint>((min((min(_139190, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                 uint _139201 = 8u + _139200;
-                                float _139208 = asfloat(heap_ByteAddressBuffer(_139191).Load<uint>((min(((_139201 < _139200) ? 8u : _139201), 2147483584u) >> 2u) * 4 + 0));
+                                float _139208 = asfloat(_hb_139191.Load<uint>((min(((_139201 < _139200) ? 8u : _139201), 2147483584u) >> 2u) * 4 + 0));
                                 uint _139209 = 16u + _139200;
-                                float _139216 = asfloat(heap_ByteAddressBuffer(_139191).Load<uint>((min(((_139209 < _139200) ? 16u : _139209), 2147483584u) >> 2u) * 4 + 0));
+                                float _139216 = asfloat(_hb_139191.Load<uint>((min(((_139209 < _139200) ? 16u : _139209), 2147483584u) >> 2u) * 4 + 0));
                                 uint _139217 = 20u + _139200;
-                                float _139224 = asfloat(heap_ByteAddressBuffer(_139191).Load<uint>((min(((_139217 < _139200) ? 20u : _139217), 2147483584u) >> 2u) * 4 + 0));
+                                float _139224 = asfloat(_hb_139191.Load<uint>((min(((_139217 < _139200) ? 20u : _139217), 2147483584u) >> 2u) * 4 + 0));
                                 uint _139225 = 24u + _139200;
-                                float _139232 = asfloat(heap_ByteAddressBuffer(_139191).Load<uint>((min(((_139225 < _139200) ? 24u : _139225), 2147483584u) >> 2u) * 4 + 0));
+                                float _139232 = asfloat(_hb_139191.Load<uint>((min(((_139225 < _139200) ? 24u : _139225), 2147483584u) >> 2u) * 4 + 0));
                                 uint _139233 = 28u + _139200;
-                                float _139240 = asfloat(heap_ByteAddressBuffer(_139191).Load<uint>((min(((_139233 < _139200) ? 28u : _139233), 2147483584u) >> 2u) * 4 + 0));
+                                float _139240 = asfloat(_hb_139191.Load<uint>((min(((_139233 < _139200) ? 28u : _139233), 2147483584u) >> 2u) * 4 + 0));
                                 uint _139241 = 32u + _139200;
-                                float _139248 = asfloat(heap_ByteAddressBuffer(_139191).Load<uint>((min(((_139241 < _139200) ? 32u : _139241), 2147483584u) >> 2u) * 4 + 0));
+                                float _139248 = asfloat(_hb_139191.Load<uint>((min(((_139241 < _139200) ? 32u : _139241), 2147483584u) >> 2u) * 4 + 0));
                                 uint _139249 = 36u + _139200;
-                                float _139256 = asfloat(heap_ByteAddressBuffer(_139191).Load<uint>((min(((_139249 < _139200) ? 36u : _139249), 2147483584u) >> 2u) * 4 + 0));
+                                float _139256 = asfloat(_hb_139191.Load<uint>((min(((_139249 < _139200) ? 36u : _139249), 2147483584u) >> 2u) * 4 + 0));
                                 precise float _139257 = (-0.0f) - _139173;
                                 precise float _139258 = _138225 * _139257;
                                 precise float _139259 = _139258 + _139159;
@@ -34425,18 +34541,19 @@ void comp_main()
                                                 {
                                                     uint _139727 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 480u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                     uint _139728 = min(_139727, NULL_SLOT);
+                                                    ByteAddressBuffer _hb_139728 = heap_ByteAddressBuffer(_139728);
                                                     uint _139737 = asuint(asfloat(view_shifts.Load<uint>((min((min(_139727, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                     uint _139738 = _139700 * 32u;
                                                     uint _139739 = _139738 + _139737;
                                                     uint _139743 = min(((_139739 < _139737) ? _139738 : _139739), 2147483584u) >> 2u;
-                                                    float3 _139753 = asfloat(uint3(heap_ByteAddressBuffer(_139728).Load<uint>(_139743 * 4 + 0), heap_ByteAddressBuffer(_139728).Load<uint>((_139743 + 1u) * 4 + 0), heap_ByteAddressBuffer(_139728).Load<uint>((_139743 + 2u) * 4 + 0)));
+                                                    float3 _139753 = asfloat(_hb_139728.Load3(_139743 * 4 + 0));
                                                     float _139754 = _139753.x;
                                                     float _139755 = _139753.y;
                                                     float _139756 = _139753.z;
                                                     uint _139757 = _139738 + 12u;
                                                     uint _139758 = _139757 + _139737;
                                                     uint _139762 = min(((_139758 < _139737) ? _139757 : _139758), 2147483584u) >> 2u;
-                                                    float3 _139772 = asfloat(uint3(heap_ByteAddressBuffer(_139728).Load<uint>(_139762 * 4 + 0), heap_ByteAddressBuffer(_139728).Load<uint>((_139762 + 1u) * 4 + 0), heap_ByteAddressBuffer(_139728).Load<uint>((_139762 + 2u) * 4 + 0)));
+                                                    float3 _139772 = asfloat(_hb_139728.Load3(_139762 * 4 + 0));
                                                     float _139773 = _139772.x;
                                                     uint _139774 = asuint(_139773);
                                                     float _139775 = _139772.y;
@@ -34512,8 +34629,9 @@ void comp_main()
                                                         uint _139840 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 2112u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                         bool _139842 = (_139840 >> 31u) != 0u;
                                                         uint _139846 = min((_139842 ? HEAP_VIEW_SLOT : _139840), NULL_SLOT);
+                                                        ByteAddressBuffer _hb_139846 = heap_ByteAddressBuffer(_139846);
                                                         uint _139850 = min(((_139842 ? (_139840 << 4u) : 0u) + 48u), 2147483584u) >> 2u;
-                                                        float4 _139858 = asfloat(uint4(_1127, _1127, heap_ByteAddressBuffer(_139846).Load<uint>((_139850 + 2u) * 4 + 0), heap_ByteAddressBuffer(_139846).Load<uint>((_139850 + 3u) * 4 + 0)));
+                                                        float4 _139858 = asfloat(uint4(_1127, _1127, _hb_139846.Load<uint>((_139850 + 2u) * 4 + 0), _hb_139846.Load<uint>((_139850 + 3u) * 4 + 0)));
                                                         float _139859 = _139858.z;
                                                         float _139860 = _139858.w;
                                                         precise float _139874 = _139860 * asfloat(_139638);
@@ -34667,7 +34785,7 @@ void comp_main()
                                                     bool _139995 = (_139993 >> 31u) != 0u;
                                                     uint _139999 = min((_139995 ? HEAP_VIEW_SLOT : _139993), NULL_SLOT);
                                                     uint _140003 = min(((_139995 ? (_139993 << 4u) : 0u) + 80u), 2147483584u) >> 2u;
-                                                    float3 _140013 = asfloat(uint3(heap_ByteAddressBuffer(_139999).Load<uint>(_140003 * 4 + 0), heap_ByteAddressBuffer(_139999).Load<uint>((_140003 + 1u) * 4 + 0), heap_ByteAddressBuffer(_139999).Load<uint>((_140003 + 2u) * 4 + 0)));
+                                                    float3 _140013 = asfloat(heap_ByteAddressBuffer(_139999).Load3(_140003 * 4 + 0));
                                                     float _140015 = _140013.y;
                                                     precise float _140017 = _139979 * _139979;
                                                     precise float _140018 = _140017 + _139983;
@@ -35068,7 +35186,7 @@ void comp_main()
                                     bool _140286 = (_140284 >> 31u) != 0u;
                                     uint _140290 = min((_140286 ? HEAP_VIEW_SLOT : _140284), NULL_SLOT);
                                     uint _140294 = min(((_140286 ? (_140284 << 4u) : 0u) + 256u), 2147483584u) >> 2u;
-                                    float2 _140301 = asfloat(uint2(heap_ByteAddressBuffer(_140290).Load<uint>(_140294 * 4 + 0), heap_ByteAddressBuffer(_140290).Load<uint>((_140294 + 1u) * 4 + 0)));
+                                    float2 _140301 = asfloat(heap_ByteAddressBuffer(_140290).Load2(_140294 * 4 + 0));
                                     float _140302 = _140301.x;
                                     precise float _140304 = clamp(_140275, 0.0f, 1.0f) * _140279;
                                     uint _140305 = asuint(_140304);
@@ -35088,12 +35206,13 @@ void comp_main()
                                     {
                                         uint _140337 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 320u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                         uint _140338 = min(_140337, NULL_SLOT);
+                                        ByteAddressBuffer _hb_140338 = heap_ByteAddressBuffer(_140338);
                                         uint _140347 = asuint(asfloat(view_shifts.Load<uint>((min((min(_140337, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                         uint _140348 = 1532u + _140347;
                                         uint _140357 = 1536u + _140347;
                                         uint _140368 = 1520u + _140347;
-                                        precise float _140379 = 0.3333333432674407958984375f * float(asuint(asfloat(heap_ByteAddressBuffer(_140338).Load<uint>((min(((_140357 < _140347) ? 1536u : _140357), 2147483584u) >> 2u) * 4 + 0))) + _284);
-                                        precise float _140380 = 0.3333333432674407958984375f * float(asuint(asfloat(heap_ByteAddressBuffer(_140338).Load<uint>((min(((_140348 < _140347) ? 1532u : _140348), 2147483584u) >> 2u) * 4 + 0))) + _283);
+                                        precise float _140379 = 0.3333333432674407958984375f * float(asuint(asfloat(_hb_140338.Load<uint>((min(((_140357 < _140347) ? 1536u : _140357), 2147483584u) >> 2u) * 4 + 0))) + _284);
+                                        precise float _140380 = 0.3333333432674407958984375f * float(asuint(asfloat(_hb_140338.Load<uint>((min(((_140348 < _140347) ? 1532u : _140348), 2147483584u) >> 2u) * 4 + 0))) + _283);
                                         float _140381 = frac(_140379);
                                         float _140383 = (_140381 >= 1.0f) ? 0.999999940395355224609375f : _140381;
                                         precise float _140384 = (-0.0f) - _140379;
@@ -35106,7 +35225,7 @@ void comp_main()
                                         precise float _140404 = 3.0f * _140397;
                                         precise float _140405 = 3.0f * ((_317 ? false : (_319 ? false : (_321 ? false : (_322 ? false : (_140380 >= _140395))))) ? _140394 : _140402);
                                         precise float _140406 = _140405 + _140404;
-                                        uint _140408 = asuint(asfloat(heap_ByteAddressBuffer(_140338).Load<uint>((min(((_140368 < _140347) ? 1520u : _140368), 2147483584u) >> 2u) * 4 + 0))) + uint(int(_140406));
+                                        uint _140408 = asuint(asfloat(_hb_140338.Load<uint>((min(((_140368 < _140347) ? 1520u : _140368), 2147483584u) >> 2u) * 4 + 0))) + uint(int(_140406));
                                         uint _140413 = uint((954437177ull * uint64_t(_140408)) >> 32ull) >> 1u;
                                         uint _140416 = _140408 - ((_140413 << 3u) + _140413);
                                         bool _140417 = 0u != _140416;
@@ -35186,6 +35305,7 @@ void comp_main()
                                             {
                                                 uint _140545 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 640u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                 uint _140546 = min(_140545, NULL_SLOT);
+                                                ByteAddressBuffer _hb_140546 = heap_ByteAddressBuffer(_140546);
                                                 uint _140555 = asuint(asfloat(view_shifts.Load<uint>((min((min(_140545, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                 precise float _140556 = 1.0f - _140245;
                                                 float _140557 = log2(_140556);
@@ -35194,11 +35314,11 @@ void comp_main()
                                                 uint _140561 = _140560 + _140555;
                                                 uint _140569 = _140559 + 40u;
                                                 uint _140570 = _140569 + _140555;
-                                                float _140577 = asfloat(heap_ByteAddressBuffer(_140546).Load<uint>((min(((_140570 < _140555) ? _140569 : _140570), 2147483584u) >> 2u) * 4 + 0));
+                                                float _140577 = asfloat(_hb_140546.Load<uint>((min(((_140570 < _140555) ? _140569 : _140570), 2147483584u) >> 2u) * 4 + 0));
                                                 uint _140578 = _140559 + 44u;
                                                 uint _140579 = _140578 + _140555;
-                                                precise float _140587 = asfloat(heap_ByteAddressBuffer(_140546).Load<uint>((min(((_140561 < _140555) ? _140560 : _140561), 2147483584u) >> 2u) * 4 + 0)) * _140557;
-                                                precise float _140588 = asfloat(heap_ByteAddressBuffer(_140546).Load<uint>((min(((_140579 < _140555) ? _140578 : _140579), 2147483584u) >> 2u) * 4 + 0)) - _140577;
+                                                precise float _140587 = asfloat(_hb_140546.Load<uint>((min(((_140561 < _140555) ? _140560 : _140561), 2147483584u) >> 2u) * 4 + 0)) * _140557;
+                                                precise float _140588 = asfloat(_hb_140546.Load<uint>((min(((_140579 < _140555) ? _140578 : _140579), 2147483584u) >> 2u) * 4 + 0)) - _140577;
                                                 precise float _140590 = exp2(_140587) * _140588;
                                                 precise float _140591 = _140590 + _140577;
                                                 _140593 = asuint(_140557);
@@ -36389,6 +36509,7 @@ void comp_main()
                                                     uint _151653 = min((((_133 + 256u) >> 5u) << 2u), 2147483584u);
                                                     uint _151658 = asuint(asfloat(table_lists.Load<uint>((_151653 >> 2u) * 4 + 0)));
                                                     uint _151659 = min(_151658, NULL_SLOT);
+                                                    ByteAddressBuffer _hb_151659 = heap_ByteAddressBuffer(_151659);
                                                     uint _151668 = asuint(asfloat(view_shifts.Load<uint>((min((min(_151658, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                     uint _151677 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 320u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                     uint _151678 = min(_151677, NULL_SLOT);
@@ -36396,7 +36517,7 @@ void comp_main()
                                                     uint _151688 = _151648 * 116u;
                                                     uint _151689 = _151688 + 8u;
                                                     uint _151690 = _151689 + _151668;
-                                                    uint _151698 = asuint(asfloat(heap_ByteAddressBuffer(_151659).Load<uint>((min(((_151690 < _151668) ? _151689 : _151690), 2147483584u) >> 2u) * 4 + 0)));
+                                                    uint _151698 = asuint(asfloat(_hb_151659.Load<uint>((min(((_151690 < _151668) ? _151689 : _151690), 2147483584u) >> 2u) * 4 + 0)));
                                                     uint _151699 = _151688 + _151668;
                                                     uint _151708 = 1808u + _151687;
                                                     uint _152315;
@@ -36557,6 +36678,7 @@ void comp_main()
                                                             {
                                                                 uint _151873 = asuint(asfloat(table_lists.Load<uint>((_151653 >> 2u) * 4 + 0)));
                                                                 uint _151874 = min(_151873, NULL_SLOT);
+                                                                ByteAddressBuffer _hb_151874 = heap_ByteAddressBuffer(_151874);
                                                                 uint _151883 = asuint(asfloat(view_shifts.Load<uint>((min((min(_151873, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                                 float _151884 = asfloat(_151862);
                                                                 precise float _151885 = 1.0f - _151884;
@@ -36566,8 +36688,8 @@ void comp_main()
                                                                 uint _151889 = _151888 + _151883;
                                                                 uint _151898 = _151688 + 24u;
                                                                 uint _151899 = _151898 + _151883;
-                                                                uint _151907 = asuint(asfloat(heap_ByteAddressBuffer(_151874).Load<uint>((min(((_151899 < _151883) ? _151898 : _151899), 2147483584u) >> 2u) * 4 + 0)));
-                                                                uint _151908 = asuint(asfloat(heap_ByteAddressBuffer(_151874).Load<uint>((min(((_151889 < _151883) ? _151888 : _151889), 2147483584u) >> 2u) * 4 + 0))) << 5u;
+                                                                uint _151907 = asuint(asfloat(_hb_151874.Load<uint>((min(((_151899 < _151883) ? _151898 : _151899), 2147483584u) >> 2u) * 4 + 0)));
+                                                                uint _151908 = asuint(asfloat(_hb_151874.Load<uint>((min(((_151889 < _151883) ? _151888 : _151889), 2147483584u) >> 2u) * 4 + 0))) << 5u;
                                                                 bool _151909 = int(0u) > int(_151907);
                                                                 uint _152058;
                                                                 uint _152059;
@@ -36642,7 +36764,7 @@ void comp_main()
                                                                 uint _152104 = _151688 + 28u;
                                                                 uint _152105 = _152104 + _152102;
                                                                 uint _152109 = min(((_152105 < _152102) ? _152104 : _152105), 2147483584u) >> 2u;
-                                                                float2 _152116 = asfloat(uint2(heap_ByteAddressBuffer(_152093).Load<uint>(_152109 * 4 + 0), heap_ByteAddressBuffer(_152093).Load<uint>((_152109 + 1u) * 4 + 0)));
+                                                                float2 _152116 = asfloat(heap_ByteAddressBuffer(_152093).Load2(_152109 * 4 + 0));
                                                                 uint _152118 = asuint(_152116.x);
                                                                 uint _152120 = asuint(_152116.y);
                                                                 uint _152126 = min(min(((_151864 << 5u) >> 5u), TITLE_LIMIT), NULL_SLOT);
@@ -36808,7 +36930,7 @@ void comp_main()
                                                         _152332 = _151344;
                                                     }
                                                     _178311 = _151641;
-                                                    _178315 = (3u != (23u & asuint(asfloat(heap_ByteAddressBuffer(_151659).Load<uint>((min(((_151699 < _151668) ? _151688 : _151699), 2147483584u) >> 2u) * 4 + 0))))) ? _152317 : 0u;
+                                                    _178315 = (3u != (23u & asuint(asfloat(_hb_151659.Load<uint>((min(((_151699 < _151668) ? _151688 : _151699), 2147483584u) >> 2u) * 4 + 0))))) ? _152317 : 0u;
                                                     _178319 = _152315;
                                                     _178323 = _152316;
                                                     _178327 = _152317;
@@ -37229,7 +37351,7 @@ void comp_main()
                                             bool _152459 = (_152457 >> 31u) != 0u;
                                             uint _152463 = min((_152459 ? HEAP_VIEW_SLOT : _152457), NULL_SLOT);
                                             uint _152467 = min(((_152459 ? (_152457 << 4u) : 0u) + 256u), 2147483584u) >> 2u;
-                                            float2 _152474 = asfloat(uint2(heap_ByteAddressBuffer(_152463).Load<uint>(_152467 * 4 + 0), heap_ByteAddressBuffer(_152463).Load<uint>((_152467 + 1u) * 4 + 0)));
+                                            float2 _152474 = asfloat(heap_ByteAddressBuffer(_152463).Load2(_152467 * 4 + 0));
                                             float _152475 = _152474.x;
                                             precise float _152477 = clamp(_152447, 0.0f, 1.0f) * _152452;
                                             uint _152478 = asuint(_152477);
@@ -37252,12 +37374,13 @@ void comp_main()
                                             {
                                                 uint _152513 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 320u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                 uint _152514 = min(_152513, NULL_SLOT);
+                                                ByteAddressBuffer _hb_152514 = heap_ByteAddressBuffer(_152514);
                                                 uint _152523 = asuint(asfloat(view_shifts.Load<uint>((min((min(_152513, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                 uint _152524 = 1532u + _152523;
                                                 uint _152533 = 1536u + _152523;
                                                 uint _152542 = 1520u + _152523;
-                                                precise float _152555 = 0.3333333432674407958984375f * float(asuint(asfloat(heap_ByteAddressBuffer(_152514).Load<uint>((min(((_152533 < _152523) ? 1536u : _152533), 2147483584u) >> 2u) * 4 + 0))) + _284);
-                                                precise float _152556 = 0.3333333432674407958984375f * float(asuint(asfloat(heap_ByteAddressBuffer(_152514).Load<uint>((min(((_152524 < _152523) ? 1532u : _152524), 2147483584u) >> 2u) * 4 + 0))) + _283);
+                                                precise float _152555 = 0.3333333432674407958984375f * float(asuint(asfloat(_hb_152514.Load<uint>((min(((_152533 < _152523) ? 1536u : _152533), 2147483584u) >> 2u) * 4 + 0))) + _284);
+                                                precise float _152556 = 0.3333333432674407958984375f * float(asuint(asfloat(_hb_152514.Load<uint>((min(((_152524 < _152523) ? 1532u : _152524), 2147483584u) >> 2u) * 4 + 0))) + _283);
                                                 float _152557 = frac(_152555);
                                                 float _152559 = (_152557 >= 1.0f) ? 0.999999940395355224609375f : _152557;
                                                 precise float _152560 = (-0.0f) - _152555;
@@ -37270,7 +37393,7 @@ void comp_main()
                                                 precise float _152580 = 3.0f * _152573;
                                                 precise float _152581 = 3.0f * ((_317 ? false : (_319 ? false : (_321 ? false : (_322 ? false : (_152556 >= _152571))))) ? _152570 : _152578);
                                                 precise float _152582 = _152581 + _152580;
-                                                uint _152584 = asuint(asfloat(heap_ByteAddressBuffer(_152514).Load<uint>((min(((_152542 < _152523) ? 1520u : _152542), 2147483584u) >> 2u) * 4 + 0))) + uint(int(_152582));
+                                                uint _152584 = asuint(asfloat(_hb_152514.Load<uint>((min(((_152542 < _152523) ? 1520u : _152542), 2147483584u) >> 2u) * 4 + 0))) + uint(int(_152582));
                                                 uint _152589 = uint((954437177ull * uint64_t(_152584)) >> 32ull) >> 1u;
                                                 uint _152592 = _152584 - ((_152589 << 3u) + _152589);
                                                 bool _152593 = 0u != _152592;
@@ -37340,6 +37463,7 @@ void comp_main()
                                                     {
                                                         uint _152718 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 640u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                         uint _152719 = min(_152718, NULL_SLOT);
+                                                        ByteAddressBuffer _hb_152719 = heap_ByteAddressBuffer(_152719);
                                                         uint _152728 = asuint(asfloat(view_shifts.Load<uint>((min((min(_152718, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                         precise float _152729 = 1.0f - _152391;
                                                         uint _152731 = _152381 * 48u;
@@ -37347,11 +37471,11 @@ void comp_main()
                                                         uint _152733 = _152732 + _152728;
                                                         uint _152741 = _152731 + 40u;
                                                         uint _152742 = _152741 + _152728;
-                                                        float _152749 = asfloat(heap_ByteAddressBuffer(_152719).Load<uint>((min(((_152742 < _152728) ? _152741 : _152742), 2147483584u) >> 2u) * 4 + 0));
+                                                        float _152749 = asfloat(_hb_152719.Load<uint>((min(((_152742 < _152728) ? _152741 : _152742), 2147483584u) >> 2u) * 4 + 0));
                                                         uint _152750 = _152731 + 44u;
                                                         uint _152751 = _152750 + _152728;
-                                                        precise float _152759 = asfloat(heap_ByteAddressBuffer(_152719).Load<uint>((min(((_152733 < _152728) ? _152732 : _152733), 2147483584u) >> 2u) * 4 + 0)) * log2(_152729);
-                                                        precise float _152760 = asfloat(heap_ByteAddressBuffer(_152719).Load<uint>((min(((_152751 < _152728) ? _152750 : _152751), 2147483584u) >> 2u) * 4 + 0)) - _152749;
+                                                        precise float _152759 = asfloat(_hb_152719.Load<uint>((min(((_152733 < _152728) ? _152732 : _152733), 2147483584u) >> 2u) * 4 + 0)) * log2(_152729);
+                                                        precise float _152760 = asfloat(_hb_152719.Load<uint>((min(((_152751 < _152728) ? _152750 : _152751), 2147483584u) >> 2u) * 4 + 0)) - _152749;
                                                         precise float _152762 = exp2(_152759) * _152760;
                                                         precise float _152763 = _152762 + _152749;
                                                         _152765 = asuint(_152763);
@@ -38112,6 +38236,7 @@ void comp_main()
                                                             uint _163378 = min((((_133 + 256u) >> 5u) << 2u), 2147483584u);
                                                             uint _163383 = asuint(asfloat(table_lists.Load<uint>((_163378 >> 2u) * 4 + 0)));
                                                             uint _163384 = min(_163383, NULL_SLOT);
+                                                            ByteAddressBuffer _hb_163384 = heap_ByteAddressBuffer(_163384);
                                                             uint _163393 = asuint(asfloat(view_shifts.Load<uint>((min((min(_163383, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                             uint _163402 = asuint(asfloat(table_lists.Load<uint>((min((((_133 + 320u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                             uint _163403 = min(_163402, NULL_SLOT);
@@ -38122,7 +38247,7 @@ void comp_main()
                                                             uint _163424 = _163413 + _163393;
                                                             uint _163433 = 1808u + _163412;
                                                             uint _164026;
-                                                            if (asuint(asfloat(heap_ByteAddressBuffer(_163403).Load<uint>((min(((_163433 < _163412) ? 1808u : _163433), 2147483584u) >> 2u) * 4 + 0))) == asuint(asfloat(heap_ByteAddressBuffer(_163384).Load<uint>((min(((_163415 < _163393) ? _163414 : _163415), 2147483584u) >> 2u) * 4 + 0))))
+                                                            if (asuint(asfloat(heap_ByteAddressBuffer(_163403).Load<uint>((min(((_163433 < _163412) ? 1808u : _163433), 2147483584u) >> 2u) * 4 + 0))) == asuint(asfloat(_hb_163384.Load<uint>((min(((_163415 < _163393) ? _163414 : _163415), 2147483584u) >> 2u) * 4 + 0))))
                                                             {
                                                                 uint _163447 = asuint(asfloat(table_lists.Load<uint>((_163378 >> 2u) * 4 + 0)));
                                                                 uint _163448 = min(_163447, NULL_SLOT);
@@ -38199,6 +38324,7 @@ void comp_main()
                                                                     {
                                                                         uint _163594 = asuint(asfloat(table_lists.Load<uint>((_163378 >> 2u) * 4 + 0)));
                                                                         uint _163595 = min(_163594, NULL_SLOT);
+                                                                        ByteAddressBuffer _hb_163595 = heap_ByteAddressBuffer(_163595);
                                                                         uint _163604 = asuint(asfloat(view_shifts.Load<uint>((min((min(_163594, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                                                         float _163605 = asfloat(_163586);
                                                                         precise float _163606 = 1.0f - _163605;
@@ -38208,8 +38334,8 @@ void comp_main()
                                                                         uint _163610 = _163609 + _163604;
                                                                         uint _163619 = _163413 + 24u;
                                                                         uint _163620 = _163619 + _163604;
-                                                                        uint _163628 = asuint(asfloat(heap_ByteAddressBuffer(_163595).Load<uint>((min(((_163620 < _163604) ? _163619 : _163620), 2147483584u) >> 2u) * 4 + 0)));
-                                                                        uint _163629 = asuint(asfloat(heap_ByteAddressBuffer(_163595).Load<uint>((min(((_163610 < _163604) ? _163609 : _163610), 2147483584u) >> 2u) * 4 + 0))) << 5u;
+                                                                        uint _163628 = asuint(asfloat(_hb_163595.Load<uint>((min(((_163620 < _163604) ? _163619 : _163620), 2147483584u) >> 2u) * 4 + 0)));
+                                                                        uint _163629 = asuint(asfloat(_hb_163595.Load<uint>((min(((_163610 < _163604) ? _163609 : _163610), 2147483584u) >> 2u) * 4 + 0))) << 5u;
                                                                         bool _163630 = int(0u) > int(_163628);
                                                                         uint _163779;
                                                                         uint _163780;
@@ -38284,7 +38410,7 @@ void comp_main()
                                                                         uint _163825 = _163413 + 28u;
                                                                         uint _163826 = _163825 + _163823;
                                                                         uint _163830 = min(((_163826 < _163823) ? _163825 : _163826), 2147483584u) >> 2u;
-                                                                        float2 _163837 = asfloat(uint2(heap_ByteAddressBuffer(_163814).Load<uint>(_163830 * 4 + 0), heap_ByteAddressBuffer(_163814).Load<uint>((_163830 + 1u) * 4 + 0)));
+                                                                        float2 _163837 = asfloat(heap_ByteAddressBuffer(_163814).Load2(_163830 * 4 + 0));
                                                                         uint _163839 = asuint(_163837.x);
                                                                         uint _163841 = asuint(_163837.y);
                                                                         uint _163847 = min(min(((_163588 << 5u) >> 5u), TITLE_LIMIT), NULL_SLOT);
@@ -38355,7 +38481,7 @@ void comp_main()
                                                                 _164026 = 0u;
                                                             }
                                                             _177884 = _163368;
-                                                            _177889 = (3u != (23u & asuint(asfloat(heap_ByteAddressBuffer(_163384).Load<uint>((min(((_163424 < _163393) ? _163413 : _163424), 2147483584u) >> 2u) * 4 + 0))))) ? _164026 : 0u;
+                                                            _177889 = (3u != (23u & asuint(asfloat(_hb_163384.Load<uint>((min(((_163424 < _163393) ? _163413 : _163424), 2147483584u) >> 2u) * 4 + 0))))) ? _164026 : 0u;
                                                         }
                                                         else
                                                         {
@@ -38453,6 +38579,7 @@ void comp_main()
                             {
                                 uint _164086 = asuint(asfloat(table_lists.Load<uint>((_109 >> 2u) * 4 + 0)));
                                 uint _164087 = min(_164086, NULL_SLOT);
+                                ByteAddressBuffer _hb_164087 = heap_ByteAddressBuffer(_164087);
                                 uint _164096 = asuint(asfloat(view_shifts.Load<uint>((min((min(_164086, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                 float4 _164097 = heap_Texture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_111068 >> 2u) * 4 + 0))), NULL_SLOT)).Load(int3(uint2(_283, _284), 0u));
                                 float _164099 = _164097.y;
@@ -38460,19 +38587,19 @@ void comp_main()
                                 float _164101 = _164097.w;
                                 uint _164102 = 28u + _164096;
                                 uint _164106 = min(((_164102 < _164096) ? 28u : _164102), 2147483584u) >> 2u;
-                                float3 _164116 = asfloat(uint3(heap_ByteAddressBuffer(_164087).Load<uint>(_164106 * 4 + 0), heap_ByteAddressBuffer(_164087).Load<uint>((_164106 + 1u) * 4 + 0), heap_ByteAddressBuffer(_164087).Load<uint>((_164106 + 2u) * 4 + 0)));
+                                float3 _164116 = asfloat(_hb_164087.Load3(_164106 * 4 + 0));
                                 float _164117 = _164116.x;
                                 float _164118 = _164116.y;
                                 float _164119 = _164116.z;
                                 uint _164120 = 16u + _164096;
                                 uint _164124 = min(((_164120 < _164096) ? 16u : _164120), 2147483584u) >> 2u;
-                                float3 _164134 = asfloat(uint3(heap_ByteAddressBuffer(_164087).Load<uint>(_164124 * 4 + 0), heap_ByteAddressBuffer(_164087).Load<uint>((_164124 + 1u) * 4 + 0), heap_ByteAddressBuffer(_164087).Load<uint>((_164124 + 2u) * 4 + 0)));
+                                float3 _164134 = asfloat(_hb_164087.Load3(_164124 * 4 + 0));
                                 float _164135 = _164134.x;
                                 float _164136 = _164134.y;
                                 float _164137 = _164134.z;
                                 uint _164146 = 40u + _164096;
                                 uint _164150 = min(((_164146 < _164096) ? 40u : _164146), 2147483584u) >> 2u;
-                                float3 _164160 = asfloat(uint3(heap_ByteAddressBuffer(_164087).Load<uint>(_164150 * 4 + 0), heap_ByteAddressBuffer(_164087).Load<uint>((_164150 + 1u) * 4 + 0), heap_ByteAddressBuffer(_164087).Load<uint>((_164150 + 2u) * 4 + 0)));
+                                float3 _164160 = asfloat(_hb_164087.Load3(_164150 * 4 + 0));
                                 float _164161 = _164160.x;
                                 float _164162 = _164160.y;
                                 float _164163 = _164160.z;
@@ -38532,22 +38659,24 @@ void comp_main()
                                 {
                                     uint _164337 = asuint(asfloat(table_lists.Load<uint>((min(((_101 >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                     uint _164338 = min(_164337, NULL_SLOT);
+                                    ByteAddressBuffer _hb_164338 = heap_ByteAddressBuffer(_164338);
                                     uint _164347 = asuint(asfloat(view_shifts.Load<uint>((min((min(_164337, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                     uint _164352 = asuint(asfloat(table_lists.Load<uint>((_109 >> 2u) * 4 + 0)));
                                     uint _164353 = min(_164352, NULL_SLOT);
+                                    ByteAddressBuffer _hb_164353 = heap_ByteAddressBuffer(_164353);
                                     uint _164362 = asuint(asfloat(view_shifts.Load<uint>((min((min(_164352, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                                     float4 _164363 = heap_Texture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((min((((_101 + 288u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), NULL_SLOT)).Load(int3(uint2(_283, _284), 0u));
                                     uint _164367 = 272u + _164347;
                                     uint _164375 = 276u + _164347;
                                     uint _164383 = 280u + _164347;
                                     uint _164391 = 68u + _164362;
-                                    float _164398 = asfloat(heap_ByteAddressBuffer(_164353).Load<uint>((min(((_164391 < _164362) ? 68u : _164391), 2147483584u) >> 2u) * 4 + 0));
+                                    float _164398 = asfloat(_hb_164353.Load<uint>((min(((_164391 < _164362) ? 68u : _164391), 2147483584u) >> 2u) * 4 + 0));
                                     uint _164399 = 72u + _164362;
-                                    float _164406 = asfloat(heap_ByteAddressBuffer(_164353).Load<uint>((min(((_164399 < _164362) ? 72u : _164399), 2147483584u) >> 2u) * 4 + 0));
+                                    float _164406 = asfloat(_hb_164353.Load<uint>((min(((_164399 < _164362) ? 72u : _164399), 2147483584u) >> 2u) * 4 + 0));
                                     uint _164407 = 76u + _164362;
-                                    float _164414 = asfloat(heap_ByteAddressBuffer(_164353).Load<uint>((min(((_164407 < _164362) ? 76u : _164407), 2147483584u) >> 2u) * 4 + 0));
+                                    float _164414 = asfloat(_hb_164353.Load<uint>((min(((_164407 < _164362) ? 76u : _164407), 2147483584u) >> 2u) * 4 + 0));
                                     uint _164415 = 80u + _164362;
-                                    float _164422 = asfloat(heap_ByteAddressBuffer(_164353).Load<uint>((min(((_164415 < _164362) ? 80u : _164415), 2147483584u) >> 2u) * 4 + 0));
+                                    float _164422 = asfloat(_hb_164353.Load<uint>((min(((_164415 < _164362) ? 80u : _164415), 2147483584u) >> 2u) * 4 + 0));
                                     precise float _164423 = 1.0f / _164398;
                                     precise float _164424 = 1.0f / _164406;
                                     precise float _164425 = _164363.x + _309;
@@ -38641,14 +38770,15 @@ void comp_main()
                                         bool _164620 = (_164618 >> 31u) != 0u;
                                         uint _164623 = _164620 ? (_164618 << 4u) : 0u;
                                         uint _164624 = min((_164620 ? HEAP_VIEW_SLOT : _164618), NULL_SLOT);
+                                        ByteAddressBuffer _hb_164624 = heap_ByteAddressBuffer(_164624);
                                         uint _164627 = min(_164623, 2147483584u) >> 2u;
-                                        float3 _164637 = asfloat(uint3(heap_ByteAddressBuffer(_164624).Load<uint>(_164627 * 4 + 0), heap_ByteAddressBuffer(_164624).Load<uint>((_164627 + 1u) * 4 + 0), heap_ByteAddressBuffer(_164624).Load<uint>((_164627 + 2u) * 4 + 0)));
+                                        float3 _164637 = asfloat(_hb_164624.Load3(_164627 * 4 + 0));
                                         uint _164643 = min((_164623 + 16u), 2147483584u) >> 2u;
-                                        float3 _164653 = asfloat(uint3(heap_ByteAddressBuffer(_164624).Load<uint>(_164643 * 4 + 0), heap_ByteAddressBuffer(_164624).Load<uint>((_164643 + 1u) * 4 + 0), heap_ByteAddressBuffer(_164624).Load<uint>((_164643 + 2u) * 4 + 0)));
+                                        float3 _164653 = asfloat(_hb_164624.Load3(_164643 * 4 + 0));
                                         uint _164659 = min((_164623 + 32u), 2147483584u) >> 2u;
-                                        float3 _164669 = asfloat(uint3(heap_ByteAddressBuffer(_164624).Load<uint>(_164659 * 4 + 0), heap_ByteAddressBuffer(_164624).Load<uint>((_164659 + 1u) * 4 + 0), heap_ByteAddressBuffer(_164624).Load<uint>((_164659 + 2u) * 4 + 0)));
+                                        float3 _164669 = asfloat(_hb_164624.Load3(_164659 * 4 + 0));
                                         uint _164675 = min((_164623 + 48u), 2147483584u) >> 2u;
-                                        float3 _164685 = asfloat(uint3(heap_ByteAddressBuffer(_164624).Load<uint>(_164675 * 4 + 0), heap_ByteAddressBuffer(_164624).Load<uint>((_164675 + 1u) * 4 + 0), heap_ByteAddressBuffer(_164624).Load<uint>((_164675 + 2u) * 4 + 0)));
+                                        float3 _164685 = asfloat(_hb_164624.Load3(_164675 * 4 + 0));
                                         float _164686 = _164685.x;
                                         float _164687 = _164685.y;
                                         float _164688 = _164685.z;
@@ -38707,7 +38837,7 @@ void comp_main()
                                         precise float _164795 = _164688 + mad(_164697, _111226, _164778);
                                         precise float _164796 = _164686 + mad(_164699, _111226, _164780);
                                         precise float _164797 = _164686 + mad(_164699, _111226, _164782);
-                                        precise float _164798 = (-0.0f) - asfloat(heap_ByteAddressBuffer(_164338).Load<uint>((min(((_164375 < _164347) ? 276u : _164375), 2147483584u) >> 2u) * 4 + 0));
+                                        precise float _164798 = (-0.0f) - asfloat(_hb_164338.Load<uint>((min(((_164375 < _164347) ? 276u : _164375), 2147483584u) >> 2u) * 4 + 0));
                                         precise float _164799 = _164798 * _164786;
                                         bool _164800 = _164798 == 0.0f;
                                         bool _164801 = _164786 == 0.0f;
@@ -38725,10 +38855,10 @@ void comp_main()
                                         precise float _164822 = _164798 * _164806;
                                         bool _164823 = _164806 == 0.0f;
                                         precise float _164826 = _164806 * _164806;
-                                        precise float _164828 = (-0.0f) - asfloat(heap_ByteAddressBuffer(_164338).Load<uint>((min(((_164367 < _164347) ? 272u : _164367), 2147483584u) >> 2u) * 4 + 0));
+                                        precise float _164828 = (-0.0f) - asfloat(_hb_164338.Load<uint>((min(((_164367 < _164347) ? 272u : _164367), 2147483584u) >> 2u) * 4 + 0));
                                         precise float _164831 = _164688 + mad(_164697, _111226, _164792);
                                         precise float _164836 = _164688 + mad(_164697, _111226, _164790);
-                                        precise float _164839 = (-0.0f) - asfloat(heap_ByteAddressBuffer(_164338).Load<uint>((min(((_164383 < _164347) ? 280u : _164383), 2147483584u) >> 2u) * 4 + 0));
+                                        precise float _164839 = (-0.0f) - asfloat(_hb_164338.Load<uint>((min(((_164383 < _164347) ? 280u : _164383), 2147483584u) >> 2u) * 4 + 0));
                                         float _164840 = mad(_164839, _164814, mad(_164828, _164796, (_164800 || _164801) ? 0.0f : _164799));
                                         float _164842 = mad(_164839, _164831, mad(_164828, _164811, (_164800 || _164808) ? 0.0f : _164807));
                                         float _164844 = mad(_164839, _164795, mad(_164828, _164819, (_164800 || _164816) ? 0.0f : _164815));

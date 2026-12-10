@@ -88,7 +88,7 @@ void comp_main()
         uint _126 = _67 * 512u;
         uint _128 = _126 + _125;
         uint _132 = min(((_128 < _125) ? _126 : _128), 2147483584u) >> 2u;
-        float4 _145 = asfloat(uint4(heap_ByteAddressBuffer(_114).Load<uint>(_132 * 4 + 0), heap_ByteAddressBuffer(_114).Load<uint>((_132 + 1u) * 4 + 0), heap_ByteAddressBuffer(_114).Load<uint>((_132 + 2u) * 4 + 0), heap_ByteAddressBuffer(_114).Load<uint>((_132 + 3u) * 4 + 0)));
+        float4 _145 = asfloat(heap_ByteAddressBuffer(_114).Load4(_132 * 4 + 0));
         float _146 = _145.x;
         float _147 = _145.y;
         float _148 = _145.z;
@@ -100,7 +100,7 @@ void comp_main()
         uint _174 = _159 + _173;
         uint _177 = min(_165, NULL_SLOT);
         uint _180 = min(((_174 < _173) ? _159 : _174), 2147483584u) >> 2u;
-        float2 _188 = asfloat(uint2(heap_ByteAddressBuffer(_177).Load<uint>(_180 * 4 + 0), heap_ByteAddressBuffer(_177).Load<uint>((_180 + 1u) * 4 + 0)));
+        float2 _188 = asfloat(heap_ByteAddressBuffer(_177).Load2(_180 * 4 + 0));
         uint _190 = asuint(_188.x);
         float2 _194 = spvUnpackHalf2x16(_190 >> 16u);
         float _195 = _194.x;

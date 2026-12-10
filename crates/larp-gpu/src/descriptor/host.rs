@@ -218,12 +218,16 @@ fn view_stride(view: &View) -> Option<u32> {
     })
 }
 
-/// What else the table of strides says of a typed buffer view of an integer
-/// format (`larp_shader::emit::VIEW_INTEGER`, `VIEW_SIGNED`), OR'ed into
-/// the stride; 0 for any other view. (VIctory 4243a96a, by cool_fox
-/// 9a6c829d6.)
+/// What else the table of strides says of a view: a typed buffer view of an
+/// integer format (`larp_shader::emit::VIEW_INTEGER`, `VIEW_SIGNED`), or a
+/// constant buffer view (`larp_shader::emit::VIEW_CONSTANT`), OR'ed into the
+/// stride; 0 for textures, ray-tracing structures, and non-integer buffers.
+/// (VIctory 4243a96a, by cool_fox 9a6c829d6.)
 fn view_kind(view: &View) -> u32 {
-    use larp_shader::emit::{VIEW_INTEGER, VIEW_SIGNED};
+    use larp_shader::emit::{VIEW_CONSTANT, VIEW_INTEGER, VIEW_SIGNED};
+    if matches!(view, View::Constant(..)) {
+        return VIEW_CONSTANT;
+    }
     match view_elements(view) {
         // R32G32B32A32, R32G32B32, R16G16B16A16, R32G32, R10G10B10A2,
         // R8G8B8A8, R16G16, R32, R8G8, R16, R8: UINT, then SINT.
@@ -1500,31 +1504,13 @@ impl HostHeap {
         }
     }
 
-    /// Records what title slot `index` now holds for shaders that pick
-    /// buffers from the heap: its element stride in the table, and whether
-    /// it is a buffer view at all.
-    fn note_buffer(&self, index: u32, view: Option<&View>) {
+    /// Publishes `stride_val` into the GPU-visible `SLOT_STRIDES` table for
+    /// heap slot `index`.
+    fn write_stride(&self, index: u32, stride_val: u32) {
         if self.sampler {
             return;
         }
-        // Counted: slots written with a placed texture view, and with a
-        // view of a texture object.
-        match view {
-            Some(View::Placed(false, resource, _)) if resource[0] != 1 => {
-                PLACED_TEXTURE_SLOTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            }
-            Some(View::Shader(r, _)) if crate::resource::buffer_bytes(*r as crate::object::This).is_none() => {
-                OBJECT_TEXTURE_SLOTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            }
-            _ => {}
-        }
         let opt = crate::perf_flags::opt_view_mirror();
-        let stride = view.and_then(view_stride);
-        // The stride, and in the bits above `VIEW_STRIDE_BITS` whether the
-        // view is a typed one of an integer format (its d16 accesses move
-        // bits); readers of the stride mask them off.
-        let kind = view.map_or(0, view_kind);
-        let stride_val = stride.unwrap_or(0) | kind;
         if let Some((_, _, data)) = &self.strides
             && index < larp_shader::emit::SLOT_STRIDES_COUNT
         {
@@ -1541,6 +1527,32 @@ impl HostHeap {
                 unsafe { (*data as *mut u32).add(index as usize).write_volatile(stride_val) };
             }
         }
+    }
+
+    /// Updates CPU-side buffer-slot tracking for `index` and returns the
+    /// `SLOT_STRIDES` word to publish (0 for textures/structures/nulls).
+    fn note_buffer_tracking(&self, index: u32, view: Option<&View>) -> u32 {
+        if self.sampler {
+            return 0;
+        }
+        // Counted: slots written with a placed texture view, and with a
+        // view of a texture object.
+        match view {
+            Some(View::Placed(false, resource, _)) if resource[0] != 1 => {
+                PLACED_TEXTURE_SLOTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            Some(View::Shader(r, _)) if crate::resource::buffer_bytes(*r as crate::object::This).is_none() => {
+                OBJECT_TEXTURE_SLOTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            _ => {}
+        }
+        let opt = crate::perf_flags::opt_view_mirror();
+        let stride = view.and_then(view_stride);
+        // The stride, and in the bits above `VIEW_STRIDE_BITS` whether the
+        // view is a typed one of an integer format or a constant buffer view;
+        // readers of the stride mask them off.
+        let kind = view.map_or(0, view_kind);
+        let stride_val = stride.unwrap_or(0) | kind;
         let word = (index as usize) >> 6;
         let bit = 1u64 << (index & 63);
         if opt
@@ -1550,7 +1562,7 @@ impl HostHeap {
                 .get(word)
                 .is_some_and(|w| w.load(std::sync::atomic::Ordering::Relaxed) & bit == 0)
         {
-            return;
+            return stride_val;
         }
         let mut buffers = self.buffers.lock().unwrap_or_else(|e| e.into_inner());
         let was = if stride.is_some() {
@@ -1571,6 +1583,16 @@ impl HostHeap {
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(index);
         }
+        stride_val
+    }
+
+    /// Records what title slot `index` now holds for shaders that pick
+    /// buffers from the heap: its element stride in the table, and whether
+    /// it is a buffer view at all.
+    fn note_buffer(&self, index: u32, view: Option<&View>) {
+        let stride_val = self.note_buffer_tracking(index, view);
+        self.write_stride(index, stride_val);
+        std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
     }
 
     /// Gives back `n` dynamic slots from `first` (an index [`dynamic`]
@@ -2066,7 +2088,15 @@ impl HostHeap {
                     crate::texevents::not_shown(handle);
                 }
             }
-            self.note_buffer(index, Some(&view));
+            let stride_val = self.note_buffer_tracking(index, Some(&view));
+            // When transitioning to a non-buffer/non-CBV slot (e.g. a live
+            // Texture T# or RT structure), clear SLOT_STRIDES to 0 BEFORE
+            // writing the descriptor into the shader-visible heap so no
+            // in-flight compute wave can read the new T# as a V# buffer/CBV.
+            if stride_val == 0 {
+                self.write_stride(index, 0);
+                std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
+            }
             // A view of a texture object that has no host copy yet waits
             // for it, as buffer views wait for a draw: the slot is made
             // when the texture gets its copy (`super::make_waiting`), or
@@ -2197,6 +2227,13 @@ impl HostHeap {
                 }
             }
             self.set_shift(index, kept.as_ref().map_or(0, |k| k.1));
+            // When transitioning to a buffer or CBV slot, publish its non-zero
+            // SLOT_STRIDES word ONLY AFTER the buffer/CBV/null descriptor has
+            // overwritten any prior live Texture T# in the heap slot.
+            if stride_val != 0 {
+                std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
+                self.write_stride(index, stride_val);
+            }
             let kept_res = kept.map(|k| k.0);
             // A title slot keeps why it reads nothing for the draws that
             // read it later; a texture not copied yet is copied by then.
@@ -4648,10 +4685,11 @@ mod tests {
     /// mark leaves the stride as it was. (After cool_fox 9a6c829d6.)
     #[test]
     fn integer_typed_buffer_views_are_marked_in_the_table_of_strides() {
-        use larp_shader::emit::{VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS};
+        use larp_shader::emit::{VIEW_CONSTANT, VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS};
         // Format, dimension (buffer), first element, count, stride, counter, flags.
         let uav = |format, stride, flags| View::Unordered(0, 0, Some([format, 1, 0, 0, 64, stride, 0, 0, flags, 0]));
         let srv = |format| View::Shader(0, Some([format, 1, 0x1688, 0, 0, 0, 64, 0, 0, 0]));
+        let tex_srv = View::Shader(0, Some([28, 4, 0x1688, 0, 0, 0, 0, 0, 0, 0]));
         assert_eq!(view_kind(&uav(12, 0, 0)), VIEW_INTEGER, "R16G16B16A16_UINT");
         assert_eq!(view_kind(&uav(57, 0, 0)), VIEW_INTEGER, "R16_UINT");
         assert_eq!(view_kind(&uav(59, 0, 0)), VIEW_INTEGER | VIEW_SIGNED, "R16_SINT");
@@ -4659,14 +4697,17 @@ mod tests {
         assert_eq!(view_kind(&uav(58, 0, 0)), 0, "R16_SNORM");
         assert_eq!(view_kind(&uav(39, 0, 1)), 0, "raw");
         assert_eq!(view_kind(&uav(0, 16, 0)), 0, "structured");
-        assert_eq!(view_kind(&View::Constant(0, 256)), 0, "constant");
+        assert_eq!(view_kind(&View::Constant(0, 256)), VIEW_CONSTANT, "constant");
+        assert_eq!(view_stride(&View::Constant(0, 256)), None, "constant has no element stride");
+        assert_eq!(view_kind(&tex_srv), 0, "texture SRV stays 0");
+        assert_eq!(view_stride(&tex_srv), None, "texture SRV has no stride");
         assert_eq!(view_stride(&uav(12, 0, 0)), Some(8));
         assert_eq!(view_kind(&srv(12)), VIEW_INTEGER, "an SRV of R16G16B16A16_UINT");
         assert_eq!(view_stride(&srv(12)), Some(8));
         // What a shader reads of the stride.
         let word = view_stride(&uav(59, 0, 0)).unwrap_or(0) | view_kind(&uav(59, 0, 0));
         assert_eq!(word & VIEW_STRIDE_BITS, 2, "R16_SINT's stride under the marks");
-        assert_eq!(VIEW_STRIDE_BITS & (VIEW_INTEGER | VIEW_SIGNED), 0);
+        assert_eq!(VIEW_STRIDE_BITS & (VIEW_INTEGER | VIEW_SIGNED | VIEW_CONSTANT), 0);
     }
 
     /// A null unordered buffer view is of the kind the view it stands for

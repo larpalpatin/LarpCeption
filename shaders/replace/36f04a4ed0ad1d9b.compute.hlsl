@@ -258,11 +258,12 @@ void comp_main()
             bool _280 = (slot_5_416 >> 31u) != 0u;
             uint _284 = _280 ? (slot_5_416 << 4u) : 0u;
             uint _285 = min((_280 ? HEAP_VIEW_SLOT : slot_5_416), NULL_SLOT);
-            float3 _297 = asfloat(uint3(_291, _291, heap_ByteAddressBuffer(_285).Load<uint>(((min((_284 + 64u), 2147483584u) >> 2u) + 2u) * 4 + 0)));
+            ByteAddressBuffer _hb_285 = heap_ByteAddressBuffer(_285);
+            float3 _297 = asfloat(uint3(_291, _291, _hb_285.Load<uint>(((min((_284 + 64u), 2147483584u) >> 2u) + 2u) * 4 + 0)));
             float _298 = _297.z;
             uint _334 = 1992u + shift_4_640;
             float _342 = asfloat(raw_4_640.Load<uint>((_334 >> 2u) * 4 + 0));
-            float _347 = float((63u & (asuint(asfloat(uint3(_291, _291, heap_ByteAddressBuffer(_285).Load<uint>(((min((_284 + 80u), 2147483584u) >> 2u) + 2u) * 4 + 0))).z) + _209)) & 255u);
+            float _347 = float((63u & (asuint(asfloat(uint3(_291, _291, _hb_285.Load<uint>(((min((_284 + 80u), 2147483584u) >> 2u) + 2u) * 4 + 0))).z) + _209)) & 255u);
             float _348 = mad(5.588237762451171875f, _347, _222);
             precise float _351 = 0.005837149918079376220703125f * _348;
             uint slot_5_128 = asuint(asfloat(table_lists.Load<uint>(((_96 + 128u) >> 5u) << 2u)));

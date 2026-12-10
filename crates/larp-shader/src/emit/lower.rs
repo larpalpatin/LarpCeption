@@ -8924,15 +8924,20 @@ impl<'a> Lower<'a> {
         // BatchCullPreSkinnedMeshlets, BatchCullBatchCSMeshlets) reads its
         // batch records, mesh headers and instance transforms this way, so
         // it passed no meshlet and every indirect mesh draw ran empty.
-        // The host's table of strides by heap slot tells a buffer view
-        // (not 0) from anything else, which is still read as a constant
-        // buffer; only the load that fits the slot runs.
+        // The host's table of strides by heap slot distinguishes a buffer view
+        // (`word & VIEW_STRIDE_BITS != 0`), a constant buffer view
+        // (`word & VIEW_CONSTANT != 0`), and anything else (`0`: live texture
+        // `T#`, ray-tracing structure, or null slot). Only the load matching
+        // the slot runs; non-buffer/non-CBV slots safely return 0 so a live
+        // texture descriptor is never interpreted as a `V#` buffer descriptor.
         let picked = match kind {
-            None => self.slot_stride(src)?,
+            None => self.slot_word(src)?,
             Some(_) => None,
         };
-        if let Some(stride) = picked {
+        if let Some(word) = picked {
             let zero = self.s.m.i32(0);
+            let stride_bits = self.s.m.i32(super::shader::VIEW_STRIDE_BITS);
+            let stride = self.s.m.bin(self.cur, Bin::And, word, stride_bits);
             let is_buffer = self.s.m.cmp(self.cur, pred::NE, stride, zero);
             let at = self.begin_guarded(Some(is_buffer));
             let h = self.handle(site, src, false, (11, 0))?;
@@ -8941,7 +8946,11 @@ impl<'a> Lower<'a> {
             let mut raw = Vec::with_capacity(count as usize);
             let mut k = 0u32;
             while k < count {
-                let n = (count - k).min(4);
+                // Only vectorize when no per-view byte shift is added; with a
+                // non-zero shift, `addr + 4*k` near 0xFFFF_FFFC can wrap past
+                // 2^32 for later components in a multi-dword rawBufferLoad,
+                // reading from offset 0 without `shift`.
+                let n = if shift.is_some() { 1 } else { (count - k).min(4) };
                 let b = self.cur;
                 let off = self.s.m.i32(4 * k);
                 let a = self.s.m.bin(b, Bin::Add, addr, off);
@@ -8967,8 +8976,10 @@ impl<'a> Lower<'a> {
                 k += n;
             }
             let raw = self.end_guarded(at, &raw);
-            let other = self.s.m.cmp(self.cur, pred::EQ, stride, zero);
-            let at = self.begin_guarded(Some(other));
+            let cbv_bit = self.s.m.i32(super::shader::VIEW_CONSTANT);
+            let cbv_masked = self.s.m.bin(self.cur, Bin::And, word, cbv_bit);
+            let is_cbv = self.s.m.cmp(self.cur, pred::NE, cbv_masked, zero);
+            let at = self.begin_guarded(Some(is_cbv));
             let h = self.handle(site, src, false, (13, 0x1_0000))?;
             let mut both = Vec::new();
             for (k, &r) in raw.iter().enumerate() {
@@ -8990,7 +9001,7 @@ impl<'a> Lower<'a> {
             let shift = self.view_shift(src)?;
             let mut k = 0u32;
             while k < count {
-                let n = (count - k).min(4);
+                let n = if shift.is_some() { 1 } else { (count - k).min(4) };
                 let off = self.s.m.i32(4 * k);
                 let a = self.s.m.bin(c, Bin::Add, addr, off);
                 let a = match shift {

@@ -113,9 +113,15 @@ fn compile(
     heap_size: Option<u32>,
     opt_flag: &str,
     extra: &[&str],
+    ieee_strict: bool,
 ) -> Result<(), String> {
     let part = to.with_extension("dxil.part");
     let mut command = Command::new(dxc);
+    // `-Gis` (IEEE strictness) prevents dxc `-O3` from attaching LLVM `fast`
+    // (`nnan ninf nsz`) flags to float ops in replacement shaders, preserving
+    // console `v_mul_legacy_f32` (`0 * Inf/NaN -> 0`) and signed-zero guards.
+    // Skipped for shaders using `min16*` types because DXIL validation forbids
+    // `!dx.precise` on minprecision instructions.
     command.args([
         "-nologo",
         "-T",
@@ -128,6 +134,9 @@ fn compile(
         "-Qstrip_reflect",
         "-Qstrip_debug",
     ]);
+    if ieee_strict {
+        command.arg("-Gis");
+    }
     command.args(extra);
     if std::env::var_os("CARGO_FEATURE_DIAGNOSTICS").is_none() {
         command.arg("-DLARP_DISABLE_RT_POSITION_TELEMETRY");
@@ -200,7 +209,7 @@ fn replacements() {
     let mut include = None;
     newest_include(&shaders, &mut include);
     let mut failed: Vec<String> = Vec::new();
-    let mut jobs: Vec<(&Path, PathBuf, String, Option<u32>, &'static str, &'static [&'static str], bool)> = Vec::new();
+    let mut jobs: Vec<(&Path, PathBuf, String, Option<u32>, &'static str, &'static [&'static str], bool, bool)> = Vec::new();
     let mut need_6_10 = false;
     for path in &files {
         let (Some(name), Some(kind)) =
@@ -230,6 +239,7 @@ fn replacements() {
         let uses_layout = source.lines().any(|line| line.trim() == "#include \"view_heap_layout.hlsli\"");
         let needs_nvidia_od = name == "191ecaed66eea3b1.compute";
         let uses_6_10 = source.contains("CommittedTriangleObjectPositions");
+        let ieee_strict = !source.contains("min16");
         let variants: Vec<(PathBuf, Option<u32>, &str)> = [
             (out.clone(), uses_layout.then_some(1_000_000), "-O3"),
         ]
@@ -246,7 +256,7 @@ fn replacements() {
             if modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
                 continue;
             }
-            jobs.push((path.as_path(), to, profile.to_owned(), heap_size, opt_flag, extra, false));
+            jobs.push((path.as_path(), to, profile.to_owned(), heap_size, opt_flag, extra, false, ieee_strict));
         }
         if uses_6_10 {
             let profile_6_10 = profile.replace("_6_6", "_6_10");
@@ -262,7 +272,7 @@ fn replacements() {
                     continue;
                 }
                 need_6_10 = true;
-                jobs.push((path.as_path(), to, profile_6_10.clone(), heap_size, "-O3", extra, true));
+                jobs.push((path.as_path(), to, profile_6_10.clone(), heap_size, "-O3", extra, true, ieee_strict));
             }
         }
     }
@@ -293,10 +303,10 @@ fn replacements() {
         const HEAVY_SHADER_BYTES: u64 = 150 * 1024;
         let (serial_jobs, parallel_jobs_list): (Vec<_>, Vec<_>) = active_jobs
             .into_iter()
-            .partition(|(from, _, _, _, _, _, _)| std::fs::metadata(from).is_ok_and(|m| m.len() > HEAVY_SHADER_BYTES));
-        for (from, to, profile, heap_size, opt_flag, extra, is_6_10) in serial_jobs {
+            .partition(|(from, _, _, _, _, _, _, _)| std::fs::metadata(from).is_ok_and(|m| m.len() > HEAVY_SHADER_BYTES));
+        for (from, to, profile, heap_size, opt_flag, extra, is_6_10, ieee_strict) in serial_jobs {
             let tool = if is_6_10 { compiler_6_10.as_deref().unwrap() } else { &compiler };
-            if let Err(e) = compile(tool, from, &to, &profile, heap_size, opt_flag, extra) {
+            if let Err(e) = compile(tool, from, &to, &profile, heap_size, opt_flag, extra, ieee_strict) {
                 failed.push(e);
             }
         }
@@ -309,13 +319,13 @@ fn replacements() {
                     scope.spawn(|| {
                         loop {
                             let index = next.fetch_add(1, Ordering::Relaxed);
-                            let Some(&(from, ref to, ref profile, heap_size, opt_flag, extra, is_6_10)) =
+                            let Some(&(from, ref to, ref profile, heap_size, opt_flag, extra, is_6_10, ieee_strict)) =
                                 parallel_jobs_list.get(index)
                             else {
                                 break;
                             };
                             let tool = if is_6_10 { compiler_6_10.as_deref().unwrap() } else { &compiler };
-                            if let Err(e) = compile(tool, from, to, profile, heap_size, opt_flag, extra) {
+                            if let Err(e) = compile(tool, from, to, profile, heap_size, opt_flag, extra, ieee_strict) {
                                 compile_failed.lock().unwrap().push((index, e));
                             }
                         }
