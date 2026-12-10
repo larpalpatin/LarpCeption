@@ -7,13 +7,14 @@ This document records hard-won correctness invariants, rejected CPU optimization
 ## 1. Golden Baseline & Safety Rules
 
 - **Active release branch:** `super4-gpu-only`
-  - **Current verified HEAD (post-Round 5):** `7932538` (Stages 6.1–6.5: `97769c2`, `434550e`, `1b747dd`, `9a33a3a`, `8a1d28d`, `7932538`)
+  - **Current verified HEAD (post-Round 6):** `3b956ca` (Stages 7.1–7.3: `332c919`, `6fd6423`, `3b956ca`)
+  - **Pre-Round 6 safety bookmark:** `super4-gpu-only-pre-round6` @ `7857e8d` (post-Round 5 `7932538` + docs)
   - **Pre-Round 5 safety bookmark:** `super4-gpu-only-pre-round5` @ `4d2b3fb` (based on `28b04c3` + `5cec609`)
 - **Ignore legacy commit `20cc614`:** It was an accidental revert of 5 innocent Stage 4.1 shader files and has been dropped.
 - **Never touch or delete:**
   - `%LOCALAPPDATA%\larp\cache\pipelines\blobs-windows-v1-*` (99k+ pre-warmed pipeline blobs)
   - Backup binaries (`larp-v1.2.0-rea-super2*.exe`, `larp-v1.2.0-rea-super3.exe`, `larp-v1.2.0-rea-super4*.exe`)
-  - Branches `super3-true-engineering` and `super4-gpu-only-pre-round5`
+  - Branches `super3-true-engineering`, `super4-gpu-only-pre-round5`, and `super4-gpu-only-pre-round6`
 - **Always set DXC 1.10+ env vars for builds/tests on Windows (required for both SM 6.6 and SM 6.10 `6_10/` dual-compile):**
   ```powershell
   $env:DXC = "C:\Users\omeru\OneDrive\Desktop\EPS\tools\dxc\bin\x64\dxc.exe"
@@ -94,6 +95,14 @@ During Round 4–5 benchmarking and bisection (`8ab2847`, `ec42b8f`, `3b8f883`),
 - **`LARP_SHED_DXIL` (`R27 03ad2d8`):** Demoted by R27 itself (`b9bae8e`) because shedding translated DXIL caused water flicker.
 - **Round 5 CPU-only opts conflicting with §3:** `SubmissionTail` deferred close (`R16 3ffdd9d`), `EverySlotCache`/`ByteViewCache` (`R16 4b9b8c1` CPU part), `b19c0e1` thin-thread `draw.rs` memoization (`R07`), `TLSF` fast-refusal (`R06 5713004`), 64-shard `views/flat` & 4 KiB `o3` (`R13`), Zero-QI (`R16 c649091`).
 
+### From Round 6 Audit (Rejected Regressions & Safety Traps — Do NOT Re-Port)
+- **`R08 fb68f8a` `sendprep` / `LARP_ASYNC_SUBMIT`:** Conflicts directly with §3 (`sendprep`) and REA's synchronous submit ordering.
+- **`R10` `vodka` `perf/city-cpu-sprint2` (`list/thin.rs`, `EverySlotCache`, `WaitOnAddress`, `TableCache`) & `R02` seqlocks/64-shard `views/flat`:** Directly on the §3 rejected CPU-regression list.
+- **`R05` `VICBLOB2` pipeline blob cache format:** Would invalidate/conflict with §1's protected `%LOCALAPPDATA%\larp\cache\pipelines\blobs-windows-v1-*` cache.
+- **`R01 9ab93c2` blanket `Rule::LocalWaves` Wave32 & `R05` blanket `precise` stripping across 70 shaders:** Risks §2 float/skin/cloth regressions; instead keep `precise` intact and apply only `-Gis` (excluding `min16*` shaders) + `ByteAddressBuffer` `Load2/3/4` vectorization and handle hoisting.
+- **`R07` `insertq_thunk.rs`:** Intel-only SSE4a software thunk; AMD Zen 3 (5700X3D) executes `insertq` natively in hardware.
+- **`R05 f9711f2` BCPack rewrite:** Redundant — `crates/larp-formats/src/bcpack/` already implements 16-lane branchless AVX2 (`avx2.rs`) + `bc7_fast.rs`, and changing `IDENTITY` would invalidate the decoded texture store.
+
 ---
 
 ## 4. Hard REA Invariants (Must Survive Every Merge)
@@ -159,7 +168,7 @@ Tail `larp.exe` stderr and parse `larp_gpu::host`'s periodic frame-stats line:
 
 ## 6. Already Implemented Ledger (Avoid Redundant Re-Auditing)
 
-Every engineering feat below is **already implemented and verified** on `super4-gpu-only` as of `7932538` (visually verified clean via §5 Jason-walking porch protocol; `cargo test --workspace` 0 failures):
+Every engineering feat below is **already implemented and verified** on `super4-gpu-only` as of `3b956ca` (visually verified clean via §5 Jason-walking porch protocol — 5 frames standing + walking `W`, 46.0 fps / 21.8 ms/frame @ 1440p DLSS Quality, `usable=117 refused=0`, `cargo test --workspace` 0 failures):
 
 ### Pre-Round 5 Baseline (`4d2b3fb` and earlier)
 - `R32_UINT ↔ R9G9B9E5` relaxed format casting (`formatviews.rs`), `BUFFER_MEMBERS` shared alias pool (`poolheap.rs`), 64 KiB reserved tiled buffers (`sparse.rs`)
@@ -203,6 +212,22 @@ Every engineering feat below is **already implemented and verified** on `super4-
   - Unified `[WaveSize(32)]` SSRP GI (`2dc364df`), `trace_shadow_rays`/`f22a76fc` `precise` stripping, `96ccb14e` wave-butterfly (eliminating `groupshared`), `191ecaed` hoisted descriptors
   - SM 6.10 `RT_FETCH` + dead `u252` removal on all 6 HWRT shaders (`08e50a38`, `0fa0a1fc`, `381ef164`, `41d94341`, `6d7fe774`, `8e5d070d`)
   - `RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES` across 47 triangle-only `RayQuery` shaders (`usable=117 refused=0` at runtime)
+
+### Round 6 Engineering Merge (`332c919` → `3b956ca`, audited 2026-12-10 across 30 most recent `git.gtahub.st` repos)
+- **`332c919` (Stage 7.1 — DXIL Compiler Passes & Foliage/RT Shader Throughput):**
+  - Wave 15G-52 DXIL optimizer (`crates/larp-shader/src/emit/bitcode/opt.rs`): `simplify_select_trees`, `narrow_guarded_selects`, `Key::MemRead` SRV-only `rawBufferLoad` / `textureLoad` / `sample` CSE (`is_annotated_srv` UAV guard + `stores_to_textures` kill), `fixed_texture_read` & `is_slot_table_shift_or_stride_read` LICM hoisting, plus `dx.op.unary.*` `83..=86` quad-derivative guard in `fold_simple_diamonds()`
+  - Wave 15G-54 foliage voxel raymarch (`shaders/replace/prop_foliage_gbuffer.hlsli`, `d9fcb8a4425fc59b.pixel.hlsl`): Kill #2 / IGN dither hoisting, 2-op `QuadReadAcrossX`/`QuadReadAcrossY` `quad_any`, `(oz, oy, ox)` unit-stride X loop with `cachedWordOff`/`cachedWord` word-sharing, and empty-volume (`0xffffffff`) early skip
+  - Coalesced 16-byte `Store4` + `groupshared uint gs[128u * 9u]` in general `TRIANGLES` compute shader (`crates/larp-gpu/src/rt.rs`)
+- **`6fd6423` (Stage 7.2 — VRAM & Streaming Architecture):**
+  - Whole-VRAM streamed geometry on `>= 14 GiB` GPUs (`crates/larp-gpu/src/sparse.rs`, `#5499`): bypasses reserved-resource sparse tiling for `Class::Geometry` when `host.adapter_memory() >= 14 GiB`
+  - Mapped empty D3D12MA texture heaps (`crates/larp-gpu/d3d12ma/*`, `texheap.rs`, `cardmem.rs`, `#4256`): keeps up to 512 MiB of empty texture heaps mapped across streaming transitions and trims them once per frame in `cardmem::look()` outside the `LOOK` mutex
+- **`3b956ca` (Stage 7.3 — Hardening, RTAS Barriers, DLSS Reactive Mask, `-Gis`, MVFG & Compute Shader Vectorization):**
+  - `VIEW_CONSTANT` SMEM `T#` page-fault guard & `DONE_FRAME` Acquire/Release serialization (`crates/larp-shader/src/emit/{shader.rs,mod.rs,lower.rs}`, `crates/larp-gpu/src/{descriptor/host.rs,draw.rs}`, `#87` / `#5504`): separates CBVs from textures/nulls in `SLOT_STRIDES`, clears/publishes strides with Release fences around descriptor writes, prevents `addr + 4*k` 32-bit wrap when `shift.is_some()`, and serializes concurrent recording threads in `State::heap_buffers`
+  - RTAS barrier completeness & cross-queue ordering (`crates/larp-gpu/src/{host.rs,rt.rs}`, `#5507`, `#5464`, `#5484`, `#82`): `Touch::meet` cross-queue RT write ordering (`rt_read`/`rt_write`), `PERFORM_UPDATE` compatibility validation (`build_flags` + `geom_sig`), `pre_copy_uav_targets` dest AS + positions pool barriers in `rt::copied` & `compact_own`, and pre-build UAV barrier when `!pre_decode_ordered`
+  - DLSS reactive mask (`crates/larp-gpu/src/{fsr.rs,dlss.rs}`): transitions and passes the title's reactive mask (`0xD8`) as `DLSS.Input.Bias.Current.Color.Mask` (`LARP_DLSS_REACTIVE=0` disables)
+  - IEEE strictness `-Gis` in `apps/larp/build.rs` (auto-skipped only for `min16*` shaders like `19acd330dacc8f32.pixel.hlsl` to satisfy DXIL validation)
+  - MVFG shader unrolling & squared-distance/cached-depth optimizations (`crates/larp-gpu/src/{mvfg.hlsl,mvfg.rs}` + `all_passes_compile` test)
+  - 54 replacement compute shaders upgraded with 2,124 `ByteAddressBuffer` `Load2`/`Load3`/`Load4` vectorizations and 2,424 hoisted `ByteAddressBuffer _hb_*` handles while preserving 100% of `precise`, `RT_FETCH`, `RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES`, `WaveSize`, and `view_heap_layout.hlsli`
 
 ---
 
