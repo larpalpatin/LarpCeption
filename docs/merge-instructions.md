@@ -103,6 +103,14 @@ During Round 4–5 benchmarking and bisection (`8ab2847`, `ec42b8f`, `3b8f883`),
 - **`R07` `insertq_thunk.rs`:** Intel-only SSE4a software thunk; AMD Zen 3 (5700X3D) executes `insertq` natively in hardware.
 - **`R05 f9711f2` BCPack rewrite:** Redundant — `crates/larp-formats/src/bcpack/` already implements 16-lane branchless AVX2 (`avx2.rs`) + `bc7_fast.rs`, and changing `IDENTITY` would invalidate the decoded texture store.
 
+### From `skuza-oss/vodka` Audit (`v0.4.14` → `v0.5.2` @ `9ce1d88`, audited 2026-12-10)
+- **Unverified `+27.1%` CPU Sprint Claims (`v0.5.0` `perf/city-cpu-sprint2`, Waves 1–8 `8d16ed3`..`9ac7af7`):**
+  - Vodka committed **zero** raw benchmark logs, CSVs, profiles, or benchmark scripts to its repository, and every CPU sprint commit (`Wave 1`–`Wave 8`, `Phase 1`–`Phase 4`) has an empty commit body with no per-wave A/B attribution.
+  - The release-note `+27.1%` figure was measured end-to-end on a **6C/12T** CPU against an older baseline (`v0.4.15`) missing optimizations `larp-v1.2.0-rea` already ships, and within hours required `v0.5.1` (`f57e5a4`) and `v0.5.2` (`9ce1d88`) hotfixes for audio crackling, `SPIN_MARGIN` (`250 µs`) frame-pacing stutter, `1 ms` `WaitOnAddress` wakeup storms, Streamline 4-buffer pacing sawtooth, and `thin.rs` COM UAF crashes (`0xC0000005` in `nvwgf2umx.dll`).
+- **Do NOT Port from `vodka`:**
+  - `list/thin.rs` deferred MT command lists, `sendprep`, `WaitOnAddress` fence replacement, `TableCache`, `EverySlotCache` / `byte_views` / `own_table_cache` (bloats hot `draw.rs::State`, violates §3), Zero-GS `TOPO(19)` rect shaders (`tiled_light_rect.hlsli` + 5 rect VS shaders — proven **−1.9 to −2.2 FPS** regression in §3), and Fat LTO (`x86-64-v3`, proven **`+3.0 ms`** regression on 5700X3D).
+  - **Shader status:** `vodka v0.5.2` (`182` files) is behind our `super4-gpu-only` (`199` files) and lacks our Stage 6.5 SM 6.10 `RT_FETCH`, Stage 7.1 Wave 15G-52/54 DXIL & foliage passes, and Stage 7.3 `Load2/3/4` + `_hb_*` compute vectorization.
+
 ---
 
 ## 4. Hard REA Invariants (Must Survive Every Merge)
@@ -229,27 +237,52 @@ Every engineering feat below is **already implemented and verified** on `super4-
   - MVFG shader unrolling & squared-distance/cached-depth optimizations (`crates/larp-gpu/src/{mvfg.hlsl,mvfg.rs}` + `all_passes_compile` test)
   - 54 replacement compute shaders upgraded with 2,124 `ByteAddressBuffer` `Load2`/`Load3`/`Load4` vectorizations and 2,424 hoisted `ByteAddressBuffer _hb_*` handles while preserving 100% of `precise`, `RT_FETCH`, `RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES`, `WaveSize`, and `view_heap_layout.hlsli`
 
+### Also Already Implemented (Do Not Re-Audit / Re-Port from `vodka` or Other Forks)
+- **Active in-tree RAGE 9 / Larp CPU Waves 1–5** (see `docs/rea-cpu-handoff.md` for full table & A/B proof): dynamic EMA LPT + `cap6` `dep_sem` hoisting, 4-way `phase=1` lighting split, 2-way `phase=11` split, `.pdata`+`iced-x86` TLS guard/thunk elision + keep-index native scaled TLS (`53,246 → 18,990` thunks), per-thread L1 PSO cache (`0xb5a5d0`), 44/44 `lock add ±0x4000000`, `0x4d9f200` `shr eax, 2`, Padé `[7/6]` `tanf`, `0x4da9ec0` AVX2 128B `vptest` scan, command-allocator pool headroom (`allocators.rs`), lock-free TLS `heapfeed` counters + 128B unrolled AVX2 `safecopy`, `descriptor.rs` `named_words` double-hash fix, and coarsened `descriptor/stage.rs` `touch`.
+- **Parity items already present in `larp-v1.2.0-rea` (also seen in `vodka v0.4.14–v0.5.2`):** 128B unrolled AVX2 `safecopy`, minimal-span `SetGraphicsRoot32BitConstants` (`constant_span`), direct `list7.OMSetDepthBounds` (zero-QI), VB/IB dedup, DLSS `pre_exposure`/jitter/scale sanitization, intact `precise` on `2561af9577c47289.compute.hlsl`, `O(1) mips_send`, `OnceLock Hosted::made`, `HDR10` (`hdr.rs`), `libdeflate`, `libopus`, `CLZERO` patching, parallel detile (`#3635`), per-worker `ReOpenFile` DirectStorage (`#3951`), `fold_simple_diamonds`, `simplify_cfg`, and `20s` stall stack dumps. *(Note: our `opt.rs` does not have `narrow_raw_loads`, so we are unaffected by `vodka` PR `#142` RTX 50 white cutscenes.)*
+
 ---
 
-## 7. Next-Cycle Roadmap & Deferred Candidates
+## 7. Next-Cycle Roadmap & Deferred Candidates (GPU, Shaders, RT, VRAM & Hardening)
 
-Items intentionally deferred from Round 5 or identified during verification — check these first on the next optimization cycle:
+CPU optimization is already handled separately (`docs/rea-cpu-handoff.md`); focus future 30-repo `git.gtahub.st` sweeps strictly on **GPU, shaders, RT, VRAM, and stability/hardening**. Check these **first**:
 
-1. **Activate SM 6.10 `RT_FETCH` via Agility SDK 1.621+ & Driver:**
+### Priority 1 — Verified Bugs & High-Value Hardening (From `vodka v0.5.0–v0.5.2` Audit)
+1. **Preserve `Structure::compactable` Across In-Place RT Updates (`vodka v0.5.2` `9ce1d88`, PR `#154` / `#66` — Cars Vanishing When Shot/Crashed):**
+   - Confirmed bug still present at `crates/larp-gpu/src/rt.rs:3917`: in-place updates strip `ALLOW_COMPACTION` from D3D12 build flags and currently overwrite `Structure::compactable = false`, causing subsequent compaction copies to fail (`C_COMPACT_UNFLAGGED` / size refusal).
+   - Surgical ~15-line fix: `flags & ALLOW_COMPACTION != 0 || (updating && prev_compactable)` + unit test.
+2. **Streamline DLSS-G 2-Buffer Pacing Revert & Hardening (`vodka v0.5.2` `9ce1d88`, `#156/#157/#161`):**
+   - Our `crates/larp-gpu/src/slfg.rs:187` currently defaults `LARP_SL_BUFFERS=4` (from `vodka v0.5.0` `4da4a90`). `vodka v0.5.2` reverted back to default `2` because 4-buffer broke RTX 50 hardware flip metering and caused sync-present mutex sawtooth / camera jumpiness / random FG cut-outs.
+   - Port the `v0.5.2` fixes: restore default `LARP_SL_BUFFERS=2`, expand `COPY_SLOTS = 12`, persist `slDLSSGSetOptions` step-down, auto-promote Reflex `Off → On` while FG is active, handle `ResizeBuffers` cleanly, and add explicit `LARP_VSYNC=1` (`Present(1, 0)` via `is_vsync_support_available`).
+3. **16 GB RAM Commit-Headroom Protection During Cold Pipeline Compiles (`vodka v0.5.0` `5120b1b` + `v0.5.2` PR `#153`, `#129/#149`):**
+   - Bound `pipeline/blobs.rs` writer queue to `min(256 MiB, commit_headroom / 8)` with `Condvar` backpressure and throttle bulk compile workers in `pipeline/make.rs` on low Windows commit headroom (`LARP_PIPELINE_WORKERS` override). Directly targets our 16 GB RAM machine (observed `< 4 GiB` commit headroom during Round 6 cold-cache verification).
+4. **Tight-Budget `UPSCALER_ROOM` (`vodka v0.5.2` PR `#150`) & Foreign `shader-replace` Fallback (`490597c`):**
+   - Reserve `512 MiB` under the 80% placement cap in `cardmem.rs` on `< 12 GiB` VRAM cards whenever FG/RR is active.
+   - Auto-fallback in `pipeline/host.rs` to unreplaced translated DXIL if D3D12 refuses a root signature or PSO using a replacement shader.
+
+### Priority 2 — GPU Architecture & Shader Unlock Candidates
+5. **Activate SM 6.10 `RT_FETCH` via Agility SDK 1.621+ & Driver:**
    - All 6 SM 6.10 `.dxil` replacements (`6_10/` & `6_10/heap-2097152/`) and runtime `rt.rs` bypass logic are already compiled and deployed (`replacements_at_6_10=6`), but current `bin\D3D12\D3D12Core.dll` / driver reports `shader model 6.10 supported=false`.
    - Updating `D3D12Core.dll` to Agility SDK 1.621+ on a SM 6.10-capable NVIDIA driver will immediately unlock zero-copy `CommittedTriangleObjectPositions()`, eliminating the 512 MiB RT positions pool and copy dispatches with zero Rust changes.
-2. **Unlock 2M Wide View Heap (`heap-2097152`) by Resolving `missing_wide_variants=3`:**
+6. **Unlock 2M Wide View Heap (`heap-2097152`) by Resolving `missing_wide_variants=3`:**
    - Runtime startup currently logs `host view heaps: hold 1000000 views ... missing_wide_variants=3` because 3 legacy shaders (`0aa7934094794dbf.compute.hlsl`, `eae3498e6553afa8.compute.hlsl`, `f8425d3c03df62a0.compute.hlsl`) do not `#include "view_heap_layout.hlsli"` (they don't reference heap-limit constants).
    - Either mark view-heap-independent replacements in `apps/larp/build.rs` / `shader_replace.rs` or emit matching `heap-2097152` copies so `descriptor/host.rs` can enable 2M view heaps cleanly instead of clamping title slots past `606782`.
-3. **Adaptive RT Build Cost Budgeting & TDR Pacing (`ravana` `structures/{budget,cost,timing,frozen}.rs`):**
+7. **Adaptive RT Build Cost Budgeting & TDR Pacing (`ravana` `structures/{budget,cost,timing,frozen}.rs`):**
    - Auto-compaction of rehydrated BLASes is done, while full EWMA GPU-timestamp-calibrated build pacing (6 ms/frame cap, 50 ms in-flight cap, 64 MiB deferred snapshot ring, `WANTED_FIRST` TLAS-miss priority, TDR quarantine) was deferred due to architectural size. Worth porting if high-speed streaming induces RT build spikes or TDRs.
-4. **Idempotent Static BLAS Rehydrate Deduplication (`ReVIctory` `88e5e59`):**
+8. **Idempotent Static BLAS Rehydrate Deduplication (`ReVIctory` `88e5e59`):**
    - Deferred because `rt.rs::rehydrated` runs synchronously and `watch.rs` lacks a lock-free `unchanged_by_bits` dirty-range query. Worth adding once `watch.rs` exposes a minimal dirty-range check (without introducing any rejected §3 4K/64-shard `watch` rewrites).
-5. **Long-Session `> 12 GiB` VRAM Cap & Sky Artifact Guard:**
+9. **Long-Session `> 12 GiB` VRAM Cap & Sky Artifact Guard:**
    - `DropItLikeItsHot` `6b9db2a` (`kept_auto_cap` `target / 24` + 85% empty `texheap` release) to prevent 40–100 min VRAM creep on 16–24 GiB cards.
    - `ravana` LDS zero-initialization pass on `070a5e1b3f1bd670` if `-65504` sky artifacts are ever observed.
-6. **What to Watch For in Future `git.gtahub.st` Audits:**
-   - Expanded LDS/barrier-capable Wave64→Wave32 lane-pairing coverage beyond the current 35 shaders.
-   - New NVIDIA-benchmarked hand-written HLSL compute/pixel/mesh replacements (must beat translated DXIL in A/B testing and pass §5 visual verification).
-   - DXR 1.2 (SER / Opacity Micromaps) or further SM 6.10 shader-replacement conversions.
-   - New upstream GPU/driver crash fixes (RTX 50 / Blackwell, streaming deadlocks, D3D12 barrier validation).
+
+### Priority 3 — Optional GPU/Rendering Feature Additions (Only If Requested)
+10. **Optional Feature Additions (`vodka`):**
+    - **Intel XeSS 3.0.2 SR + XeSS FG (2×–4×)** (`xefg.rs`, works on NVIDIA GPUs).
+    - **Ray Reconstruction** (`rr/` + `rr/convert.rs` persistent descriptor heap ring).
+    - **Dynamic Weather Fix** (`weather.rs`, opt-in `LARP_WEATHER_FIX=1`, LarpCity `#3715`).
+
+### What to Watch For in the Next 30-Repo `git.gtahub.st` Audit
+- Expanded LDS/barrier-capable Wave64→Wave32 lane-pairing coverage beyond the current 35 shaders.
+- New NVIDIA-benchmarked hand-written HLSL compute/pixel/mesh replacements (must beat translated DXIL in A/B testing, preserve §2 float rules, and pass §5 visual verification).
+- DXR 1.2 (SER / Opacity Micromaps) or further SM 6.10 shader-replacement conversions.
+- New upstream GPU/driver crash fixes (RTX 50 / Blackwell, streaming deadlocks, D3D12 barrier validation).

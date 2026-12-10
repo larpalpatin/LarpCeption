@@ -659,10 +659,37 @@ fn shape_at(n: usize) -> Option<&'static Shape> {
 static SHAPE_INDEX: [std::sync::atomic::AtomicU32; SHAPES * 2] =
     [const { std::sync::atomic::AtomicU32::new(0) }; SHAPES * 2];
 
+/// `LARP_DESC_SHAPE_FAST=0` disables 64-bit paired `shape_hash` and
+/// single-lookup `named_words` fast path (default ON).
+#[inline]
+fn desc_shape_fast_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        !matches!(
+            std::env::var("LARP_DESC_SHAPE_FAST").ok().as_deref().map(str::trim),
+            Some("0" | "false" | "off" | "no")
+        )
+    })
+}
+
 /// A shape's hash: its low bits place it in a thread's [`SHAPE_NUMBERS`],
 /// its high bits in [`SHAPE_INDEX`].
+#[inline]
 fn shape_hash(shape: &Shape) -> u64 {
     let mut h = u64::from(shape.0);
+    if desc_shape_fast_on() {
+        for pair in shape.1.chunks_exact(2) {
+            let w = u64::from(pair[0]) | (u64::from(pair[1]) << 32);
+            h = (h ^ w).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            h ^= h >> 29;
+        }
+        for pair in shape.2.chunks_exact(2) {
+            let w = u64::from(pair[0]) | (u64::from(pair[1]) << 32);
+            h = (h ^ w).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            h ^= h >> 29;
+        }
+        return h;
+    }
     for &word in shape.1.iter().chain(&shape.2) {
         h = (h ^ u64::from(word)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
         h ^= h >> 29;
@@ -714,10 +741,14 @@ thread_local! {
 /// where it is there, else from [`SHAPE_INDEX`], and under [`VIEWS`]' lock
 /// only for a shape that has none yet.
 fn shape_number(shape: Shape) -> Option<u32> {
+    let h = shape_hash(&shape);
+    shape_number_hashed(shape, h)
+}
+
+fn shape_number_hashed(shape: Shape, h: u64) -> Option<u32> {
     #[cfg(feature = "diagnostics")]
     let had = |by: usize| SHAPES_NUMBERED[by].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let h = shape_hash(&shape);
-    let at = h as usize % SHAPE_NUMBERS_KEPT;
+    let at = h as usize & (SHAPE_NUMBERS_KEPT - 1);
     let known = SHAPE_NUMBERS.with_borrow(|kept| match kept.get(at) {
         Some(Some((s, n))) if *s == shape => Some(*n),
         _ => None,
@@ -751,12 +782,24 @@ fn shape_number(shape: Shape) -> Option<u32> {
 /// Whether `shape` (whose hash is `h`) already has a number, from the
 /// thread's own list or [`SHAPE_INDEX`], with no lock and none numbered.
 fn shape_known(shape: &Shape, h: u64) -> Option<u32> {
-    let at = h as usize % SHAPE_NUMBERS_KEPT;
+    let at = h as usize & (SHAPE_NUMBERS_KEPT - 1);
     let known = SHAPE_NUMBERS.with_borrow(|kept| match kept.get(at) {
         Some(Some((s, n))) if s == shape => Some(*n),
         _ => None,
     });
-    known.or_else(|| shape_indexed(shape, h).ok())
+    if known.is_some() {
+        return known;
+    }
+    let n = shape_indexed(shape, h).ok()?;
+    if desc_shape_fast_on() {
+        SHAPE_NUMBERS.with_borrow_mut(|kept| {
+            if kept.is_empty() {
+                kept.resize(SHAPE_NUMBERS_KEPT, None);
+            }
+            kept[at] = Some((*shape, n));
+        });
+    }
+    Some(n)
 }
 
 /// (`LARP_VIEW_SHAPES`, [`setnames`]) The record words of `view`, a placed
@@ -765,6 +808,18 @@ fn shape_known(shape: &Shape, h: u64) -> Option<u32> {
 /// frames, else the shape's number and the address as before.
 fn named_words(view: &View, shape: Shape, address: u64) -> Option<[u32; 2]> {
     let h = shape_hash(&shape);
+    if desc_shape_fast_on() {
+        if let Some(n) = shape_known(&shape, h) {
+            return Some(placed_words(n, address));
+        }
+        if !stage::per_frame(view) || setnames::recurring(h) {
+            return shape_number_hashed(shape, h).map(|n| placed_words(n, address));
+        }
+        if let Some(name) = setnames::name(view) {
+            return Some(placed_words(setnames::FRAMED_SHAPE, name));
+        }
+        return shape_number_hashed(shape, h).map(|n| placed_words(n, address));
+    }
     if shape_known(&shape, h).is_some() || !stage::per_frame(view) || setnames::recurring(h) {
         return shape_number(shape).map(|n| placed_words(n, address));
     }
@@ -1405,6 +1460,13 @@ pub(crate) fn writing(handle: u64) -> Writing {
 /// 2048 spins (~tens of µs) lets normal writers finish without sleeping while
 /// still backing off to 1 ms when a writer is genuinely preempted.
 const READ_SPINS: u32 = 2048;
+
+/// Takes a coherent 32-byte snapshot of a view slot as 4 `u64` words.
+#[inline]
+pub(crate) fn record_words(handle: u64) -> [u64; 4] {
+    // SAFETY: `[u32; 8]` and `[u64; 4]` are both 32 bytes with every bit pattern valid.
+    unsafe { std::mem::transmute(read_record::<8>(handle)) }
+}
 
 /// The first `N` words of the record at `handle` (3: tag, index,
 /// generation; 8: a view's whole record), never parts of two writes

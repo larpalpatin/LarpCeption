@@ -3898,6 +3898,11 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             }
             let (compacted, updated) =
                 if updating { (m.get(&job.dest).and_then(|s| s.compacted.clone()), slot) } else { (slot, None) };
+            let compactable = if updating {
+                compactable || m.get(&job.dest).is_some_and(|s| s.compactable)
+            } else {
+                compactable
+            };
             put(
                 m,
                 job.dest,

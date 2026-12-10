@@ -305,6 +305,10 @@ pub fn run(
                     larp_recomp::mem::Callbacks::default(),
                 )
             };
+            // Direct RAGE 9 CPU optimizations (per-thread L1 PSO cache, CAS->lock add,
+            // 0x4d9f200 div4->shr2; each independently toggleable via LARP_* env vars).
+            // SAFETY: mapped title image; no title thread runs yet.
+            unsafe { crate::rage_opt::install(image.base(), image.info()) };
         }
     }
     let late = LateDlls {

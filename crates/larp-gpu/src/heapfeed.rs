@@ -365,6 +365,40 @@ thread_local! {
         std::cell::RefCell::new((0, Arc::from([] as [(usize, usize); 0])));
 }
 
+/// `LARP_HEAPFEED_SHARD_INFLIGHT`: 16-shard cache-line-padded `IN_FLIGHT` epoch
+/// counters + zero-`Arc::clone` `with_cards_own_here` on the ReBAR `written()`
+/// fast path (eliminates 4 shared-cache-line `lock xadd`s/write across 8 workers).
+/// Default ON; set `=0` to fall back to the single-line `IN_FLIGHT` + `Arc::clone`.
+#[inline]
+fn shard_inflight_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        !matches!(
+            std::env::var("LARP_HEAPFEED_SHARD_INFLIGHT").ok().as_deref().map(str::trim),
+            Some("0" | "false" | "off" | "no")
+        )
+    })
+}
+
+/// Calls `f` with this thread's cached snapshot of [`cards_own`] without taking
+/// `FEED` and without cloning/dropping the shared `Arc` refcount cache line.
+#[inline]
+fn with_cards_own_here<R>(f: impl FnOnce(&[(usize, usize)]) -> R) -> R {
+    let generation = CARDS_GEN.load(Ordering::Acquire);
+    CARDS_HERE.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.0 != generation {
+            let snap = CARDS_SNAP
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+                .unwrap_or_else(|| Arc::from([] as [(usize, usize); 0]));
+            *slot = (generation, snap);
+        }
+        f(&slot.1)
+    })
+}
+
 /// Returns this thread's cached snapshot of [`cards_own`] without taking `FEED`.
 #[inline]
 fn cards_own_here() -> Arc<[(usize, usize)]> {
@@ -395,21 +429,59 @@ static DIRECT_DIRTY: AtomicBool = AtomicBool::new(false);
 static DRAIN_LOCK: Mutex<()> = Mutex::new(());
 
 /// Per-epoch count of `written()` calls currently executing `take()` outside
-/// `FEED`.
+/// `FEED` (unsharded fallback when `LARP_HEAPFEED_SHARD_INFLIGHT=0`).
 static IN_FLIGHT: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
+
+/// 16 cache-line-padded per-thread shards of `IN_FLIGHT` so 8 concurrent
+/// subrender workers each update an L1-exclusive cache line with zero MESI bounce.
+const IN_FLIGHT_SHARDS: usize = 16;
+
+#[repr(align(128))]
+struct InFlightShard([AtomicUsize; 2]);
+
+static SHARD_IN_FLIGHT: [InFlightShard; IN_FLIGHT_SHARDS] =
+    [const { InFlightShard([const { AtomicUsize::new(0) }; 2]) }; IN_FLIGHT_SHARDS];
+static NEXT_IN_FLIGHT_SHARD: AtomicUsize = AtomicUsize::new(0);
+
+#[inline]
+fn my_inflight_shard() -> usize {
+    thread_local! {
+        static IDX: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+    }
+    IDX.with(|c| {
+        let i = c.get();
+        if i != usize::MAX {
+            i
+        } else {
+            let assigned = NEXT_IN_FLIGHT_SHARD.fetch_add(1, Ordering::Relaxed) & (IN_FLIGHT_SHARDS - 1);
+            c.set(assigned);
+            assigned
+        }
+    })
+}
+
 static WAIT_MTX: Mutex<()> = Mutex::new(());
 static WAIT_CV: Condvar = Condvar::new();
 static WAITERS: AtomicUsize = AtomicUsize::new(0);
 
-struct InFlightGuard(usize);
+struct InFlightGuard {
+    slot: usize,
+    shard: usize, // `usize::MAX` => unsharded `IN_FLIGHT[slot]`
+}
 
 impl InFlightGuard {
     #[inline]
     fn enter(slot: usize) -> Self {
         // `SeqCst` pairs with `EPOCH.fetch_xor(1, SeqCst)` and `wait_in_flight`'s
-        // `IN_FLIGHT[slot].load(SeqCst)` for the lock-free ReBAR Dekker handoff.
-        IN_FLIGHT[slot].fetch_add(1, Ordering::SeqCst);
-        Self(slot)
+        // `SeqCst` load for the lock-free ReBAR Dekker handoff.
+        if shard_inflight_on() {
+            let shard = my_inflight_shard();
+            SHARD_IN_FLIGHT[shard].0[slot].fetch_add(1, Ordering::SeqCst);
+            Self { slot, shard }
+        } else {
+            IN_FLIGHT[slot].fetch_add(1, Ordering::SeqCst);
+            Self { slot, shard: usize::MAX }
+        }
     }
 }
 
@@ -418,10 +490,24 @@ impl Drop for InFlightGuard {
     fn drop(&mut self) {
         // `SeqCst` pairs with `WAITERS.fetch_add(1, SeqCst)` in `wait_in_flight`
         // so a waking thread can never miss a sleeping waiter.
-        if IN_FLIGHT[self.0].fetch_sub(1, Ordering::SeqCst) == 1 && WAITERS.load(Ordering::SeqCst) != 0 {
+        let prev = if self.shard != usize::MAX {
+            SHARD_IN_FLIGHT[self.shard].0[self.slot].fetch_sub(1, Ordering::SeqCst)
+        } else {
+            IN_FLIGHT[self.slot].fetch_sub(1, Ordering::SeqCst)
+        };
+        if prev == 1 && WAITERS.load(Ordering::SeqCst) != 0 {
             let _g = WAIT_MTX.lock().unwrap_or_else(|e| e.into_inner());
             WAIT_CV.notify_all();
         }
+    }
+}
+
+#[inline]
+fn any_in_flight(slot: usize) -> bool {
+    if shard_inflight_on() {
+        SHARD_IN_FLIGHT.iter().any(|s| s.0[slot].load(Ordering::SeqCst) != 0)
+    } else {
+        IN_FLIGHT[slot].load(Ordering::SeqCst) != 0
     }
 }
 
@@ -431,18 +517,18 @@ impl Drop for InFlightGuard {
 /// threads on Windows and would cause priority-inversion starvation).
 #[inline]
 fn wait_in_flight(slot: usize) {
-    if IN_FLIGHT[slot].load(Ordering::SeqCst) == 0 {
+    if !any_in_flight(slot) {
         return;
     }
     for _ in 0..64 {
         std::hint::spin_loop();
-        if IN_FLIGHT[slot].load(Ordering::SeqCst) == 0 {
+        if !any_in_flight(slot) {
             return;
         }
     }
     WAITERS.fetch_add(1, Ordering::SeqCst);
     let mut g = WAIT_MTX.lock().unwrap_or_else(|e| e.into_inner());
-    while IN_FLIGHT[slot].load(Ordering::SeqCst) != 0 {
+    while any_in_flight(slot) {
         g = WAIT_CV.wait(g).unwrap_or_else(|e| e.into_inner());
     }
     drop(g);
@@ -500,8 +586,55 @@ const DROPPED: usize = 2 * EVENTS + 2;
 const FAULTED: usize = 2 * EVENTS + 4;
 const HELD_US: usize = 2 * EVENTS + 5;
 
+/// `LARP_HEAPFEED_FAST=0` disables thread-local batched counters, dirty-store
+/// elision, and redundant per-write `_mm_sfence()` removal (default ON).
+#[inline]
+fn heapfeed_fast_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        !matches!(
+            std::env::var("LARP_HEAPFEED_FAST").ok().as_deref().map(str::trim),
+            Some("0" | "false" | "off" | "no")
+        )
+    })
+}
+
+struct LocalCounts {
+    counts: [std::cell::Cell<u64>; 2 * EVENTS + 6],
+    adds: std::cell::Cell<u32>,
+}
+
+thread_local! {
+    static LOCAL_COUNTS: LocalCounts = const {
+        LocalCounts {
+            counts: [const { std::cell::Cell::new(0) }; 2 * EVENTS + 6],
+            adds: std::cell::Cell::new(0),
+        }
+    };
+}
+
+#[inline]
 fn count(at: usize, n: u64) {
-    COUNTS[at].fetch_add(n, Ordering::Relaxed);
+    if !heapfeed_fast_on() {
+        COUNTS[at].fetch_add(n, Ordering::Relaxed);
+        return;
+    }
+    LOCAL_COUNTS.with(|l| {
+        let c = &l.counts[at];
+        c.set(c.get().wrapping_add(n));
+        let adds = l.adds.get().wrapping_add(1);
+        if adds >= 256 {
+            l.adds.set(0);
+            for (total, mine) in COUNTS.iter().zip(&l.counts) {
+                let v = mine.replace(0);
+                if v != 0 {
+                    total.fetch_add(v, Ordering::Relaxed);
+                }
+            }
+        } else {
+            l.adds.set(adds);
+        }
+    });
 }
 
 /// Upload buffers made for the feed since the start: arenas, buffers of
@@ -904,21 +1037,34 @@ pub fn written(address: usize, len: usize, event: Event) {
                 }
                 drop(g);
             };
-            DIRECT_DIRTY.store(true, Ordering::Release);
-            let own = cards_own_here();
+            if !heapfeed_fast_on() || !DIRECT_DIRTY.load(Ordering::Relaxed) {
+                DIRECT_DIRTY.store(true, Ordering::Release);
+            }
             let mut kept = 0usize;
-            for_each_outside(from, to, &own, |a, b| {
-                let n = b - a;
-                // SAFETY: `mapped_base` covers `[start, stop)` of persistently mapped
-                // ReBAR `GPU_UPLOAD` VRAM and `start <= a < b <= stop`.
-                let dst = unsafe { (mapped_base as *mut u8).add(a - start) };
-                take(a, dst, n);
-                kept += n;
-                count(2 * event as usize, 1);
-                count(2 * event as usize + 1, n as u64);
-                true
-            });
-            if kept > 0 {
+            let mut copy_outside = |own: &[(usize, usize)]| {
+                for_each_outside(from, to, own, |a, b| {
+                    let n = b - a;
+                    // SAFETY: `mapped_base` covers `[start, stop)` of persistently mapped
+                    // ReBAR `GPU_UPLOAD` VRAM and `start <= a < b <= stop`.
+                    let dst = unsafe { (mapped_base as *mut u8).add(a - start) };
+                    take(a, dst, n);
+                    kept += n;
+                    count(2 * event as usize, 1);
+                    count(2 * event as usize + 1, n as u64);
+                    true
+                });
+            };
+            if shard_inflight_on() {
+                with_cards_own_here(copy_outside);
+            } else {
+                let own = cards_own_here();
+                copy_outside(&own);
+            }
+            // When `heapfeed_fast_on()`, skip the redundant per-write `_mm_sfence()`:
+            // `_guard`'s Drop immediately executes `IN_FLIGHT[slot].fetch_sub(1, SeqCst)`
+            // (`lock xadd` on x86-64), which is strictly stronger than `sfence` and
+            // flushes all CPU Write-Combining buffers before `wait_in_flight` returns.
+            if kept > 0 && !heapfeed_fast_on() {
                 #[cfg(target_arch = "x86_64")]
                 unsafe {
                     std::arch::x86_64::_mm_sfence();

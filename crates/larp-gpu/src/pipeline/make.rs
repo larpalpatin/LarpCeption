@@ -1300,7 +1300,24 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
 /// keys a previous draw requested. Many pipelines share render targets
 /// with fading draws but never use the mask. A first request for a new
 /// variant is handled by [`ready`], including its usual cache lookup.
+/// Opt-in `LARP_PIPELINE_DEMAND_ONLY=1`: skip menu hold and speculative
+/// background precompilation so only scene-requested pipelines are compiled.
+fn demand_only() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        matches!(
+            std::env::var("LARP_PIPELINE_DEMAND_ONLY").ok().as_deref().map(str::trim),
+            Some("1" | "true" | "on" | "yes")
+        )
+    })
+}
+
 fn listed() {
+    if demand_only() {
+        LISTED_QUEUED.store(true, Ordering::Relaxed);
+        tracing::info!("pipelines: demand-only mode active (LARP_PIPELINE_DEMAND_ONLY=1)");
+        return;
+    }
     HOLD.store(true, Ordering::Relaxed);
     let spawned = std::thread::Builder::new().name("larp-pipelines-listed".into()).spawn(|| {
         let began = Instant::now();
@@ -1359,7 +1376,7 @@ static HOLD: AtomicBool = AtomicBool::new(false);
 /// later (the second batch of a first run, with no list; tens in play)
 /// are made beside the title.
 pub fn holding_input() -> bool {
-    HOLD.load(Ordering::Relaxed)
+    !demand_only() && HOLD.load(Ordering::Relaxed)
 }
 
 const HOLD_EMPTY: Duration = Duration::from_secs(3);
@@ -1720,12 +1737,16 @@ impl Queue {
         let requested = std::iter::from_fn(|| self.requested.pop_front())
             .find(|p| p.queue_state.load(Ordering::Relaxed) == REQUESTED);
         // Compute pipelines ahead of graphics queued ones, then graphics scan.
-        let p = requested
-            .or_else(|| {
-                std::iter::from_fn(|| self.compute_queued.pop_front())
-                    .find(|p| p.queue_state.load(Ordering::Relaxed) == QUEUED)
-            })
-            .or_else(|| self.pop_graphics())?;
+        let p = if demand_only() {
+            requested?
+        } else {
+            requested
+                .or_else(|| {
+                    std::iter::from_fn(|| self.compute_queued.pop_front())
+                        .find(|p| p.queue_state.load(Ordering::Relaxed) == QUEUED)
+                })
+                .or_else(|| self.pop_graphics())?
+        };
         for key in p.stage_keys() {
             if self.started.insert(key) {
                 self.compiling.push((worker, key));
@@ -1943,6 +1964,45 @@ fn disable_worker_power_throttling() {
 }
 
 /// Starts the workers ([`worker_count`]) on first use.
+/// Issue #129: during bulk first-time pipeline compilation, pause extra workers
+/// (`worker >= 2`) whenever Windows system commit headroom drops below 4 GiB
+/// until it recovers above 6 GiB, preventing commit-charge OOM on 16 GB PCs.
+fn wait_for_commit_headroom(worker: usize) {
+    const SAMPLE_STRIDE: u64 = 16;
+    static CHECKS: AtomicU64 = AtomicU64::new(0);
+    static THROTTLED: AtomicBool = AtomicBool::new(false);
+    static WARNED: AtomicBool = AtomicBool::new(false);
+
+    if worker < 2 {
+        return;
+    }
+    let already = THROTTLED.load(Ordering::Relaxed);
+    if !already && !CHECKS.fetch_add(1, Ordering::Relaxed).is_multiple_of(SAMPLE_STRIDE) {
+        return;
+    }
+    let Some(mut avail) = SystemCommit::sample().map(|c| c.headroom()) else {
+        return;
+    };
+    if !already && avail >= DRAWN_LOW_COMMIT_HEADROOM_BYTES {
+        return;
+    }
+    THROTTLED.store(true, Ordering::Relaxed);
+    if !WARNED.swap(true, Ordering::Relaxed) {
+        tracing::warn!(
+            avail_mb = avail >> 20,
+            "host pipeline workers: low Windows commit headroom; throttling bulk compile to 2 workers until memory drains"
+        );
+    }
+    while avail < DRAWN_RESUME_COMMIT_HEADROOM_BYTES {
+        std::thread::sleep(Duration::from_millis(100));
+        match SystemCommit::sample().map(|c| c.headroom()) {
+            Some(next) => avail = next,
+            None => break,
+        }
+    }
+    THROTTLED.store(false, Ordering::Relaxed);
+}
+
 fn workers() -> bool {
     static RUNNING: OnceLock<bool> = OnceLock::new();
     *RUNNING.get_or_init(|| {
@@ -1980,6 +2040,9 @@ fn workers() -> bool {
                         raised = set_own_priority(lock, mark, raised, want, |normal| {
                             let _ = set_own_thread_priority(normal);
                         });
+                        if want {
+                            wait_for_commit_headroom(i);
+                        }
                         let began = Instant::now();
                         BUSY.fetch_add(1, Ordering::Relaxed);
                         {

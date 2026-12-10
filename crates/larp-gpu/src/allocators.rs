@@ -121,15 +121,33 @@ fn allocator_trim_on() -> bool {
 
 const SPIKE_LISTS: u32 = 64;
 const FREE_CAP: usize = 24;
+const SPIKE_LISTS_OPT: u32 = 512;
+const FREE_CAP_OPT: usize = 96;
+
+/// `LARP_ALLOCATOR_POOL_OPT=0` reverts to the legacy `SPIKE_LISTS=64 / FREE_CAP=24`
+/// trim thresholds (default ON: prevents 8-worker per-frame command-allocator
+/// destroy/recreate churn and NVIDIA `WaitForSynchronizationObjectFromCpu` stalls).
+fn allocator_pool_opt_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        !matches!(
+            std::env::var("LARP_ALLOCATOR_POOL_OPT").ok().as_deref().map(str::trim),
+            Some("0" | "false" | "off" | "no")
+        )
+    })
+}
 
 /// Resets an allocator no lease and no thread holds and keeps it for reuse,
-/// or drops it 1-by-1 when it spiked past [`SPIKE_LISTS`] or `FREE` is full.
+/// or drops it 1-by-1 when it spiked past the spike threshold or `FREE` is full.
 fn free(pooled: Arc<Pooled>) {
+    let opt = allocator_pool_opt_on();
+    let spike_limit = if opt { SPIKE_LISTS_OPT } else { SPIKE_LISTS };
+    let free_cap = if opt { FREE_CAP_OPT } else { FREE_CAP };
     let spiked = {
         let mut s = lock(&pooled);
         let n = s.lists_since_reset;
         s.lists_since_reset = 0;
-        n > SPIKE_LISTS
+        n > spike_limit
     };
     if allocator_trim_on() && spiked {
         // Drop the spiked allocator 1-by-1 so NVIDIA's D3D12 UMD releases
@@ -145,7 +163,7 @@ fn free(pooled: Arc<Pooled>) {
     COUNTS[RESET].fetch_add(1, Relaxed);
     let kind = pooled.kind;
     let mut free_list = FREE.lock().unwrap_or_else(|e| e.into_inner());
-    if allocator_trim_on() && free_list[kind].len() >= FREE_CAP {
+    if allocator_trim_on() && free_list[kind].len() >= free_cap {
         drop(free_list);
         drop(pooled);
         return;

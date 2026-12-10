@@ -18,6 +18,7 @@ mod mods;
 #[cfg(windows)]
 mod nvprofile;
 mod pieces;
+mod rage_opt;
 mod run;
 mod shader;
 mod subrender;

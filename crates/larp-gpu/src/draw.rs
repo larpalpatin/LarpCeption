@@ -359,6 +359,19 @@ fn every_rebound_stride_table_lives_until_the_list_is_released() {
     }
 }
 
+/// `LARP_DRAW_BYTE_VIEWS_CACHE`: per-list `byte_views` SRV cache + `own_table_cache`
+/// (vodka `2d1dc51`/`9ac7af7`). Default ON while A/B testing; set `=0` to disable.
+#[inline]
+fn draw_byte_views_cache_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        !matches!(
+            std::env::var("LARP_DRAW_BYTE_VIEWS_CACHE").ok().as_deref().map(str::trim),
+            Some("0" | "false" | "off" | "no")
+        )
+    })
+}
+
 /// What one title list has set, and what its host list was last given.
 #[derive(Default)]
 pub(crate) struct State {
@@ -482,6 +495,14 @@ pub(crate) struct State {
     /// slot that reads zeros for null constant views
     /// ([`State::null_constants`]).
     list_views: crate::host::FastMap<(usize, usize), u32>,
+    /// Per-list cache of single-slot SRV/UAV views created by [`State::view_entry`]
+    /// for fed-heap `bytes` entries, keyed by `(heap_key, record_words, kind)`.
+    byte_views: crate::host::FastMap<(usize, [u64; 4], u8), u32>,
+    /// Per-list cache of single-table stage `Source::Own` scratch placements for
+    /// standing tables with `built.bytes` overlapping `table_plan.slot_bits`,
+    /// keyed by `(built_chunk, built_offset, table_plan_ptr)` -> `(chunk, offset, len)`.
+    own_cache_list: u64,
+    own_table_cache: crate::host::FastMap<(usize, u64, usize), (usize, u64, usize)>,
     /// The list ran and its dynamic slots were given back.
     tables_gone: bool,
     /// The blocks the list handed out to the title (`list.rs`,
@@ -987,6 +1008,9 @@ impl State {
         crate::host::Reuse::reuse(&mut self.persistent);
         self.singles.1.clear();
         self.list_views.clear();
+        self.byte_views.clear();
+        self.own_cache_list = 0;
+        self.own_table_cache.clear();
         self.tables_gone = true;
     }
 }
@@ -2872,6 +2896,9 @@ impl State {
             lent,
             singles,
             list_views,
+            byte_views,
+            own_cache_list,
+            own_table_cache,
             tables_gone,
             upload_blocks,
             part,
@@ -2955,6 +2982,9 @@ impl State {
         singles.0 = 0;
         singles.1.reuse();
         list_views.reuse();
+        byte_views.reuse();
+        *own_cache_list = 0;
+        own_table_cache.reuse();
         *tables_gone = false;
         upload_blocks.reuse();
         *part = 0;
@@ -6301,6 +6331,14 @@ impl State {
         if !t.host.half_views.is_empty() {
             crate::halves::add(crate::halves::N::Binds, 1);
         }
+        let cache_on = draw_byte_views_cache_on();
+        let list_id = list.id();
+        if cache_on && self.own_cache_list != list_id {
+            self.own_cache_list = list_id;
+            self.own_table_cache.clear();
+        }
+        let single_table_stage = plan.tables.len() == 1;
+        let mut last_own_cache_key: Option<(usize, u64, usize)> = None;
         for table_plan in &plan.tables {
             let slot = table_plan.slot;
             let Some(&Root::Table(table)) = self.roots_ref(compute).get(usize::from(slot)) else {
@@ -6376,6 +6414,9 @@ impl State {
             };
             let built = self.built_ref(compute, at);
             let len = built.words.len();
+            let b_chunk = built.chunk;
+            let b_offset = built.offset;
+            let table_plan_ptr = std::ptr::from_ref(table_plan) as usize;
             // The entries named by their bytes' place that the stage reads
             // and whose word its program takes as a slot alone
             // (`slot_views`): each with the class the layout names it as.
@@ -6406,7 +6447,25 @@ impl State {
             }
             if twins.is_empty() && viewed.is_empty() && reach as usize <= len {
                 SCRATCH_VIEWED.with(|v| *v.borrow_mut() = viewed);
-                starts.push(Placed { slot, source: Source::Table(at), len, chunk: built.chunk, offset: built.offset });
+                starts.push(Placed { slot, source: Source::Table(at), len, chunk: b_chunk, offset: b_offset });
+            } else if cache_on
+                && cfg!(not(feature = "diagnostics"))
+                && single_table_stage
+                && twins.is_empty()
+                && !viewed.is_empty()
+                && picks.is_empty()
+                && reach as usize <= len
+                && let Some(&(own_chunk, own_offset, own_len)) =
+                    self.own_table_cache.get(&(b_chunk, b_offset, table_plan_ptr))
+            {
+                SCRATCH_VIEWED.with(|v| *v.borrow_mut() = viewed);
+                starts.push(Placed {
+                    slot,
+                    source: Source::Table(at),
+                    len: own_len,
+                    chunk: own_chunk,
+                    offset: own_offset,
+                });
             } else {
                 if reach > built.count {
                     once!(
@@ -6456,8 +6515,19 @@ impl State {
                         *w = word;
                     }
                 }
+                let had_viewed = !viewed.is_empty();
                 SCRATCH_VIEWED.with(|v| *v.borrow_mut() = viewed);
                 starts.push(Placed { slot, source: Source::Own(start), len: words.len() - start, chunk: 0, offset: 0 });
+                if cache_on
+                    && cfg!(not(feature = "diagnostics"))
+                    && single_table_stage
+                    && twins.is_empty()
+                    && had_viewed
+                    && picks.is_empty()
+                    && reach as usize <= len
+                {
+                    last_own_cache_key = Some((b_chunk, b_offset, table_plan_ptr));
+                }
             }
             // Diagnostics: the constant views in the heap view this stage
             // reads past their size (`crate::constcheck::read_past`).
@@ -6491,6 +6561,13 @@ impl State {
                 if let Source::Own(start) = p.source {
                     (p.chunk, p.offset) = (chunk, offset + start as u64 * 4);
                 }
+            }
+            if cache_on
+                && cfg!(not(feature = "diagnostics"))
+                && starts.len() == 1
+                && let Some(key) = last_own_cache_key
+            {
+                self.own_table_cache.insert(key, (starts[0].chunk, starts[0].offset, starts[0].len));
             }
         }
         // One chunk: that of the stage's own lists, written just now, else
@@ -7299,6 +7376,23 @@ impl State {
         handle: u64,
         kind: ResourceType,
     ) -> Option<u32> {
+        let cache_on = draw_byte_views_cache_on();
+        let cache_key = if cache_on {
+            let words = crate::descriptor::record_words(handle);
+            let kind_tag = match kind {
+                ResourceType::Srv => 0u8,
+                ResourceType::Uav => 1,
+                ResourceType::Cbv => 2,
+                _ => 3,
+            };
+            let key = (heap_key, words, kind_tag);
+            if let Some(&cached) = self.byte_views.get(&key) {
+                return Some(cached);
+            }
+            Some(key)
+        } else {
+            None
+        };
         let Some(view) = crate::descriptor::view(handle) else {
             return Some(host.title_null());
         };
@@ -7308,6 +7402,9 @@ impl State {
         }
         readable(list, kind, &view, None);
         crate::tablefill::add(crate::tablefill::N::ByteViews, 1);
+        if let Some(key) = cache_key {
+            self.byte_views.insert(key, index);
+        }
         Some(index)
     }
 
