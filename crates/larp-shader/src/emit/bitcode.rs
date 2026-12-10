@@ -327,6 +327,8 @@ pub(crate) struct Module {
     loop_limit_guards: Vec<u32>,
     /// Whether this module is a pixel shader (helper lanes restrict `WaveReadLaneFirst` waterfalls).
     pixel: bool,
+    /// Whether `Rule::LanePairs` pairing was applied to this module.
+    pub(crate) lane_pairs: bool,
     /// Pixel blocks where the lowerer proved the quad executes together.
     whole_quad: std::collections::HashSet<usize>,
 }

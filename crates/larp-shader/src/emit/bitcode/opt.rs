@@ -174,6 +174,38 @@ fn opposite(p: u8) -> u8 {
     }
 }
 
+/// Canonical `(pred, a, b)` for comparison equivalence: symmetric predicates
+/// order operands `a <= b`, and greater-than predicates flip to less-than by
+/// swapping `(a, b)`. Preserves IEEE-754 NaN semantics for every float
+/// predicate (ordered stays ordered, unordered stays unordered; `#3625`).
+fn canonical_cmp(p: u8, a: V, b: V) -> (u8, V, V) {
+    match p {
+        pred::EQ
+        | pred::NE
+        | pred::OEQ
+        | pred::UEQ
+        | pred::ONE
+        | pred::UNE
+        | pred::ORD
+        | pred::UNO => {
+            if b < a {
+                (p, b, a)
+            } else {
+                (p, a, b)
+            }
+        }
+        pred::IUGT => (pred::IULT, b, a),
+        pred::IUGE => (pred::IULE, b, a),
+        pred::SGT => (pred::SLT, b, a),
+        pred::SGE => (pred::SLE, b, a),
+        pred::OGT => (pred::OLT, b, a),
+        pred::OGE => (pred::OLE, b, a),
+        pred::UGT => (pred::ULT, b, a),
+        pred::UGE => (pred::ULE, b, a),
+        _ => (p, a, b),
+    }
+}
+
 /// What holds in the block being walked: values that are a known bit there,
 /// and comparisons (by their operands) with a known outcome.
 #[derive(Default)]
@@ -426,11 +458,14 @@ impl Module {
                         self.drop_dead_insts();
                     }
                     changed |= self.simplify_cfg();
+                    if passes & (FIXED | FOLD | DEAD) == (FIXED | FOLD | DEAD) {
+                        changed |= self.fold_simple_diamonds();
+                    }
                     changed |= self.fold_uniform_wave_reads();
                     changed |= self.collapse_invariant_wave_waterfalls();
                 }
                 if passes & LICM != 0 {
-                    changed |= self.licm(&mut licm_cheap);
+                    changed |= self.licm(passes, &mut licm_cheap);
                 } else if passes & REUSE != 0 {
                     changed |= self.hoist_loop_invariant();
                 }
@@ -502,10 +537,19 @@ impl Module {
             self.coalesce_raw_loads();
         }
         if passes & DEAD != 0 {
+            if passes & (FIXED | FOLD) == (FIXED | FOLD)
+                && !self.blocks.is_empty()
+                && self.fold_simple_diamonds()
+            {
+                self.simplify_cfg();
+            }
             self.drop_dead();
         }
         if passes & (DEAD | BARRIERS) != 0 {
             self.dedup_barriers();
+        }
+        if passes & DEAD != 0 && crate::emit::sink_lca() {
+            self.sink_to_lca();
         }
     }
 
@@ -857,12 +901,17 @@ impl Module {
                     facts.record_or_pair(c, nf, learned);
                 }
             }
-            // The opposite comparison of the same operands.
+            // The comparison itself and its opposite, both canonicalised so
+            // flipped operands (`b > a` vs `a < b`) hit the same entry (#3625).
             Op::Cmp(p, a, b) => {
-                let key = (opposite(p), a, b);
-                if let std::collections::hash_map::Entry::Vacant(e) = facts.compares.entry(key) {
-                    e.insert(!holds);
-                    learned.compares.push(key);
+                for (key, val) in [
+                    (canonical_cmp(p, a, b), holds),
+                    (canonical_cmp(opposite(p), a, b), !holds),
+                ] {
+                    if let std::collections::hash_map::Entry::Vacant(e) = facts.compares.entry(key) {
+                        e.insert(val);
+                        learned.compares.push(key);
+                    }
                 }
             }
             _ => {}
@@ -943,9 +992,23 @@ impl Module {
         // (A power that overflows, or might with rounding, is no bound.)
         let held = |b: f32| (b < 126.0).then_some(b);
         match &self.insts[i as usize].op {
-            Op::Cast(Cast::UiToFp | Cast::SiToFp, x) => {
+            Op::Cast(Cast::UiToFp, x) => {
                 let bits = self.int_bits(self.type_of(*x))?;
-                held(bits as f32)
+                if bits <= 32 {
+                    let ub = self.u32_upper_bound(*x, 4);
+                    let exp = if ub == 0 {
+                        0.0
+                    } else {
+                        (32 - ub.leading_zeros()) as f32
+                    };
+                    held(exp.min(bits as f32))
+                } else {
+                    held(bits as f32)
+                }
+            }
+            Op::Cast(Cast::SiToFp, x) => {
+                let bits = self.int_bits(self.type_of(*x))?;
+                held(bits.saturating_sub(1) as f32)
             }
             Op::Cast(Cast::Bitcast, x) => match *x {
                 V::Inst(j) => match self.insts[j as usize].op {
@@ -1830,6 +1893,31 @@ impl Module {
                         }
                     }
                 }
+                // Exact float magnitude bound (ReVIctory PR #300): if `x` is finite with
+                // `|x| <= 2^e < |k|` (`k != 0`), fold float comparisons against `k`
+                // (e.g. `v_cvt_i32_f32`/`v_cvt_u32_f32` overflow checks).
+                if matches!(p, 1..=14) {
+                    let (x, k, eff_p) = if let Some(k) = self.float_k(b) {
+                        (a, k, p)
+                    } else if let Some(k) = self.float_k(a) {
+                        let sw = (p & 9) | ((p & 2) << 1) | ((p & 4) >> 1);
+                        (b, k, sw)
+                    } else {
+                        return None;
+                    };
+                    if k.is_finite()
+                        && k != 0.0
+                        && let Some(e) = self.bounded(x, 12)
+                        && 2.0f32.powf(e) < k.abs()
+                    {
+                        let holds = if k > 0.0 {
+                            (eff_p & 4) != 0
+                        } else {
+                            (eff_p & 2) != 0
+                        };
+                        return Some(self.bool(holds));
+                    }
+                }
                 None
             }
             Op::Select(mut c, mut t, mut f) => {
@@ -2070,8 +2158,22 @@ impl Module {
                         let res = if op_code == 35 { ka.max(kb) } else { ka.min(kb) };
                         return Some(self.f32(res.to_bits()));
                     }
-                    if a == b && self.bounded(a, 4).is_some() {
+                    if a == b && self.bounded(a, 12).is_some() {
                         return Some(a);
+                    }
+                    // Exact range-redundant FMax/FMin elimination (ReVIctory PR #300):
+                    // - `FMax(x, k)` with finite `k < 0` and `|x| <= 2^e < |k|` -> `x`
+                    // - `FMin(x, k)` with finite `k > 0` and `|x| <= 2^e < k` -> `x`
+                    for (var, kv) in [(a, b), (b, a)] {
+                        if let Some(k) = self.float_k(kv)
+                            && k.is_finite()
+                            && k != 0.0
+                            && ((op_code == 35 && k < 0.0) || (op_code == 36 && k > 0.0))
+                            && let Some(e) = self.bounded(var, 12)
+                            && 2.0f32.powf(e) < k.abs()
+                        {
+                            return Some(var);
+                        }
                     }
                     let same_op = |v: V| -> Option<(V, V)> {
                         let V::Inst(vi) = v else { return None };
@@ -2837,7 +2939,10 @@ impl Module {
                 Key::Bin(*op as u8, *fmf, a, b)
             }
             Op::Cast(op, v) => Key::Cast(*op as u8, inst.ty, *v),
-            Op::Cmp(p, a, b) => Key::Cmp(*p, *a, *b),
+            Op::Cmp(p, a, b) => {
+                let (p, a, b) = canonical_cmp(*p, *a, *b);
+                Key::Cmp(p, a, b)
+            }
             Op::Select(c, t, f) => Key::Select(*c, *t, *f),
             Op::Extract(a, n) => Key::Extract(*a, *n),
             Op::Call(f, args) => Key::Call(*f, args.clone()),
@@ -3166,7 +3271,7 @@ impl Module {
                     bit
                 });
                 if let Op::Cmp(p, x, y) = self.insts[i as usize].op
-                    && let Some(&holds) = facts.compares.get(&(p, x, y))
+                    && let Some(&holds) = facts.compares.get(&canonical_cmp(p, x, y))
                 {
                     repl[i as usize] = Some(if holds { yes } else { no });
                     changed = true;
@@ -3801,6 +3906,8 @@ impl Module {
         &self,
         effects: &[Effect],
         global_uni: &[bool],
+        raw_srv_handles: &[bool],
+        fixed_every: Option<bool>,
         i: u32,
         guaranteed: bool,
         loop_has_no_writes: bool,
@@ -3830,7 +3937,13 @@ impl Module {
             Op::Call(f, args) => {
                 let cls = self.class(effects, i);
                 if cls == Effect::Reads {
-                    if !(loop_has_no_writes && guaranteed) {
+                    if !guaranteed {
+                        return false;
+                    }
+                    if fixed_every.is_some_and(|every| self.fixed_read(i, every)) {
+                        return true;
+                    }
+                    if !loop_has_no_writes {
                         return false;
                     }
                     let name = self.funcs[*f as usize].name.as_str();
@@ -3856,7 +3969,13 @@ impl Module {
                 }
                 if name == "dx.op.createHandleFromHeap" {
                     let non_uniform = args.get(3).is_some_and(|&v| self.int_k(v) == Some((1, 1)));
-                    if non_uniform || !args.get(1).is_some_and(|&v| is_u(v)) {
+                    if non_uniform {
+                        return false;
+                    }
+                    if guaranteed && raw_srv_handles.get(i as usize).copied().unwrap_or(false) {
+                        return true;
+                    }
+                    if !args.get(1).is_some_and(|&v| is_u(v)) {
                         return false;
                     }
                     return guaranteed
@@ -3965,13 +4084,15 @@ impl Module {
     /// [`LICM`]: hoists pure, non-trapping loop-invariant instructions out of
     /// natural loops (innermost first) to their dominating preheader (splitting
     /// conditional entry edges as needed, capped at 32 cheap ops/header).
-    fn licm(&mut self, licm_cheap: &mut HashMap<usize, usize>) -> bool {
+    fn licm(&mut self, passes: u32, licm_cheap: &mut HashMap<usize, usize>) -> bool {
         if self.blocks.is_empty() {
             return false;
         }
         let effects = self.effects();
         let global_uni = self.wave_uniform_set();
+        let raw_srv_handles = self.raw_srv_heap_handles();
         let mut tree = self.dominator_tree();
+        let fixed_every = (passes & FIXED != 0).then(|| !self.stores_to_buffers(&tree.order));
         let mut loops = self.natural_loops(&tree);
         if loops.is_empty() {
             return false;
@@ -4065,7 +4186,15 @@ impl Module {
                             matches!(self.insts[i as usize].op, Op::Call(..) | Op::Load(..));
                         let under_budget = is_expensive || *hoisted_cheap < MAX_CHEAP_HOIST;
                         if under_budget
-                            && self.can_hoist(&effects, &global_uni, i, guaranteed, loop_has_no_writes)
+                            && self.can_hoist(
+                                &effects,
+                                &global_uni,
+                                &raw_srv_handles,
+                                fixed_every,
+                                i,
+                                guaranteed,
+                                loop_has_no_writes,
+                            )
                             && self.operands_invariant(
                                 i,
                                 &loops[idx].in_loop,
@@ -4792,6 +4921,17 @@ impl Module {
             match &self.insts[id as usize].op {
                 Op::Bin(_, a, b, _) | Op::Cmp(_, a, b) => is_u(*a) && is_u(*b),
                 Op::Cast(_, v) | Op::Extract(v, _) => is_u(*v),
+                // Only addrspace 3 (LDS group-shared) loads/GEPs can be wave-uniform;
+                // addrspace 0 (`alloca`) is thread-private and must NEVER be marked uniform.
+                Op::Load(p) => {
+                    matches!(self.types[self.type_of(*p).0 as usize], TypeDef::Ptr(_, 3))
+                        && is_u(*p)
+                }
+                Op::Gep(_, p, idx) => {
+                    matches!(self.types[self.type_of(*p).0 as usize], TypeDef::Ptr(_, 3))
+                        && is_u(*p)
+                        && idx.iter().all(|&i| is_u(i))
+                }
                 Op::Select(c, t, f) => {
                     (is_u(*t) && is_u(*f))
                         && (is_u(*c)
@@ -5007,6 +5147,7 @@ impl Module {
         }
         let mut repl: Vec<Option<V>> = vec![None; self.insts.len()];
         let mut clear_nu: Vec<usize> = Vec::new();
+        let mut all_equal_ids: Vec<u32> = Vec::new();
         let mut any_repl = false;
         let is_u = |v: V, local: &std::collections::HashSet<u32>| match v {
             V::Const(_) | V::Global(_) | V::Func(_) => true,
@@ -5026,6 +5167,21 @@ impl Module {
                             local_uni.insert(id);
                         }
                     }
+                    Op::Load(p) => {
+                        if matches!(self.types[self.type_of(*p).0 as usize], TypeDef::Ptr(_, 3))
+                            && is_u(*p, &local_uni)
+                        {
+                            local_uni.insert(id);
+                        }
+                    }
+                    Op::Gep(_, p, idx) => {
+                        if matches!(self.types[self.type_of(*p).0 as usize], TypeDef::Ptr(_, 3))
+                            && is_u(*p, &local_uni)
+                            && idx.iter().all(|&i| is_u(i, &local_uni))
+                        {
+                            local_uni.insert(id);
+                        }
+                    }
                     Op::Select(c, t, f) => {
                         if is_u(*c, &local_uni) && is_u(*t, &local_uni) && is_u(*f, &local_uni) {
                             local_uni.insert(id);
@@ -5036,10 +5192,57 @@ impl Module {
                         let short = name.strip_prefix("dx.op.").unwrap_or(name);
                         if short == "discard" {
                             local_uni.clear();
-                        } else if name.starts_with("dx.op.waveReadLaneFirst.")
-                            && args.first().is_some_and(|&op| self.int_k(op) == Some((32, 118)))
+                        } else if ((name.starts_with("dx.op.waveReadLaneFirst.")
+                            && args.first().is_some_and(|&op| self.int_k(op) == Some((32, 118))))
+                            || (name.starts_with("dx.op.waveReadLaneAt.")
+                                && args.first().is_some_and(|&op| self.int_k(op) == Some((32, 117))))
+                            || (name == "dx.op.waveAnyTrue"
+                                && args.first().is_some_and(|&op| self.int_k(op) == Some((32, 113))))
+                            || (name == "dx.op.waveAllTrue"
+                                && args.first().is_some_and(|&op| self.int_k(op) == Some((32, 114)))))
+                            && let Some(&arg) = args.get(1)
+                        {
+                            if is_u(arg, &local_uni) {
+                                repl[id as usize] = Some(arg);
+                                any_repl = true;
+                            }
+                            if !name.starts_with("dx.op.waveReadLaneAt.")
+                                || args.get(2).is_some_and(|&lane| is_u(lane, &local_uni))
+                                || is_u(arg, &local_uni)
+                            {
+                                local_uni.insert(id);
+                            }
+                        } else if name.starts_with("dx.op.waveActiveAllEqual.")
+                            && args.first().is_some_and(|&op| self.int_k(op) == Some((32, 115)))
+                        {
+                            // Restrict folding to integer types so float NaN != NaN is preserved.
+                            if let Some(&arg) = args.get(1)
+                                && self.int_bits(self.type_of(arg)).is_some()
+                                && is_u(arg, &local_uni)
+                            {
+                                all_equal_ids.push(id);
+                            }
+                            local_uni.insert(id);
+                        } else if name.starts_with("dx.op.waveActiveOp.")
+                            && args.first().is_some_and(|&op| self.int_k(op) == Some((32, 119)))
                         {
                             if let Some(&arg) = args.get(1)
+                                && args
+                                    .get(2)
+                                    .is_some_and(|&kind| matches!(self.int_k(kind), Some((8, 2 | 3))))
+                                && is_u(arg, &local_uni)
+                            {
+                                repl[id as usize] = Some(arg);
+                                any_repl = true;
+                            }
+                            local_uni.insert(id);
+                        } else if name.starts_with("dx.op.waveActiveBit.")
+                            && args.first().is_some_and(|&op| self.int_k(op) == Some((32, 120)))
+                        {
+                            if let Some(&arg) = args.get(1)
+                                && args
+                                    .get(2)
+                                    .is_some_and(|&kind| matches!(self.int_k(kind), Some((8, 0 | 1))))
                                 && is_u(arg, &local_uni)
                             {
                                 repl[id as usize] = Some(arg);
@@ -5057,18 +5260,8 @@ impl Module {
                                 }
                                 local_uni.insert(id);
                             }
-                        } else if short.starts_with("waveActiveAllEqual.")
-                            || short.starts_with("waveActiveOp.")
-                            || short.starts_with("waveActiveBit.")
-                            || short == "waveAnyTrue"
-                            || short == "waveAllTrue"
-                            || short == "waveActiveBallot"
-                        {
+                        } else if short == "waveActiveBallot" {
                             local_uni.insert(id);
-                        } else if short.starts_with("waveReadLaneAt.") {
-                            if args.get(2).is_some_and(|&lane| is_u(lane, &local_uni)) {
-                                local_uni.insert(id);
-                            }
                         } else if short == "annotateHandle" {
                             if args.get(1).is_some_and(|&h| is_u(h, &local_uni)) {
                                 local_uni.insert(id);
@@ -5116,6 +5309,13 @@ impl Module {
                     _ => {}
                 }
             }
+        }
+        if !all_equal_ids.is_empty() {
+            let kt = self.bool(true);
+            for id in all_equal_ids {
+                repl[id as usize] = Some(kt);
+            }
+            any_repl = true;
         }
         if !any_repl && clear_nu.is_empty() {
             return false;
@@ -6333,6 +6533,515 @@ impl Module {
         true
     }
 
+    /// Raw-buffer SRV (`{11, 0}`) heap handle pairs `(createHandleFromHeap, annotateHandle)`
+    /// eligible for guaranteed [`LICM`] outside `Rule::LanePairs`.
+    fn raw_srv_heap_handles(&self) -> Vec<bool> {
+        let n = self.insts.len();
+        if self.lane_pairs || n == 0 {
+            return vec![false; n];
+        }
+        let is_raw_srv_annotate = |i: u32| -> Option<u32> {
+            let Op::Call(f, args) = &self.insts[i as usize].op else {
+                return None;
+            };
+            if self.funcs[*f as usize].name != "dx.op.annotateHandle" {
+                return None;
+            }
+            let &V::Inst(src_h) = args.get(1)? else {
+                return None;
+            };
+            let &V::Const(props_c) = args.get(2)? else {
+                return None;
+            };
+            let Const::Aggregate(fields) = &self.consts[props_c as usize].1 else {
+                return None;
+            };
+            if fields.len() != 2
+                || self.int_k(V::Const(fields[0])) != Some((32, 11))
+                || self.int_k(V::Const(fields[1])) != Some((32, 0))
+            {
+                return None;
+            }
+            let Op::Call(hf, hargs) = &self.insts[src_h as usize].op else {
+                return None;
+            };
+            if self.funcs[*hf as usize].name != "dx.op.createHandleFromHeap" {
+                return None;
+            }
+            if self.int_k(*hargs.get(2)?) != Some((1, 0)) {
+                return None;
+            }
+            Some(src_h)
+        };
+
+        let reached = self.reached();
+        let mut has_use = vec![false; n];
+        let mut has_non_raw_srv_use = vec![false; n];
+        for (b, &is_reached) in reached.iter().enumerate() {
+            if !is_reached {
+                continue;
+            }
+            for &p in &self.blocks[b].phis {
+                for_each_operand(&self.insts[p as usize].op, |v| {
+                    if let V::Inst(u) = v {
+                        has_use[u as usize] = true;
+                        has_non_raw_srv_use[u as usize] = true;
+                    }
+                });
+            }
+            for &c in &self.blocks[b].body {
+                let allowed_src = is_raw_srv_annotate(c);
+                for_each_operand(&self.insts[c as usize].op, |v| {
+                    if let V::Inst(u) = v {
+                        has_use[u as usize] = true;
+                        if allowed_src != Some(u) {
+                            has_non_raw_srv_use[u as usize] = true;
+                        }
+                    }
+                });
+            }
+            if let Some(Term::CondBr(V::Inst(u), ..)) = self.blocks[b].term {
+                has_use[u as usize] = true;
+                has_non_raw_srv_use[u as usize] = true;
+            }
+        }
+
+        let mut out = vec![false; n];
+        for (b, &is_reached) in reached.iter().enumerate() {
+            if !is_reached {
+                continue;
+            }
+            for &i in &self.blocks[b].body {
+                if let Some(src_h) = is_raw_srv_annotate(i)
+                    && has_use[src_h as usize]
+                    && !has_non_raw_srv_use[src_h as usize]
+                {
+                    out[i as usize] = true;
+                    out[src_h as usize] = true;
+                }
+            }
+        }
+        out
+    }
+
+    fn is_handle_call_inst(&self, id: u32) -> bool {
+        matches!(
+            &self.insts[id as usize].op,
+            Op::Call(f, _)
+                if matches!(
+                    self.funcs[*f as usize].name.as_str(),
+                    "dx.op.createHandle"
+                        | "dx.op.createHandleFromBinding"
+                        | "dx.op.createHandleFromHeap"
+                        | "dx.op.annotateHandle"
+                )
+        )
+    }
+
+    /// Folds small two-arm diamonds whose body contains only pure scalar/select/handle
+    /// ops (`<= 6` ops) into branchless `select`s, eliminating CFG overhead and unlocking CSE/LICM.
+    fn fold_simple_diamonds(&mut self) -> bool {
+        let mut any_changed = false;
+        for _ in 0..8 {
+            if self.blocks.len() < 3 {
+                break;
+            }
+            let reached = self.reached();
+            let mut incoming_edges = vec![0usize; self.blocks.len()];
+            for (b, block) in self.blocks.iter().enumerate() {
+                if !reached[b] {
+                    continue;
+                }
+                for &to in successors(block.term).iter() {
+                    incoming_edges[to] += 1;
+                }
+            }
+            let mut touched = vec![false; self.blocks.len()];
+            let mut repl = vec![None; self.insts.len()];
+            let mut changed = false;
+
+            for entry in 0..self.blocks.len() {
+                if !reached[entry] || touched[entry] {
+                    continue;
+                }
+                let Some(Term::CondBr(cond, t, f)) = self.blocks[entry].term else {
+                    continue;
+                };
+                if t == f {
+                    continue;
+                }
+                let is_arm = |b: usize, m: usize, incoming: &[usize], touched: &[bool]| {
+                    b != 0
+                        && b != entry
+                        && b != m
+                        && !touched[b]
+                        && incoming[b] == 1
+                        && self.blocks[b].phis.is_empty()
+                        && matches!(self.blocks[b].term, Some(Term::Br(x)) if x == m)
+                };
+
+                let Some(Term::Br(m)) = self.blocks[t].term else {
+                    continue;
+                };
+                if m == 0
+                    || m == entry
+                    || touched[m]
+                    || !is_arm(t, m, &incoming_edges, &touched)
+                    || !is_arm(f, m, &incoming_edges, &touched)
+                {
+                    continue;
+                }
+
+                let pure_inst = |i: u32| match &self.insts[i as usize].op {
+                    Op::Extract(..) | Op::Cast(..) | Op::Cmp(..) | Op::Select(..) | Op::Gep(..) => true,
+                    Op::Bin(op, ..) => !matches!(op, Bin::SDiv | Bin::UDiv | Bin::URem),
+                    Op::Call(func_id, args) => {
+                        let func = &self.funcs[*func_id as usize];
+                        if func.attr != Some(Attr::ReadNone) {
+                            return false;
+                        }
+                        let short = func.name.strip_prefix("dx.op.").unwrap_or(&func.name);
+                        if short.starts_with("deriv") {
+                            return false;
+                        }
+                        func.name != "dx.op.createHandleFromHeap"
+                            || args.get(3).is_some_and(|&nu| self.int_k(nu) == Some((1, 0)))
+                    }
+                    _ => false,
+                };
+                let tb = &self.blocks[t].body;
+                let fb = &self.blocks[f].body;
+                if tb.len() + fb.len() > 6
+                    || !tb.iter().all(|&i| pure_inst(i))
+                    || !fb.iter().all(|&i| pure_inst(i))
+                {
+                    continue;
+                }
+
+                let mut phi_pairs = Vec::with_capacity(self.blocks[m].phis.len());
+                let mut phis_ok = true;
+                for &p in &self.blocks[m].phis {
+                    let Op::Phi(incoming) = &self.insts[p as usize].op else {
+                        phis_ok = false;
+                        break;
+                    };
+                    let vt = incoming.iter().rfind(|&&(_, from)| from == t).map(|&(v, _)| v);
+                    let vf = incoming.iter().rfind(|&&(_, from)| from == f).map(|&(v, _)| v);
+                    let (Some(vt), Some(vf)) = (vt, vf) else {
+                        phis_ok = false;
+                        break;
+                    };
+                    let ty = self.insts[p as usize].ty;
+                    let select_legal = matches!(
+                        self.types[ty.0 as usize],
+                        TypeDef::Int(_) | TypeDef::Half | TypeDef::Float | TypeDef::Double
+                    );
+                    if vt != vf && !select_legal {
+                        phis_ok = false;
+                        break;
+                    }
+                    phi_pairs.push((p, vt, vf));
+                }
+                if !phis_ok {
+                    continue;
+                }
+
+                let arm_t = std::mem::take(&mut self.blocks[t]);
+                self.blocks[entry].body.extend(arm_t.body);
+                let arm_f = std::mem::take(&mut self.blocks[f]);
+                self.blocks[entry].body.extend(arm_f.body);
+                touched[t] = true;
+                touched[f] = true;
+
+                let mut remaining_phis = Vec::new();
+                for (p, vt, vf) in phi_pairs {
+                    let sel = if vt == vf { vt } else { self.select(entry, cond, vt, vf) };
+                    let Op::Phi(incoming) = &mut self.insts[p as usize].op else {
+                        unreachable!()
+                    };
+                    incoming.retain(|&(_, from)| reached[from] && from != t && from != f);
+                    if incoming.is_empty() {
+                        repl[p as usize] = Some(sel);
+                    } else {
+                        incoming.push((sel, entry));
+                        remaining_phis.push(p);
+                    }
+                }
+                self.blocks[m].phis = remaining_phis;
+                self.blocks[entry].term = Some(Term::Br(m));
+                incoming_edges[m] = incoming_edges[m].saturating_sub(1);
+                touched[entry] = true;
+                touched[m] = true;
+                changed = true;
+            }
+
+            if !changed {
+                break;
+            }
+            any_changed = true;
+            if repl.iter().any(Option::is_some) {
+                repl.resize(self.insts.len(), None);
+                let (blocks, insts) = (&mut self.blocks, &mut self.insts);
+                for (b, blk) in blocks.iter_mut().enumerate() {
+                    if !reached[b] {
+                        continue;
+                    }
+                    for &i in blk.phis.iter().chain(&blk.body) {
+                        map_operands(&mut insts[i as usize].op, |v| resolve(&repl, v));
+                    }
+                    if let Some(Term::CondBr(c, t, f)) = blk.term {
+                        blk.term = Some(Term::CondBr(resolve(&repl, c), t, f));
+                    }
+                }
+            }
+        }
+        any_changed
+    }
+
+    fn is_lca_sinkable_op(&self, id: u32) -> bool {
+        let inst = &self.insts[id as usize];
+        if matches!(self.types[inst.ty.0 as usize], TypeDef::Void) || self.is_handle_call_inst(id) {
+            return false;
+        }
+        match &inst.op {
+            Op::Bin(
+                Bin::Add
+                | Bin::Sub
+                | Bin::Shl
+                | Bin::LShr
+                | Bin::AShr
+                | Bin::And
+                | Bin::Or
+                | Bin::Xor,
+                a,
+                b,
+                _,
+            ) => {
+                self.int_bits(inst.ty).is_some()
+                    || !matches!(a, V::Inst(_))
+                    || !matches!(b, V::Inst(_))
+            }
+            Op::Bin(Bin::Mul, a, b, _) => !matches!(a, V::Inst(_)) || !matches!(b, V::Inst(_)),
+            Op::Bin(Bin::SDiv, a, b, _) => {
+                self.int_bits(inst.ty).is_none()
+                    && (!matches!(a, V::Inst(_)) || !matches!(b, V::Inst(_)))
+            }
+            Op::Cast(_, _) => true,
+            Op::Cmp(_, a, b) => {
+                self.int_bits(self.type_of(*a)).is_some()
+                    || !matches!(a, V::Inst(_))
+                    || !matches!(b, V::Inst(_))
+            }
+            Op::Select(_, t, f) => {
+                self.int_bits(inst.ty).is_some()
+                    || (!matches!(t, V::Inst(_)) && !matches!(f, V::Inst(_)))
+            }
+            Op::Extract(V::Inst(sid), _) => matches!(
+                self.insts.get(*sid as usize).map(|i| &i.op),
+                Some(Op::Call(f, args))
+                    if self
+                        .funcs
+                        .get(*f as usize)
+                        .is_some_and(|func| func.name.starts_with("dx.op.cbufferLoadLegacy."))
+                        && args.get(2).is_some_and(|&row| self.int_k(row).is_some())
+            ),
+            Op::Call(f, args) => {
+                let name = self.funcs[*f as usize].name.as_str();
+                let short = name.strip_prefix("dx.op.").unwrap_or(name);
+                if short == "createHandle" {
+                    return false;
+                }
+                if short.starts_with("cbufferLoadLegacy.") {
+                    return args.get(2).is_some_and(|&row| self.int_k(row).is_some());
+                }
+                if short == "binary.i32" {
+                    return args.len() == 3
+                        && self.int_k(args[0]).is_some_and(|(_, op)| matches!(op, 37..=40));
+                }
+                if short.starts_with("unaryBits.")
+                    || short.starts_with("isSpecialFloat.")
+                    || matches!(short, "legacyF16ToF32" | "legacyF32ToF16")
+                {
+                    return true;
+                }
+                if short.starts_with("unary.") {
+                    // Exclude quad derivatives (DerivCoarseX/Y=83..84, DerivFineX/Y=85..86).
+                    return !args
+                        .first()
+                        .and_then(|&a| self.int_k(a))
+                        .is_some_and(|(_, op)| matches!(op, 83..=86));
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// Expanded 2-pass dominator-tree LCA sinking of pure `<=1` VGPR-operand ops
+    /// and constant-row CBV loads (`LARP_SHADER_SINK_LCA`).
+    fn sink_to_lca(&mut self) -> bool {
+        if self.blocks.len() < 2 || self.insts.is_empty() {
+            return false;
+        }
+        let tree = self.dominator_tree();
+        if tree.order.len() < 2 {
+            return false;
+        }
+        let n_blocks = self.blocks.len();
+        let mut depth = vec![0u32; n_blocks];
+        for &b in &tree.order {
+            if b != 0 && tree.idom[b] != usize::MAX {
+                depth[b] = depth[tree.idom[b]] + 1;
+            }
+        }
+        let mut block_loops: Vec<Vec<usize>> = vec![Vec::new(); n_blocks];
+        let mut stack = Vec::new();
+        let mut visited = vec![false; n_blocks];
+        for &b in &tree.order {
+            for &s in successors(self.blocks[b].term).iter() {
+                if !Self::dominates(&tree.idom, s, b) {
+                    continue;
+                }
+                visited.fill(false);
+                visited[s] = true;
+                block_loops[s].push(s);
+                if b != s {
+                    visited[b] = true;
+                    block_loops[b].push(s);
+                    stack.push(b);
+                    while let Some(cur) = stack.pop() {
+                        for &p in &tree.preds[cur] {
+                            if !visited[p] {
+                                visited[p] = true;
+                                block_loops[p].push(s);
+                                stack.push(p);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for l in &mut block_loops {
+            l.sort_unstable();
+            l.dedup();
+        }
+        let moved = self.sink_to_lca_pass(&tree, &depth, &block_loops);
+        if moved {
+            self.sink_to_lca_pass(&tree, &depth, &block_loops);
+        }
+        moved
+    }
+
+    fn sink_to_lca_pass(&mut self, tree: &Tree, depth: &[u32], block_loops: &[Vec<usize>]) -> bool {
+        let dom_lca = |mut a: usize, mut b: usize| {
+            while depth[a] > depth[b] {
+                a = tree.idom[a];
+            }
+            while depth[b] > depth[a] {
+                b = tree.idom[b];
+            }
+            while a != b {
+                a = tree.idom[a];
+                b = tree.idom[b];
+            }
+            a
+        };
+        let n_insts = self.insts.len();
+        let n_blocks = self.blocks.len();
+        let mut use_sites: Vec<Vec<(u32, usize)>> = vec![Vec::new(); n_insts];
+
+        for &b in &tree.order {
+            for &id in &self.blocks[b].phis {
+                if let Op::Phi(ref inc) = self.insts[id as usize].op {
+                    for &(v, pred_b) in inc {
+                        if let V::Inst(op_id) = v
+                            && (op_id as usize) < n_insts
+                        {
+                            use_sites[op_id as usize].push((u32::MAX, pred_b));
+                        }
+                    }
+                }
+            }
+            for &id in &self.blocks[b].body {
+                for_each_operand(&self.insts[id as usize].op, |v| {
+                    if let V::Inst(op_id) = v
+                        && (op_id as usize) < n_insts
+                    {
+                        use_sites[op_id as usize].push((id, b));
+                    }
+                });
+            }
+            if let Some(Term::CondBr(V::Inst(c_id), _, _)) = self.blocks[b].term
+                && (c_id as usize) < n_insts
+            {
+                use_sites[c_id as usize].push((u32::MAX, b));
+            }
+        }
+
+        let mut moved = vec![false; n_insts];
+        let mut prepend: Vec<Vec<u32>> = vec![Vec::new(); n_blocks];
+        let mut any_moved = false;
+
+        for &b in tree.order.iter().rev() {
+            for &id in self.blocks[b].body.iter().rev() {
+                if !self.is_lca_sinkable_op(id) {
+                    continue;
+                }
+                let sites = &use_sites[id as usize];
+                if sites.is_empty() {
+                    continue;
+                }
+                let mut lca = sites[0].1;
+                let mut valid = lca < n_blocks && (lca == 0 || tree.idom[lca] != usize::MAX);
+                for &(_, ub) in &sites[1..] {
+                    if ub >= n_blocks || (ub != 0 && tree.idom[ub] == usize::MAX) {
+                        valid = false;
+                        break;
+                    }
+                    lca = dom_lca(lca, ub);
+                }
+                if !valid || lca == b || !Self::dominates(&tree.idom, b, lca) {
+                    continue;
+                }
+                if !block_loops[lca].iter().all(|h| block_loops[b].binary_search(h).is_ok()) {
+                    continue;
+                }
+                moved[id as usize] = true;
+                prepend[lca].push(id);
+                any_moved = true;
+
+                for_each_operand(&self.insts[id as usize].op, |v| {
+                    if let V::Inst(op_id) = v
+                        && (op_id as usize) < n_insts
+                    {
+                        for (user, ub) in &mut use_sites[op_id as usize] {
+                            if *user == id {
+                                *ub = lca;
+                            }
+                        }
+                    }
+                });
+            }
+        }
+
+        if !any_moved {
+            return false;
+        }
+        for &b in &tree.order {
+            if self.blocks[b].body.iter().any(|&id| moved[id as usize]) {
+                self.blocks[b].body.retain(|&id| !moved[id as usize]);
+            }
+            if !prepend[b].is_empty() {
+                prepend[b].reverse();
+                let mut new_body = Vec::with_capacity(prepend[b].len() + self.blocks[b].body.len());
+                new_body.extend_from_slice(&prepend[b]);
+                new_body.extend_from_slice(&self.blocks[b].body);
+                self.blocks[b].body = new_body;
+            }
+        }
+        true
+    }
+
     /// [`REUSE`]: hoists duplicate pure `createHandleFromHeap` / `annotateHandle`
     /// chains across sibling branches to their lowest common dominator when all
     /// operands already dominate that block, then lets `merge()` deduplicate them.
@@ -6372,10 +7081,14 @@ impl Module {
         let mut work = Vec::new();
         for blk in &self.blocks {
             for &id in &blk.body {
-                if let Op::Call(f, args) = &self.insts[id as usize].op
-                    && self.funcs[*f as usize].name == "dx.op.createHandleFromHeap"
-                    && is_safe_uniform_heap_handle(args)
-                    && !needed[id as usize]
+                if !needed[id as usize]
+                    && (self.is_host_table_read(id)
+                        || matches!(
+                            &self.insts[id as usize].op,
+                            Op::Call(f, args)
+                                if self.funcs[*f as usize].name == "dx.op.createHandleFromHeap"
+                                    && is_safe_uniform_heap_handle(args)
+                        ))
                 {
                     needed[id as usize] = true;
                     work.push(id);
@@ -9043,20 +9756,18 @@ mod tests {
 
         m.optimise(ALL);
 
-        let heap_nu_flag = |b_idx: usize| -> Option<bool> {
-            m.blocks[b_idx].body.iter().find_map(|&id| {
-                if let Op::Call(f, args) = &m.insts[id as usize].op
-                    && m.funcs[*f as usize].name == "dx.op.createHandleFromHeap"
-                    && let Some(&nu) = args.get(3)
-                    && let Some((1, v)) = m.int_k(nu)
-                {
-                    return Some(v != 0);
-                }
-                None
-            })
+        let heap_nu_flag = |target: V| -> Option<bool> {
+            let V::Inst(id) = target else { return None };
+            let Op::Call(f, args) = &m.insts[id as usize].op else { return None };
+            if m.funcs[*f as usize].name != "dx.op.createHandleFromHeap" {
+                return None;
+            }
+            let &nu = args.get(3)?;
+            let (1, v) = m.int_k(nu)? else { return None };
+            Some(v != 0)
         };
-        assert_eq!(heap_nu_flag(u_join), Some(false), "uniform SRV + uniform Phi should clear nonUniformIndex");
-        assert_eq!(heap_nu_flag(d_join), Some(true), "divergent diamond Phi must keep nonUniformIndex=true");
+        assert_eq!(heap_nu_flag(nu_cleared), Some(false), "uniform SRV + uniform Phi should clear nonUniformIndex");
+        assert_eq!(heap_nu_flag(nu_kept), Some(true), "divergent diamond Phi must keep nonUniformIndex=true");
     }
 
     #[test]

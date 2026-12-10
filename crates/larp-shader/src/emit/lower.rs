@@ -3164,18 +3164,21 @@ impl<'a> Lower<'a> {
                                 if !own_barriers {
                                     s.lds_dwords += 2 * group.div_ceil(64);
                                 }
-                                // by hash: a dword for each lane read of the block that has
-                                // the most, per console wave
-                                if super::by_hash::current_lowering().batch && group > 32 {
+                                // Auto batch lane reads per console wave when the group exceeds
+                                // one host wave and LDS scratch fits within 32 KiB.
+                                let min_most = if super::by_hash::current_lowering().batch { 2 } else { 3 };
+                                if !own_barriers && !LOCAL_WAVES.get() && group > 32 {
                                     let most = p
                                         .blocks
                                         .iter()
                                         .map(|blk| blk.insts.iter().filter(|i| i.name() == "v_readlane_b32").count())
                                         .max()
                                         .unwrap_or(0) as u32;
-                                    if most > 1 {
+                                    let needed = most.saturating_mul(group.div_ceil(64));
+                                    let reserve = 1u32.saturating_add(8u32.saturating_mul(group.div_ceil(64)));
+                                    if most >= min_most && s.lds_dwords.saturating_add(needed).saturating_add(reserve) <= 8192 {
                                         batch_slots = Some((s.lds_dwords, most));
-                                        s.lds_dwords += most * group.div_ceil(64);
+                                        s.lds_dwords += needed;
                                     }
                                 }
                             }
