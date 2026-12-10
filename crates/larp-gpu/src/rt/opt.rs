@@ -285,7 +285,7 @@ pub(super) fn live_lean() -> Option<Arc<super::Live>> {
         table.push(r.gpu);
         offsets.push(r.range.as_ref().map_or(super::NONE, |x| x.at as u32));
         if let Some(x) = &r.range {
-            ranges.push(x.clone());
+            ranges.push(x.arc());
         }
         if let Some(x) = &r.lease {
             leases.push(x.clone());
@@ -302,10 +302,12 @@ pub(super) fn live_lean() -> Option<Arc<super::Live>> {
     drop(m);
     buffers.sort_unstable_by_key(|r| r.as_raw() as usize);
     let entries = (table.len() / 2) as u32;
+    let upload = super::upload_live(&table, &offsets);
     let live = Arc::new(super::Live {
         table,
         offsets,
         entries,
+        upload,
         holds: Arc::new(super::Holds { buffers, leases, spans }),
         ranges: Arc::new(ranges),
     });

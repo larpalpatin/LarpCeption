@@ -96,7 +96,7 @@
 //! instance array).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use windows::Win32::Graphics::Direct3D::Fxc::{D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile};
@@ -383,6 +383,56 @@ pub(crate) struct Range {
     array: bool,
     /// Its bytes' memory in a reserved pool ([`allocate`]); `None` in a whole one.
     span: Option<Span>,
+    /// Number of live [`Structure`] owners currently referencing this range.
+    /// Separates actual multi-structure sharing (COW after [`copied`]) from
+    /// read-only keep-alive `Arc<Range>` clones in [`Live`], TLASes, and lists.
+    owners: AtomicUsize,
+}
+
+/// Exclusive/shared ownership handle of a [`Range`] stored in [`Structure::range`].
+pub(super) struct RangeOwner(Arc<Range>);
+
+impl Clone for RangeOwner {
+    fn clone(&self) -> Self {
+        self.share()
+    }
+}
+
+impl RangeOwner {
+    fn new(range: Arc<Range>) -> Self {
+        range.owners.fetch_add(1, Ordering::AcqRel);
+        Self(range)
+    }
+
+    fn share(&self) -> Self {
+        Self::new(self.0.clone())
+    }
+
+    pub(super) fn arc(&self) -> Arc<Range> {
+        self.0.clone()
+    }
+
+    fn as_ptr(&self) -> *const Range {
+        Arc::as_ptr(&self.0)
+    }
+
+    fn is_exclusive(&self) -> bool {
+        self.0.owners.load(Ordering::Acquire) == 1
+    }
+}
+
+impl std::ops::Deref for RangeOwner {
+    type Target = Range;
+
+    fn deref(&self) -> &Range {
+        &self.0
+    }
+}
+
+impl Drop for RangeOwner {
+    fn drop(&mut self) {
+        self.0.owners.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 impl Drop for Range {
@@ -475,7 +525,7 @@ impl Pool {
             self.copy_bytes += len;
             self.triangles += triangles;
         }
-        Some(Range { at, len, triangles, array, span: None })
+        Some(Range { at, len, triangles, array, span: None, owners: AtomicUsize::new(0) })
     }
 
     /// `r`'s bytes free again, joined with the free ranges beside them.
@@ -912,7 +962,7 @@ struct Structure {
     holds: Option<Arc<Holds>>,
     /// A bottom level's copy of its positions, a top level's instance
     /// array (none for a bottom level whose copy was refused, or with no triangles).
-    range: Option<Arc<Range>>,
+    range: Option<RangeOwner>,
     /// A top level: the copies of the bottom levels alive when it was built.
     ranges: Option<Arc<Vec<Arc<Range>>>>,
     /// Built with `ALLOW_COMPACTION` (a clone keeps the flag; a compacted structure is not
@@ -1032,7 +1082,7 @@ fn bottom(s: &Structure) -> Option<(u64, usize, usize, Option<(u64, u32, u32)>)>
         (
             s.gpu,
             s.resource.as_raw() as usize,
-            s.range.as_ref().map_or(0, |r| Arc::as_ptr(r) as usize),
+            s.range.as_ref().map_or(0, |r| r.as_ptr() as usize),
             s.span.as_ref().map(|p| p.chunks()),
         )
     })
@@ -1062,6 +1112,7 @@ fn gone(m: &mut BTreeMap<u64, Structure>, at: u64) -> Option<Structure> {
 
 /// Appends bottom-level entries and their optional holds. The table and offsets have one
 /// item per bottom level; the hold lists and ranges contain only present values.
+#[cfg_attr(not(test), allow(dead_code))]
 fn live_parts<'a, I, B, L, S, R>(
     items: I,
     count: usize,
@@ -1110,6 +1161,115 @@ where
     (table, offsets, buffers, leases, spans, ranges)
 }
 
+/// Reusable mapped GPU buffer (`GPU_UPLOAD` VRAM when supported, else upload heap) holding a
+/// packed `(table, offsets)` snapshot for [`Live`] (Wave 15G-57). Returned to [`LIVE_SPARES`]
+/// when the last holder drops it.
+pub(super) struct LiveBuffer {
+    resource: Option<ID3D12Resource>,
+    gpu: u64,
+    data: *mut u8,
+    cap: u64,
+}
+// SAFETY: D3D12 objects are free-threaded; `data` is written only while uniquely owned before sharing.
+unsafe impl Send for LiveBuffer {}
+// SAFETY: as above.
+unsafe impl Sync for LiveBuffer {}
+
+struct SpareLiveBuffer {
+    resource: ID3D12Resource,
+    gpu: u64,
+    data: *mut u8,
+    cap: u64,
+}
+// SAFETY: D3D12 objects are free-threaded; spare buffers are idle (no GPU list holds them).
+unsafe impl Send for SpareLiveBuffer {}
+
+const LIVE_SPARES_MAX: usize = 8;
+static LIVE_SPARES: Mutex<Vec<SpareLiveBuffer>> = Mutex::new(Vec::new());
+
+impl Drop for LiveBuffer {
+    fn drop(&mut self) {
+        let Some(resource) = self.resource.take() else { return };
+        let excess = {
+            let mut spares = LIVE_SPARES.lock().unwrap_or_else(|e| e.into_inner());
+            if spares.len() < LIVE_SPARES_MAX {
+                spares.push(SpareLiveBuffer {
+                    resource,
+                    gpu: self.gpu,
+                    data: self.data,
+                    cap: self.cap,
+                });
+                None
+            } else {
+                Some(resource)
+            }
+        };
+        drop(excess);
+    }
+}
+
+/// Packed layout of `table` (`u64` pairs) followed by `offsets` (`u32`) in one GPU buffer:
+/// returns `(offsets_byte_offset, total_bytes)`, both 256-byte aligned and at least 16 bytes per section.
+fn live_upload_layout(table_len: usize, offsets_len: usize) -> (u64, u64) {
+    let table_bytes = (table_len as u64 * 8).max(16).next_multiple_of(256);
+    let offsets_bytes = (offsets_len as u64 * 4).max(16);
+    let total = (table_bytes + offsets_bytes).next_multiple_of(256);
+    (table_bytes, total)
+}
+
+/// Uploads `table` and `offsets` once into a cached [`LiveBuffer`] (`GPU_UPLOAD` VRAM when
+/// supported, else upload heap) so consecutive TLAS builds while [`BOTTOMS`] is unchanged reuse
+/// the exact same GPU virtual addresses without per-list scratch copies.
+pub(super) fn upload_live(table: &[u64], offsets: &[u32]) -> Option<(Arc<LiveBuffer>, u64)> {
+    if !crate::perf_flags::rt_live_cache() {
+        return None;
+    }
+    let (offsets_at, need) = live_upload_layout(table.len(), offsets.len());
+    let max_cap = need.saturating_mul(4).max(256 << 10);
+    let reused = {
+        let mut spares = LIVE_SPARES.lock().unwrap_or_else(|e| e.into_inner());
+        let idx = spares
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.cap >= need && s.cap <= max_cap)
+            .min_by_key(|(_, s)| s.cap)
+            .map(|(i, _)| i);
+        idx.map(|i| spares.swap_remove(i))
+    };
+    let SpareLiveBuffer { resource, gpu, data, cap } = match reused {
+        Some(s) => s,
+        None => {
+            let host = host()?;
+            let cap = need.next_power_of_two().max(64 << 10);
+            let (resource, data) = host
+                .card_mapped_buffer(crate::hostmem::Pool::RayTracing, cap)
+                .or_else(|| host.upload_buffer(crate::hostmem::Pool::RayTracing, cap))?;
+            crate::host::name(&resource, || "host ray tracing: live bottom-level table".into());
+            // SAFETY: live D3D12 buffer owned here.
+            let gpu = unsafe { resource.GetGPUVirtualAddress() };
+            SpareLiveBuffer { resource, gpu, data, cap }
+        }
+    };
+    // SAFETY: `data` maps `cap >= need` bytes of uniquely owned upload/GPU_UPLOAD memory.
+    unsafe {
+        if table.is_empty() {
+            std::ptr::write_bytes(data, 0, 16);
+        } else {
+            std::ptr::copy_nonoverlapping(table.as_ptr().cast::<u8>(), data, table.len() * 8);
+        }
+        let offsets_dst = data.add(offsets_at as usize);
+        if offsets.is_empty() {
+            std::ptr::write_bytes(offsets_dst, 0, 16);
+        } else {
+            std::ptr::copy_nonoverlapping(offsets.as_ptr().cast::<u8>(), offsets_dst, offsets.len() * 4);
+        }
+    }
+    Some((
+        Arc::new(LiveBuffer { resource: Some(resource), gpu, data, cap }),
+        offsets_at,
+    ))
+}
+
 /// The bottom levels alive, as a top level's instance pass reads them: the table of (name,
 /// card address) in the order of the names (the two equal for a structure the title
 /// allocates; the pass puts a prebuilt one's card address in place of its title address),
@@ -1119,6 +1279,7 @@ struct Live {
     table: Vec<u64>,
     offsets: Vec<u32>,
     entries: u32,
+    upload: Option<(Arc<LiveBuffer>, u64)>,
     holds: Arc<Holds>,
     ranges: Arc<Vec<Arc<Range>>>,
 }
@@ -1154,37 +1315,46 @@ fn live() -> Arc<Live> {
         {
             return live.clone();
         }
-        // Build the persistent arrays directly from the map. The old
-        // intermediate tuple Vec cloned every resource and Arc, then
-        // cloned the Arcs again into the arrays below.
-        let count = m.as_ref().map_or(0, |m| m.values().filter(|s| !s.top).count());
-        let items = m
-            .as_ref()
-            .into_iter()
-            .flat_map(|m| m.iter())
-            .map(|(&address, s)| {
-                (
-                    s.top,
-                    address,
-                    s.gpu,
-                    s.range.as_ref().map_or(NONE, |r| r.at as u32),
-                    &s.resource,
-                    s.lease.as_ref(),
-                    s.span.as_ref(),
-                    s.range.as_ref(),
-                )
-            });
-        let (table, offsets, buffers, leases, spans, ranges) = live_parts(items, count);
+        // Single pass directly into output vectors, deduplicating slab
+        // ID3D12Resources by raw COM pointer BEFORE cloning (avoids thousands
+        // of redundant COM AddRef/Release bounces per BLAS update).
+        let cap = m.as_ref().map_or(0, BTreeMap::len);
+        let mut table: Vec<u64> = Vec::with_capacity(cap * 2);
+        let mut offsets: Vec<u32> = Vec::with_capacity(cap);
+        let mut seen_bufs: crate::host::FastSet<usize> = crate::host::FastSet::default();
+        let mut buffers: Vec<ID3D12Resource> = Vec::with_capacity(32);
+        let mut leases: Vec<Arc<Lease>> = Vec::with_capacity(cap);
+        let mut spans: Vec<Arc<Span>> = Vec::with_capacity(cap);
+        let mut ranges: Vec<Arc<Range>> = Vec::with_capacity(cap);
+        if let Some(m) = m.as_ref() {
+            for (&address, s) in m.iter().filter(|(_, s)| !s.top) {
+                table.push(address);
+                table.push(s.gpu);
+                offsets.push(s.range.as_ref().map_or(NONE, |r| r.at as u32));
+                if seen_bufs.insert(s.resource.as_raw() as usize) {
+                    buffers.push(s.resource.clone());
+                }
+                if let Some(lease) = &s.lease {
+                    leases.push(lease.clone());
+                }
+                if let Some(span) = &s.span {
+                    spans.push(span.clone());
+                }
+                if let Some(range) = &s.range {
+                    ranges.push(range.arc());
+                }
+            }
+        }
         (at, table, offsets, buffers, leases, spans, ranges)
     };
-    // (in the order of the title addresses: the map's)
     buffers.sort_unstable_by_key(|r| r.as_raw() as usize);
-    buffers.dedup_by_key(|r| r.as_raw() as usize);
     let entries = (table.len() / 2) as u32;
+    let upload = upload_live(&table, &offsets);
     let live = Arc::new(Live {
         table,
         offsets,
         entries,
+        upload,
         ranges: Arc::new(ranges),
         holds: Arc::new(Holds { buffers, leases, spans }),
     });
@@ -1338,7 +1508,7 @@ pub(crate) fn structure(list: &HostList, title: Option<u64>, hash: &str, view: u
         }
         let array = match &s.range {
             Some(r) => {
-                list.hold(Box::new(r.clone()));
+                list.hold(Box::new(r.arc()));
                 pool + r.at
             }
             None => pool,
@@ -2555,8 +2725,8 @@ fn can_share_copy_range(from_updatable: bool, dest_has_range: bool) -> bool {
 /// Whether an existing destination range in `record_jobs` can be overwritten
 /// in place without clobbering another structure sharing that `Arc<Range>`.
 #[inline]
-fn can_reuse_range_in_place(strong_count: usize, range_len: u64, needed_len: u64) -> bool {
-    strong_count == 1 && range_len >= needed_len
+fn can_reuse_range_in_place(exclusive: bool, range_len: u64, needed_len: u64) -> bool {
+    exclusive && range_len >= needed_len
 }
 
 /// In place of the DLL's `CopyRaytracingAccelerationStructure(list, dest, source, mode)`: a
@@ -2631,27 +2801,41 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
             C[C_COMPACTED_TO].fetch_add(n, Ordering::Relaxed);
         }
         let (from_resource, from_span) = (from.resource.clone(), from.span.clone());
-        let (from_range, ranges) = (from.range.clone(), from.ranges.clone());
+        let (from_range, ranges) = (from.range.as_ref().map(RangeOwner::arc), from.ranges.clone());
         let from_updatable = from.updatable;
         let Ok(l4) = l.list.cast::<ID3D12GraphicsCommandList4>() else {
             gone(m, dest);
             return;
         };
         let (resource, gpu) = (block, dest);
-        // Non-updatable source ranges are immutable after build, so sharing `from_range`
-        // avoids allocating and running the COPY shader; `record_jobs` guards with
-        // `Arc::strong_count == 1` before reusing a range in place.
+        // Non-updatable source ranges are immutable after build, so sharing via COW
+        // avoids allocating and running the COPY shader; `record_jobs` below guards with
+        // `RangeOwner::is_exclusive()` before reusing a range in place.
         let share_range = can_share_copy_range(from_updatable, m.get(&dest).is_some_and(|s| s.range.is_some()));
-        let range = if share_range {
-            from_range.clone()
+        let shared_blas_range = if share_range {
+            from.range.as_ref().map(RangeOwner::share)
         } else {
-            // The copy's positions: the destination's own range again where it holds them, else a
-            // new one.
-            let fits = |s: &Structure| s.range.as_ref().zip(from_range.as_ref()).is_some_and(|(d, f)| d.len >= f.len);
-            from_range.as_ref().and_then(|f| {
-                let own = m.get(&dest).filter(|s| s.top == top && fits(s)).and_then(|s| s.range.clone());
+            None
+        };
+        let (range, copy_pass_range): (Option<RangeOwner>, Option<Arc<Range>>) = if let Some(shared) = shared_blas_range {
+            (Some(shared), None)
+        } else {
+            // The copy's positions: the destination's own exclusive range again where it holds
+            // them, else a new one.
+            let fits = |s: &Structure| {
+                s.range
+                    .as_ref()
+                    .zip(from_range.as_ref())
+                    .is_some_and(|(d, f)| d.len >= f.len && d.is_exclusive())
+            };
+            let copied_range = from_range.as_ref().and_then(|f| {
+                let own = m
+                    .get(&dest)
+                    .filter(|s| s.top == top && fits(s))
+                    .and_then(|s| s.range.as_ref().map(RangeOwner::arc));
                 own.or_else(|| allocate(f.len, f.triangles, f.array))
-            })
+            });
+            (copied_range.clone().map(RangeOwner::new), copied_range)
         };
         if top && from_range.is_some() && range.is_none() {
             // No room for the instance array: no host structure.
@@ -2663,7 +2847,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
         } else {
             D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_CLONE
         };
-        let copies_pool = !share_range && from_range.is_some() && range.is_some();
+        let copies_pool = !share_range && from_range.is_some() && copy_pass_range.is_some();
         let (pre_targets, pre_len) = pre_copy_uav_targets(
             &from_resource,
             &resource,
@@ -2678,7 +2862,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
             l4.ResourceBarrier(&pre_barriers[..pre_len]);
             l4.CopyRaytracingAccelerationStructure(gpu, from_gpu, how);
         }
-        if !share_range && let (Some(f), Some(r)) = (&from_range, &range) {
+        if !share_range && let (Some(f), Some(r)) = (&from_range, &copy_pass_range) {
             let copies = &ready.copies;
             copies.copy.bind(l);
             let quads = (f.len / 16) as u32;
@@ -2695,7 +2879,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
             state.host_compute_lost();
             POS[X_COPIED].fetch_add(1, Ordering::Relaxed);
         } else if let Some(r) = &range {
-            l.hold(Box::new(r.clone()));
+            l.hold(Box::new(r.arc()));
         }
         // SAFETY: an open list; targeted UAV barriers on the written AS (and positions pool if copied).
         unsafe {
@@ -3412,6 +3596,12 @@ fn instance_table<T>(
 }
 
 fn upload_instance_table(list: &HostList, live: &Live) -> Option<[u64; 2]> {
+    if let Some((upload, offsets_at)) = &live.upload {
+        if list.first(Arc::as_ptr(upload) as usize) {
+            list.hold(Box::new(upload.clone()));
+        }
+        return Some([upload.gpu, upload.gpu + *offsets_at]);
+    }
     let offsets_at = (live.table.len() * size_of::<u64>()).max(16);
     let size = offsets_at + (live.offsets.len() * size_of::<u32>()).max(16);
     let (gpu, data) = list.scratch(size as u64)?;
@@ -3847,16 +4037,16 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             // in place whose copy moved is read through its old copy until the next top-level
             // build: positions of before, bounded by that copy's own counts.
             let range = if job.top {
-                job.array.clone()
+                job.array.clone().map(RangeOwner::new)
             } else {
                 let (len, triangles) = copy_len(&job.geometries);
                 let triangles = opt::copied_triangles(triangles);
-                let own = m.get(&job.dest).filter(|s| s.gpu == gpu).and_then(|s| {
-                    s.range
-                        .as_ref()
-                        .filter(|r| can_reuse_range_in_place(Arc::strong_count(r), r.len, len))
-                        .cloned()
-                });
+                let own = m
+                    .get(&job.dest)
+                    .filter(|s| s.gpu == gpu)
+                    .and_then(|s| s.range.as_ref())
+                    .filter(|r| can_reuse_range_in_place(r.is_exclusive(), r.len, len))
+                    .map(RangeOwner::arc);
                 // No replacement in use reads copies (shader model 6.10): none is made.
                 let range = if triangles == 0 || !crate::shader_replace::positions_read() {
                     None
@@ -3869,7 +4059,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 if let Some(r) = &range {
                     writes.push((k, r.clone()));
                 }
-                range
+                range.map(RangeOwner::new)
             };
             // Its compacted size's qword.
             let slot = post.as_ref().filter(|_| compactable).map(|p| {
@@ -6352,10 +6542,41 @@ mod live_parts_tests {
         assert!(!can_share_copy_range(false, true));
         assert!(!can_share_copy_range(true, true));
 
-        assert!(can_reuse_range_in_place(1, 256, 256));
-        assert!(can_reuse_range_in_place(1, 512, 256));
-        assert!(!can_reuse_range_in_place(2, 512, 256));
-        assert!(!can_reuse_range_in_place(1, 128, 256));
+        assert!(can_reuse_range_in_place(true, 256, 256));
+        assert!(can_reuse_range_in_place(true, 512, 256));
+        assert!(!can_reuse_range_in_place(false, 512, 256));
+        assert!(!can_reuse_range_in_place(true, 128, 256));
+
+        let raw = std::sync::Arc::new(super::Range {
+            at: 0,
+            len: 256,
+            triangles: 4,
+            array: false,
+            span: None,
+            owners: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let source = super::RangeOwner::new(raw);
+        assert!(source.is_exclusive());
+        // Keep-alive clones (Live::ranges, TLAS, HostList::hold) do NOT break exclusivity.
+        let keepalive_live = source.arc();
+        let keepalive_list = source.arc();
+        assert_eq!(std::sync::Arc::strong_count(&keepalive_live), 3);
+        assert!(source.is_exclusive());
+        // Sharing with a compacted/cloned BLAS breaks exclusivity for both owners -> COW.
+        let compacted = source.share();
+        assert!(!source.is_exclusive());
+        assert!(!compacted.is_exclusive());
+        drop(source);
+        assert!(compacted.is_exclusive());
+        drop((keepalive_live, keepalive_list, compacted));
+
+        let (off0, tot0) = super::live_upload_layout(0, 0);
+        assert_eq!((off0, tot0), (256, 512));
+        let (off1, tot1) = super::live_upload_layout(100, 50);
+        assert_eq!(off1 % 256, 0);
+        assert!(off1 >= 100 * 8);
+        assert_eq!(tot1 % 256, 0);
+        assert!(tot1 >= off1 + 50 * 4);
     }
 
     #[test]

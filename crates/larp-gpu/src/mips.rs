@@ -521,7 +521,11 @@ static BUFFERS: AtomicU64 = AtomicU64::new(0);
 pub(crate) enum Op {
     /// Detiled levels into a change's texture: per subresource, the
     /// footprint of its bytes in `buffer`.
-    Upload { into: Arc<Hosted>, buffer: ID3D12Resource, copies: Vec<(u32, D3D12_PLACED_SUBRESOURCE_FOOTPRINT)> },
+    Upload {
+        into: Arc<Hosted>,
+        buffer: Arc<crate::host::PooledUpload>,
+        copies: Vec<(u32, D3D12_PLACED_SUBRESOURCE_FOOTPRINT)>,
+    },
     /// Levels a change keeps, from the texture the handle showed into the
     /// change's: (source subresource, destination subresource).
     Copy { from: Arc<Hosted>, into: Arc<Hosted>, subresources: Vec<(u32, u32)> },
@@ -1949,7 +1953,7 @@ struct Loading {
 /// A loaded handle's upload memory, kept until its upload is on the queue.
 struct Unsent {
     /// Keeps the memory mapped.
-    _buffer: ID3D12Resource,
+    _buffer: Arc<crate::host::PooledUpload>,
     /// The mapping's start: the footprints' offsets are from there.
     base: *const u8,
     copies: Vec<(u32, D3D12_PLACED_SUBRESOURCE_FOOTPRINT)>,

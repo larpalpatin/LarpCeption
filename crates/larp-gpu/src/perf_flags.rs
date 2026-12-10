@@ -67,6 +67,86 @@ pub(crate) fn opt_bufobj_dirty_upload() -> bool {
     )
 }
 
+#[inline]
+pub(crate) fn heap_pass_claim() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "LARP_HEAP_PASS_CLAIM",
+        "atomic heap-pass frame claim before HEAP_PICKS lock (#5664)",
+    )
+}
+
+#[inline]
+pub(crate) fn wddm_batch() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "LARP_WDDM_BATCH",
+        "batch graphics prelude lists into ExecuteCommandLists (Loom C63)",
+    )
+}
+
+#[inline]
+pub(crate) fn upload_pool() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "LARP_UPLOAD_POOL",
+        "per-bucket pooled upload arenas (Loom C60)",
+    )
+}
+
+#[inline]
+pub(crate) fn rt_live_cache() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "LARP_RT_LIVE_CACHE",
+        "cached GPU_UPLOAD LiveBuffer for RT bottom-level tables (Wave 15G-57)",
+    )
+}
+
+#[inline]
+pub(crate) fn rt_parallel_blas() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "LARP_RT_PARALLEL_BLAS",
+        "parallel BLAS/TLAS batches & deferred RT barriers (Loom C50A/C66/C67A)",
+    )
+}
+
+#[inline]
+pub(crate) fn deep_barriers() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "LARP_DEEP_BARRIERS",
+        "narrowed Enhanced Barriers sync/access scopes (Loom C51/C67B)",
+    )
+}
+
+#[inline]
+pub(crate) fn copy_batch_barriers() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "LARP_COPY_BATCH_BARRIERS",
+        "collapsed copy-after batch barriers (Loom C56)",
+    )
+}
+
+#[inline]
+pub(crate) fn smart_split() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "LARP_SMART_SPLIT",
+        "resolution-aware indirect split & clamp elision (Loom C53)",
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::flag_on;

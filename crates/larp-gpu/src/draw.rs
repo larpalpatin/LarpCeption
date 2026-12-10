@@ -4754,23 +4754,47 @@ impl State {
         // frame.
         // shortcut: what the title writes into such buffers between lists
         // of one frame is seen a frame late.
-        // Publish `DONE_FRAME` only after mirroring changed buffer descriptors
-        // and queueing shadow refreshes under `HEAP_PICKS`, so concurrent
-        // recording threads cannot record `BatchCullMeshlets` against stale
-        // descriptors while another thread is mid-pass.
+        // Publish `DONE_FRAME` / `COMPLETED_FRAME` only after mirroring changed
+        // buffer descriptors and queueing shadow refreshes under `HEAP_PICKS`,
+        // so concurrent recording threads cannot record `BatchCullMeshlets`
+        // against stale descriptors while another thread is mid-pass.
+        // With `LARP_HEAP_PASS_CLAIM` (default ON, larpcity #5664), the winning
+        // recorder atomically claims `stamp = frame.saturating_add(1)` before
+        // acquiring `HEAP_PICKS`, so the other 7 subrender workers return
+        // immediately instead of stalling behind the mutex.
         static DONE_FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
+        static CLAIMED_FRAME: AtomicU64 = AtomicU64::new(0);
+        static COMPLETED_FRAME: AtomicU64 = AtomicU64::new(0);
         let frame = crate::frame::current();
         if crate::heapahead::made_in_order(heap, host, frame) {
             return Some(gpu);
         }
-        let last = DONE_FRAME.load(Ordering::Acquire);
-        if last == frame {
-            return Some(gpu);
+        if crate::perf_flags::heap_pass_claim() {
+            let stamp = frame.saturating_add(1);
+            if CLAIMED_FRAME.load(Ordering::Acquire) >= stamp {
+                return Some(gpu);
+            }
+            let completed = COMPLETED_FRAME.load(Ordering::Acquire);
+            if DEFER_HEAP_PASS.with(|d| d.get())
+                && completed > 0
+                && frame <= (completed - 1).saturating_add(1)
+            {
+                return Some(gpu);
+            }
+            if CLAIMED_FRAME.fetch_max(stamp, Ordering::AcqRel) >= stamp {
+                return Some(gpu);
+            }
+            Self::heap_buffers_pass_with_done(list, heap, host, frame, Some((&COMPLETED_FRAME, stamp)));
+        } else {
+            let last = DONE_FRAME.load(Ordering::Acquire);
+            if last == frame {
+                return Some(gpu);
+            }
+            if DEFER_HEAP_PASS.with(|d| d.get()) && last != u64::MAX && frame <= last.saturating_add(1) {
+                return Some(gpu);
+            }
+            Self::heap_buffers_pass_with_done(list, heap, host, frame, Some((&DONE_FRAME, u64::MAX)));
         }
-        if DEFER_HEAP_PASS.with(|d| d.get()) && last != u64::MAX && frame <= last.saturating_add(1) {
-            return Some(gpu);
-        }
-        Self::heap_buffers_pass_with_done(list, heap, host, frame, Some(&DONE_FRAME));
         Some(gpu)
     }
 
@@ -4792,7 +4816,7 @@ impl State {
         heap: &crate::descriptor::Heap,
         host: &crate::descriptor::host::HostHeap,
         frame: u64,
-        done_frame: Option<&AtomicU64>,
+        done_gate: Option<(&AtomicU64, u64)>,
     ) {
         let started = std::time::Instant::now();
         let fast = fast_heap_pass();
@@ -4807,8 +4831,15 @@ impl State {
         // At a heap's first pass, and after more releases or changes than
         // their logs keep, it looks at all of them.
         let mut kept = HEAP_PICKS.lock().unwrap_or_else(|e| e.into_inner());
-        if done_frame.is_some_and(|d| d.load(Ordering::Acquire) == frame) {
-            return;
+        if let Some((d, stamp)) = done_gate {
+            let done = if stamp == u64::MAX {
+                d.load(Ordering::Acquire) == frame
+            } else {
+                d.load(Ordering::Acquire) >= stamp
+            };
+            if done {
+                return;
+            }
         }
         let picks = kept
             .get_or_insert_with(Default::default)
@@ -5003,22 +5034,34 @@ impl State {
             if heap_held_snap_enabled() {
                 let snap = picks.held_snapshot();
                 list.refresh_heap_held(&snap, frame);
-                if let Some(d) = done_frame {
-                    d.store(frame, Ordering::Release);
+                if let Some((d, stamp)) = done_gate {
+                    if stamp == u64::MAX {
+                        d.store(frame, Ordering::Release);
+                    } else {
+                        d.fetch_max(stamp, Ordering::Release);
+                    }
                 }
                 drop(kept);
             } else {
                 list.refresh_heap_spans(&picks.spans_vec, frame);
-                if let Some(d) = done_frame {
-                    d.store(frame, Ordering::Release);
+                if let Some((d, stamp)) = done_gate {
+                    if stamp == u64::MAX {
+                        d.store(frame, Ordering::Release);
+                    } else {
+                        d.fetch_max(stamp, Ordering::Release);
+                    }
                 }
                 drop(kept);
             }
             #[cfg(feature = "diagnostics")]
             {
                 list.refresh_heap_spans(&picks.spans_vec, frame);
-                if let Some(d) = done_frame {
-                    d.store(frame, Ordering::Release);
+                if let Some((d, stamp)) = done_gate {
+                    if stamp == u64::MAX {
+                        d.store(frame, Ordering::Release);
+                    } else {
+                        d.fetch_max(stamp, Ordering::Release);
+                    }
                 }
                 drop(kept);
             }
@@ -5070,8 +5113,12 @@ impl State {
                     shadow.refresh(list, *from, to - from, Ask::sized(Who::HeapViews, to - from));
                 }
             }
-            if let Some(d) = done_frame {
-                d.store(frame, Ordering::Release);
+            if let Some((d, stamp)) = done_gate {
+                if stamp == u64::MAX {
+                    d.store(frame, Ordering::Release);
+                } else {
+                    d.fetch_max(stamp, Ordering::Release);
+                }
             }
             drop(kept);
             (spans.len(), bytes)

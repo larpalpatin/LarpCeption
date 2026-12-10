@@ -836,9 +836,9 @@ enum Bytes {
     Waiting,
     /// One thread is reading them.
     Reading,
-    /// In upload memory (the buffer and the offset in it; none: they could
-    /// not be detiled, no copy), with the bytes counted against [`BOUND`].
-    Read(Option<(ID3D12Resource, u64)>, u64),
+    /// In upload memory (the pooled upload buffer and the offset in it; none:
+    /// they could not be detiled, no copy), with the bytes counted against [`BOUND`].
+    Read(Option<(Arc<crate::host::PooledUpload>, u64)>, u64),
     /// Their memory was released first: no copy, only the move to the
     /// shader-read state.
     Dropped,
@@ -1024,8 +1024,7 @@ fn send_late(late: &Arc<Late>) {
 }
 
 struct Arena {
-    buffer: ID3D12Resource,
-    data: *mut u8,
+    upload: Arc<crate::host::PooledUpload>,
     used: u64,
 }
 
@@ -1060,27 +1059,31 @@ enum Want {
 
 /// Upload memory made for a [`Want`], with no lock held ([`make_upload`]).
 enum Made {
-    Own(ID3D12Resource, *mut u8),
+    Own(Arc<crate::host::PooledUpload>),
     Arena(Arena),
 }
 
-/// A cut of upload memory: the buffer, the offset in it, where the CPU
-/// writes the bytes.
-type Cut = (ID3D12Resource, u64, *mut u8);
+/// A cut of upload memory: the pooled upload handle, the offset in it, where
+/// the CPU writes the bytes.
+type Cut = (Arc<crate::host::PooledUpload>, u64, *mut u8);
 
 /// The upload memory `want` asks for. Called with no lock held: a creation
-/// is a driver call.
+/// is a driver call. Routed through `UPLOAD_POOL` (Loom C60).
 fn make_upload(want: Want) -> Option<Made> {
     let host = crate::host::host()?;
     Some(match want {
         Want::Own(len) => {
-            let (buffer, data) = host.upload_buffer(crate::hostmem::Pool::Upload, len)?;
-            Made::Own(buffer, data)
+            let upload = crate::host::take_pooled_upload_arc(host, crate::hostmem::Pool::Upload, len, "")?;
+            Made::Own(upload)
         }
         Want::Arena => {
-            let (buffer, data) = host.upload_buffer(crate::hostmem::Pool::Upload, ARENA)?;
-            crate::host::name(&buffer, || "texture events' upload memory".into());
-            Made::Arena(Arena { buffer, data, used: 0 })
+            let upload = crate::host::take_pooled_upload_arc(
+                host,
+                crate::hostmem::Pool::Upload,
+                ARENA,
+                "texture events' upload memory",
+            )?;
+            Made::Arena(Arena { upload, used: 0 })
         }
     })
 }
@@ -1095,7 +1098,10 @@ impl Queue {
     fn cut(&mut self, len: u64, made: Option<Made>) -> Result<(Cut, Option<Made>), Want> {
         if len > OWN_UPLOAD {
             return match made {
-                Some(Made::Own(buffer, data)) => Ok(((buffer, 0, data), None)),
+                Some(Made::Own(upload)) => {
+                    let data = upload.data();
+                    Ok(((upload, 0, data), None))
+                }
                 _ => Err(Want::Own(len)),
             };
         }
@@ -1112,7 +1118,7 @@ impl Queue {
         let at = a.used;
         a.used += len;
         // SAFETY: inside the arena's mapping (`ARENA` bytes).
-        Ok(((a.buffer.clone(), at, unsafe { a.data.add(at as usize) }), spare))
+        Ok(((a.upload.clone(), at, unsafe { a.upload.data().add(at as usize) }), spare))
     }
 }
 
@@ -2757,9 +2763,58 @@ pub(crate) fn slots_showing(address: u64) -> Vec<u64> {
     with_registry(|r| r.by_address.get(&address).map(|v| v.iter().map(|(h, _)| *h).collect()).unwrap_or_default())
 }
 
+/// Collects every distinct title slot showing a texture at any of `addresses`,
+/// preserving first-seen order without repeating duplicate addresses or slots.
+fn collect_slots_showing<T>(addresses: &[u64], by_address: &BTreeMap<u64, Vec<(u64, T)>>) -> Vec<u64> {
+    let mut seen_addrs = crate::host::FastSet::default();
+    let mut seen_slots = crate::host::FastSet::default();
+    let mut out = Vec::new();
+    for &address in addresses {
+        if !seen_addrs.insert(address) {
+            continue;
+        }
+        if let Some(entries) = by_address.get(&address) {
+            for &(slot, _) in entries {
+                if seen_slots.insert(slot) {
+                    out.push(slot);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// All distinct title slots whose host slot shows a texture at any of
+/// `addresses`, gathered under one registry lock (Wave 15G-57).
+pub(crate) fn slots_showing_batch(addresses: &[u64]) -> Vec<u64> {
+    if addresses.is_empty() {
+        return Vec::new();
+    }
+    with_registry(|r| collect_slots_showing(addresses, &r.by_address))
+}
+
+#[cfg(test)]
+mod slots_showing_batch_tests {
+    use std::collections::BTreeMap;
+
+    use super::collect_slots_showing;
+
+    #[test]
+    fn collects_distinct_slots_across_addresses_and_skips_duplicates() {
+        let mut by_address: BTreeMap<u64, Vec<(u64, ())>> = BTreeMap::new();
+        by_address.insert(0x1000, vec![(11, ()), (12, ())]);
+        by_address.insert(0x2000, vec![(12, ()), (13, ())]);
+        by_address.insert(0x3000, vec![(14, ())]);
+
+        let slots = collect_slots_showing(&[0x1000, 0x9999, 0x2000, 0x1000], &by_address);
+        assert_eq!(slots, vec![11, 12, 13]);
+        assert!(collect_slots_showing(&[], &by_address).is_empty());
+    }
+}
+
 /// `len` bytes of the upload memory the registry's copies are cut from: the
-/// buffer, the offset in it, where the CPU writes them (`crate::mips`).
-pub(crate) fn upload_memory(len: u64) -> Option<(ID3D12Resource, u64, *mut u8)> {
+/// pooled upload buffer, the offset in it, where the CPU writes them (`crate::mips`).
+pub(crate) fn upload_memory(len: u64) -> Option<(Arc<crate::host::PooledUpload>, u64, *mut u8)> {
     upload_then(len, |_| true, |_, cut| cut)
 }
 
@@ -2884,9 +2939,9 @@ pub fn video_skipped(why: VideoSkip) {
 /// state tracking moves ([`take_objects`]).
 pub(crate) struct ObjectUpload {
     pub(crate) host: Arc<crate::resource::HostTexture>,
-    /// The upload memory, and per subresource the footprint of its bytes
+    /// The pooled upload memory, and per subresource the footprint of its bytes
     /// in it.
-    pub(crate) buffer: ID3D12Resource,
+    pub(crate) buffer: Arc<crate::host::PooledUpload>,
     pub(crate) copies: Vec<(u32, D3D12_PLACED_SUBRESOURCE_FOOTPRINT)>,
 }
 // SAFETY: D3D12 resources are free-threaded.
@@ -3729,17 +3784,17 @@ pub(crate) fn take_objects() -> Vec<ObjectUpload> {
 /// An upload a drain records.
 pub(crate) struct Upload {
     pub(crate) hosted: Arc<Hosted>,
-    /// The upload memory and the offset of its bytes, with the shape that
-    /// lays them out; none: no copy.
-    from: Option<(ID3D12Resource, u64, Arc<Shape>)>,
+    /// The pooled upload memory and the offset of its bytes, with the shape
+    /// that lays them out; none: no copy.
+    from: Option<(Arc<crate::host::PooledUpload>, u64, Arc<Shape>)>,
 }
 // SAFETY: D3D12 resources are free-threaded.
 unsafe impl Send for Upload {}
 
 impl Upload {
-    /// The upload memory it copies from, to hold until its submission
+    /// The pooled upload memory it copies from, to hold until its submission
     /// finished.
-    pub(crate) fn buffer(&self) -> Option<ID3D12Resource> {
+    pub(crate) fn buffer(&self) -> Option<Arc<crate::host::PooledUpload>> {
         self.from.as_ref().map(|(buffer, _, _)| buffer.clone())
     }
 
@@ -3758,7 +3813,7 @@ impl Upload {
                 (sub, footprint)
             })
             .collect();
-        Some((buffer, copies))
+        Some((buffer.resource(), copies))
     }
 }
 

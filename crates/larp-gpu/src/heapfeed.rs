@@ -2396,6 +2396,7 @@ pub(crate) fn send(host: &crate::host::Host, number: u64) {
             offset: q.offset,
             at: q.at,
             len: q.len,
+            upload_guard: None,
         })
         .collect();
     host.copy_send(number, &copies);

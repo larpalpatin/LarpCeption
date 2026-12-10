@@ -265,8 +265,7 @@ enum Rest {
 }
 
 struct Upload {
-    buffer: ID3D12Resource,
-    data: *mut u8,
+    upload: std::sync::Arc<crate::host::PooledUpload>,
     used: u64,
 }
 
@@ -545,7 +544,10 @@ impl State {
     fn cut(&mut self, len: u64, made: Option<Made>) -> Result<(Cut, Option<Made>), Want> {
         if len > OWN_UPLOAD {
             return match made {
-                Some(Made::Own(buffer, data)) => Ok(((buffer, 0, data), None)),
+                Some(Made::Own(upload)) => {
+                    let data = upload.data();
+                    Ok(((upload, 0, data), None))
+                }
                 _ => Err(Want::Own(len)),
             };
         }
@@ -562,7 +564,7 @@ impl State {
         let at = a.used;
         a.used += len16;
         // SAFETY: inside the upload buffer's mapping (`UPLOAD` bytes).
-        Ok(((a.buffer.clone(), at, unsafe { a.data.add(at as usize) }), spare))
+        Ok(((a.upload.clone(), at, unsafe { a.upload.data().add(at as usize) }), spare))
     }
 }
 
@@ -575,27 +577,31 @@ enum Want {
 
 /// Upload memory made for a [`Want`], with no lock held ([`make_upload`]).
 enum Made {
-    Own(ID3D12Resource, *mut u8),
+    Own(std::sync::Arc<crate::host::PooledUpload>),
     Upload(Upload),
 }
 
-/// A cut of upload memory: the buffer, the offset in it, where the CPU
-/// writes the bytes.
-type Cut = (ID3D12Resource, u64, *mut u8);
+/// A cut of upload memory: the pooled upload handle, the offset in it, where
+/// the CPU writes the bytes.
+type Cut = (std::sync::Arc<crate::host::PooledUpload>, u64, *mut u8);
 
 /// The upload memory `want` asks for. Called with no lock held: a creation
-/// is a driver call.
+/// is a driver call. Routed through `UPLOAD_POOL` (Loom C60).
 fn make_upload(want: Want) -> Option<Made> {
     let host = crate::host::host()?;
     Some(match want {
         Want::Own(len) => {
-            let (buffer, data) = host.upload_buffer(crate::hostmem::Pool::Upload, len)?;
-            Made::Own(buffer, data)
+            let upload = crate::host::take_pooled_upload_arc(host, crate::hostmem::Pool::Upload, len, "")?;
+            Made::Own(upload)
         }
         Want::Upload => {
-            let (buffer, data) = host.upload_buffer(crate::hostmem::Pool::Upload, UPLOAD)?;
-            crate::host::name(&buffer, || "the pieces' upload memory".into());
-            Made::Upload(Upload { buffer, data, used: 0 })
+            let upload = crate::host::take_pooled_upload_arc(
+                host,
+                crate::hostmem::Pool::Upload,
+                UPLOAD,
+                "the pieces' upload memory",
+            )?;
+            Made::Upload(Upload { upload, used: 0 })
         }
     })
 }
@@ -818,10 +824,11 @@ fn go_up(address: u64, id: u64, system: usize, len: usize, at: u64) {
     s.copies.push(crate::host::CopyUp {
         class: crate::host::CopyClass::Pieces,
         to,
-        from: buffer,
+        from: buffer.resource().clone(),
         offset,
         at: offset_in + at,
         len: len as u64,
+        upload_guard: Some(buffer),
     });
     HAS_COPIES.store(true, Ordering::Release);
 }
