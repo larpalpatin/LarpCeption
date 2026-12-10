@@ -24,6 +24,7 @@
 // the fma (exact f32 product + addend, rounded in f32, then to f16) is 2p's, which can round twice where the
 // console rounds once (2 of 65,536 outputs in the main case, 2p and console-order simulation).
 // Descriptor and record fetches, the null-descriptor path and the index clamps are kept as 2p has them.
+#include "view_heap_layout.hlsli"
 ByteAddressBuffer _21 : register(t252, space1);
 cbuffer _26_28 : register(b0, space0)
 {
@@ -36,7 +37,7 @@ groupshared uint2 sB[1024];   // B tile: [k 0..63][column/4 0..15]
 
 uint heapIndex(uint tableBase, uint entry)
 {
-    return min(_21.Load<uint>(min((((tableBase + entry * 32u) >> 5u) << 2u), 2147483584u)), 999999u);
+    return min(_21.Load<uint>(min((((tableBase + entry * 32u) >> 5u) << 2u), 2147483584u)), NULL_SLOT);
 }
 
 half4 h4(uint4 v) { return asfloat16(uint16_t4(v)); }
@@ -62,7 +63,7 @@ void main(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID)
     uint rv = _21.Load<uint>(min((((tb + 96u) >> 5u) << 2u), 2147483584u));
     bool nul = (rv >> 31u) != 0u;
     uint ro = nul ? (rv << 4u) : 0u;
-    uint rh = min(nul ? 606783u : rv, 999999u);
+    uint rh = min(nul ? HEAP_VIEW_SLOT : rv, NULL_SLOT);
     ByteAddressBuffer rec = ResourceDescriptorHeap[rh];
     uint4 dims = rec.Load4(((ro + 16u) >> 2u) * 4);
     uint M = dims.x, K = dims.y, N = dims.z;

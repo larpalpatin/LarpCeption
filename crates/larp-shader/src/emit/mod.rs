@@ -270,6 +270,19 @@ pub fn sink_lca() -> bool {
     })
 }
 
+/// Whether exact D2 DXIL lifting passes (`BARRIER`, `LDSRANGE`, `WAVESPLIT`,
+/// `DESCHOIST`, `MEMFENCE` in `bitcode::d2`) run (`LARP_SHADER_D2`, default ON;
+/// `0` disables).
+pub(crate) fn shader_d2() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        !matches!(
+            std::env::var("LARP_SHADER_D2").ok().as_deref().map(str::trim),
+            Some("0" | "false" | "off" | "no")
+        )
+    })
+}
+
 /// `LARP_SHADER_OPT`'s value; every pass when it is unset or
 /// unreadable.
 fn parse_shader_opt(value: Option<&str>) -> u32 {

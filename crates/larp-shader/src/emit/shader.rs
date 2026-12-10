@@ -942,10 +942,24 @@ impl Shader {
         // The clean-up, before anything is declared about the code: a
         // feature whose last use it removed must not be declared (the
         // validator compares the flags with what the code uses).
-        let passes = super::shader_opt() & super::bitcode::opt::MODULE;
+        let mut passes = super::shader_opt() & super::bitcode::opt::MODULE;
         if passes != 0 {
+            if super::shader_d2() {
+                passes |= super::bitcode::opt::D2;
+            }
+            let ctx = super::bitcode::opt::OptContext {
+                is_compute: self.threads.is_some()
+                    && self.mesh.is_none()
+                    && self.geometry.is_none(),
+                is_mesh: self.mesh.is_some(),
+                threads: self.threads,
+                wave_size: self.wave_size,
+                host_wave: if super::host_uses_wave32() { 32 } else { 64 },
+                title_lds_dwords: self.lds_dwords,
+                total_lds_dwords: self.lds_dwords,
+            };
             self.m.set_pixel(self.pixel);
-            self.m.optimise(passes);
+            self.m.optimise_with(passes, &ctx);
             let used = self.m.usage();
             for (flag, used) in [
                 (flags::ROVS, used.rovs),

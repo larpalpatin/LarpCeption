@@ -11,6 +11,7 @@
 // Checked: card (RTX 4090) bit-equal to our translation (2p, o2pbase-r2): 2 random seeds (15 groups), a partial
 // count (groups 5+ empty, group 4 partial), an all-invalid count (nothing written), 1500 groups (27k dwords).
 // Card time: 15 groups 169 -> 4.1 us; 1500 groups 2018 -> 34.8 us.
+#include "view_heap_layout.hlsli"
 static bool _3702;
 static uint _3720;
 
@@ -49,7 +50,7 @@ void comp_main()
     uint _74 = (_53 << 10u) + _69;
     uint _88 = asuint(asfloat(_24.Load<uint>((min((((_71 + 96u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
     bool _91 = (_88 >> 31u) != 0u;
-    uint _97 = min((_91 ? 606783u : _88), 999999u);
+    uint _97 = min((_91 ? HEAP_VIEW_SLOT : _88), NULL_SLOT);
     uint _101 = (_91 ? (_88 << 4u) : 0u) >> 2u;
     float3 _112 = asfloat(heap_10(_97).Load3(_101 * 4));
     uint _116 = asuint(_112.y);
@@ -66,7 +67,7 @@ void comp_main()
     uint _156 = 1u + _154;
     uint _165 = asuint(asfloat(_24.Load<uint>((min(((_71 >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
     bool _167 = (_165 >> 31u) != 0u;
-    uint _170 = min((_167 ? 606783u : _165), 999999u);
+    uint _170 = min((_167 ? HEAP_VIEW_SLOT : _165), NULL_SLOT);
     uint _181 = _167 ? (_165 << 4u) : asuint(asfloat(_28.Load<uint>((min((min(_165, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
     uint _182 = 68u + _181;
     uint _191 = 72u + _181;
@@ -92,7 +93,7 @@ void comp_main()
         uint _3718;
         if (!(!_208))
         {
-            _3717 = _207 ? asuint(heap_15(min(asuint(asfloat(_24.Load<uint>((min((((_51.x + 1920u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), 999999u))[min(_228, 134217727u)].xxxx.x) : 0u;
+            _3717 = _207 ? asuint(heap_15(min(asuint(asfloat(_24.Load<uint>((min((((_51.x + 1920u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), NULL_SLOT))[min(_228, 134217727u)].xxxx.x) : 0u;
             _3718 = _229;
         }
         else
@@ -180,7 +181,7 @@ void comp_main()
         {
             uint _3341 = asuint(asfloat(_24.Load<uint>((min((((_71 + 64u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
             uint _3353 = ((_3341 >> 31u) != 0u) ? (_3341 << 4u) : asuint(asfloat(_28.Load<uint>((min((min(_3341, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
-            uint _3357 = min(_3341, 999999u);
+            uint _3357 = min(_3341, NULL_SLOT);
             uint ob = (_53 * 100u) + _3353;
             [unroll] for (uint c = 0u; c < 25u; c++) { heap_20(_3357).Store<uint>((min(ob + (c << 2u), 2147483584u) >> 2u) * 4 + 0, _38[800u + c]); }
         }

@@ -78,10 +78,34 @@ pub const DOM_LOADS: u32 = 256;
 pub const LICM: u32 = 512;
 /// Redundant adjacent and read-after-read `dx.op.barrier` elimination within a block.
 pub const BARRIERS: u32 = 1024;
+/// D2-1 (C47/C64/C65B): barrier necessity and uniform-reachability refinement (compute & mesh).
+pub const BARRIER: u32 = 2048;
+/// D2-2 (C47): proof-based LDS index range analysis and bounds-check elimination.
+pub const LDSRANGE: u32 = 4096;
+/// D2-3 (C47): wave64 split-wave uniform specialization and cross-half exchange elimination.
+pub const WAVESPLIT: u32 = 8192;
+/// D2-4 (C47/C65B): occupancy-capped descriptor hoisting and adjacent/out-of-order scalar SRV load merging.
+pub const DESCHOIST: u32 = 16384;
+/// D2-5 (C47): effect-aware memory-barrier coalescing.
+pub const MEMFENCE: u32 = 32768;
+/// All D2 exact lifting passes (gated by `LARP_SHADER_D2`, default ON; `=0` disables).
+pub const D2: u32 = BARRIER | LDSRANGE | WAVESPLIT | DESCHOIST | MEMFENCE;
 /// The passes over the module.
 pub const MODULE: u32 = DEAD | FOLD | REUSE | FACTS | LOADS | FIXED | WIDE | DOM_LOADS | LICM | BARRIERS;
 /// Every pass.
 pub const ALL: u32 = MODULE | FIRST;
+
+/// Structural metadata supplied by `Shader::finish` to D2 module passes.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct OptContext {
+    pub is_compute: bool,
+    pub is_mesh: bool,
+    pub threads: Option<[u32; 3]>,
+    pub wave_size: Option<u32>,
+    pub host_wave: u32,
+    pub title_lds_dwords: u32,
+    pub total_lds_dwords: u32,
+}
 
 fn licm_cbuf() -> u32 {
     static LEVEL: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
@@ -134,10 +158,17 @@ enum Key {
 /// it, and each block's children in the dominator tree.
 pub(super) struct Tree {
     pub(super) order: Vec<usize>,
+    pub(super) rpo: Vec<usize>,
     pub(super) idom: Vec<usize>,
     pub(super) children: Vec<Vec<usize>>,
     /// Per block: the reached blocks that branch to it, once per edge.
     pub(super) preds: Vec<Vec<usize>>,
+}
+
+impl Tree {
+    pub(super) fn dominates(&self, a: usize, b: usize) -> bool {
+        dominates(&self.idom, a, b)
+    }
 }
 
 /// Whether block `a` dominates block `b` in the dominator tree `idom`.
@@ -244,7 +275,7 @@ struct Learned {
     or_pairs: Vec<(V, V)>,
 }
 
-fn mask(bits: u32) -> u64 {
+pub(super) fn mask(bits: u32) -> u64 {
     if bits >= 64 { !0 } else { (1 << bits) - 1 }
 }
 
@@ -258,7 +289,7 @@ fn signed(bits: u32, x: u64) -> i64 {
 }
 
 /// What `v` stands for after the replacements so far.
-fn resolve(repl: &[Option<V>], mut v: V) -> V {
+pub(super) fn resolve(repl: &[Option<V>], mut v: V) -> V {
     while let V::Inst(i) = v {
         match repl[i as usize] {
             Some(r) => v = r,
@@ -444,11 +475,22 @@ struct NaturalLoop {
 
 impl Module {
     /// Runs the clean-up passes named in `passes` ([`ALL`]: every one).
+    #[allow(dead_code)]
     pub(crate) fn optimise(&mut self, passes: u32) {
+        self.optimise_with(passes, &OptContext::default());
+    }
+
+    /// Runs clean-up passes plus any requested D2 lifting passes (`D2`, enabled
+    /// by default via `LARP_SHADER_D2`).
+    pub(crate) fn optimise_with(&mut self, passes: u32, ctx: &OptContext) {
         if passes & (FOLD | REUSE | FACTS | LOADS | FIXED | DOM_LOADS | LICM | BARRIERS) != 0 {
             let mut licm_cheap: HashMap<usize, usize> = HashMap::new();
             for _ in 0..6 {
-                let mut changed = self.merge(passes);
+                let mut changed = false;
+                if passes & FOLD != 0 {
+                    changed |= self.factor_select_i1();
+                }
+                changed |= self.merge(passes);
                 if passes & FOLD != 0 {
                     changed |= self.retype_float_phis();
                     changed |= self.simplify_select_trees();
@@ -538,6 +580,35 @@ impl Module {
             }
         } else if passes & WIDE != 0 {
             self.coalesce_raw_loads();
+        }
+        if passes & D2 != 0 {
+            let mut d2_changed = false;
+            if passes & WAVESPLIT != 0 {
+                d2_changed |= self.pass_wavesplit(ctx);
+            }
+            if passes & LDSRANGE != 0 {
+                d2_changed |= self.pass_ldsrange(ctx);
+            }
+            if passes & DESCHOIST != 0 {
+                d2_changed |= self.pass_deschoist(ctx);
+            }
+            if passes & BARRIER != 0 {
+                d2_changed |= self.pass_barrier(ctx);
+            }
+            if passes & MEMFENCE != 0 {
+                d2_changed |= self.pass_memfence(ctx);
+            }
+            if d2_changed && passes & (FOLD | REUSE | FACTS | LOADS | FIXED) != 0 {
+                for _ in 0..4 {
+                    let mut changed = self.merge(passes);
+                    if passes & FOLD != 0 {
+                        changed |= self.prune();
+                    }
+                    if !changed {
+                        break;
+                    }
+                }
+            }
         }
         if passes & DEAD != 0 {
             if passes & (FIXED | FOLD) == (FIXED | FOLD)
@@ -652,7 +723,7 @@ impl Module {
         }
     }
 
-    fn barrier_mode(&self, inst_idx: u32) -> Option<u32> {
+    pub(super) fn barrier_mode(&self, inst_idx: u32) -> Option<u32> {
         let Op::Call(f, args) = &self.insts[inst_idx as usize].op else {
             return None;
         };
@@ -824,6 +895,7 @@ impl Module {
         }
         Tree {
             order,
+            rpo: number,
             idom,
             children,
             preds,
@@ -891,6 +963,28 @@ impl Module {
                         self.learn(t, true, facts, learned, depth - 1);
                     } else if kt == Some(1) {
                         facts.record_or_pair(c, f, learned);
+                    } else if t == f {
+                        self.learn(t, true, facts, learned, depth - 1);
+                    } else if f == c {
+                        self.learn(c, true, facts, learned, depth - 1);
+                        self.learn(t, true, facts, learned, depth - 1);
+                    } else {
+                        let implied = |v: V| -> [Option<V>; 3] {
+                            if let V::Inst(j) = v
+                                && let Op::Bin(Bin::And, x, y, _) = self.insts[j as usize].op
+                            {
+                                [Some(v), Some(x), Some(y)]
+                            } else {
+                                [Some(v), None, None]
+                            }
+                        };
+                        let ts = implied(t);
+                        let fs = implied(f);
+                        for tv in ts.into_iter().flatten() {
+                            if fs.contains(&Some(tv)) {
+                                self.learn(tv, true, facts, learned, depth - 1);
+                            }
+                        }
                     }
                 } else if kt == Some(1) {
                     self.learn(c, false, facts, learned, depth - 1);
@@ -902,6 +996,28 @@ impl Module {
                     && let Some(nf) = self.bool_not(f)
                 {
                     facts.record_or_pair(c, nf, learned);
+                } else if t == f {
+                    self.learn(t, false, facts, learned, depth - 1);
+                } else if t == c {
+                    self.learn(c, false, facts, learned, depth - 1);
+                    self.learn(f, false, facts, learned, depth - 1);
+                } else {
+                    let implied = |v: V| -> [Option<V>; 3] {
+                        if let V::Inst(j) = v
+                            && let Op::Bin(Bin::Or, x, y, _) = self.insts[j as usize].op
+                        {
+                            [Some(v), Some(x), Some(y)]
+                        } else {
+                            [Some(v), None, None]
+                        }
+                    };
+                    let ts = implied(t);
+                    let fs = implied(f);
+                    for tv in ts.into_iter().flatten() {
+                        if fs.contains(&Some(tv)) {
+                            self.learn(tv, false, facts, learned, depth - 1);
+                        }
+                    }
                 }
             }
             // The comparison itself and its opposite, both canonicalised so
@@ -2454,8 +2570,173 @@ impl Module {
         self.funcs[*f as usize].name == "dx.op.waveReadLaneFirst.i32"
     }
 
-    /// Whether `v` is a raw load from the host `SLOT_SHIFTS` table (values are always `0|4|8|12`).
+    /// Whether `v` is a `Const::Undef`.
+    fn is_undef(&self, v: V) -> bool {
+        matches!(v, V::Const(i) if self.consts[i as usize].1 == Const::Undef)
+    }
+
+    /// Rewrites single-use `select i1 (c, a, and(a, b))` into `and(a, or(c, b))`
+    /// and `select i1 (c, or(a, b), a)` into `or(a, and(c, b))` in place (2 -> 2
+    /// ops, zero new allocations) when the inner `and`/`or` is in the same block
+    /// and `c` dominates it, unlocking `FACTS` `learn(And/Or)` and CSE.
+    fn factor_select_i1(&mut self) -> bool {
+        let n_insts = self.insts.len();
+        if self.blocks.is_empty() || n_insts == 0 {
+            return false;
+        }
+        let reached = self.reached();
+        let mut use_count = vec![0u32; n_insts];
+        for blk in &self.blocks {
+            for &id in blk.phis.iter().chain(&blk.body) {
+                for_each_operand(&self.insts[id as usize].op, |v| {
+                    if let V::Inst(src) = v {
+                        use_count[src as usize] = use_count[src as usize].saturating_add(1);
+                    }
+                });
+            }
+            if let Some(Term::CondBr(V::Inst(c), ..)) = blk.term {
+                use_count[c as usize] = use_count[c as usize].saturating_add(1);
+            }
+        }
+        let mut def_block = vec![usize::MAX; n_insts];
+        let mut def_pos = vec![0usize; n_insts];
+        for (b, blk) in self.blocks.iter().enumerate() {
+            if !reached[b] {
+                continue;
+            }
+            for &p in &blk.phis {
+                def_block[p as usize] = b;
+                def_pos[p as usize] = 0;
+            }
+            for (k, &id) in blk.body.iter().enumerate() {
+                def_block[id as usize] = b;
+                def_pos[id as usize] = k + 1;
+            }
+        }
+
+        let mut mutated = vec![false; n_insts];
+        let mut changed = false;
+
+        for b in 0..self.blocks.len() {
+            if !reached[b] {
+                continue;
+            }
+            let body_len = self.blocks[b].body.len();
+            for idx in 0..body_len {
+                let id = self.blocks[b].body[idx];
+                let ty = self.insts[id as usize].ty;
+                if mutated[id as usize] || self.int_bits(ty) != Some(1) {
+                    continue;
+                }
+                let Op::Select(c, t, f) = self.insts[id as usize].op else {
+                    continue;
+                };
+                if self.is_undef(c)
+                    || self.int_k(c).is_some()
+                    || self.is_undef(t)
+                    || self.is_undef(f)
+                {
+                    continue;
+                }
+                let c_doms_u = |u: u32| -> bool {
+                    match c {
+                        V::Inst(cid) => {
+                            let cb = def_block[cid as usize];
+                            if cb == usize::MAX {
+                                false
+                            } else if cb == b {
+                                def_pos[cid as usize] < def_pos[u as usize]
+                            } else {
+                                true
+                            }
+                        }
+                        _ => true,
+                    }
+                };
+
+                // Pattern 1: `select(c, a, u)` where single-use `u = and(a, b)` ->
+                // `u = or(c, b)`, `id = and(a, u)`.
+                if let V::Inst(u) = f
+                    && u != id
+                    && use_count[u as usize] == 1
+                    && !mutated[u as usize]
+                    && def_block[u as usize] == b
+                    && self.insts[u as usize].ty == ty
+                    && c_doms_u(u)
+                    && let Op::Bin(Bin::And, x, y, _) = self.insts[u as usize].op
+                {
+                    let other = if x == t {
+                        Some(y)
+                    } else if y == t {
+                        Some(x)
+                    } else {
+                        None
+                    };
+                    if let Some(other) = other
+                        && !self.is_undef(other)
+                    {
+                        self.insts[u as usize].op = Op::Bin(Bin::Or, c, other, 0);
+                        self.insts[id as usize].op = Op::Bin(Bin::And, t, V::Inst(u), 0);
+                        mutated[u as usize] = true;
+                        mutated[id as usize] = true;
+                        changed = true;
+                        continue;
+                    }
+                }
+
+                // Pattern 2: `select(c, u, a)` where single-use `u = or(a, b)` ->
+                // `u = and(c, b)`, `id = or(a, u)`.
+                if let V::Inst(u) = t
+                    && u != id
+                    && use_count[u as usize] == 1
+                    && !mutated[u as usize]
+                    && def_block[u as usize] == b
+                    && self.insts[u as usize].ty == ty
+                    && c_doms_u(u)
+                    && let Op::Bin(Bin::Or, x, y, _) = self.insts[u as usize].op
+                {
+                    let other = if x == f {
+                        Some(y)
+                    } else if y == f {
+                        Some(x)
+                    } else {
+                        None
+                    };
+                    if let Some(other) = other
+                        && !self.is_undef(other)
+                    {
+                        self.insts[u as usize].op = Op::Bin(Bin::And, c, other, 0);
+                        self.insts[id as usize].op = Op::Bin(Bin::Or, f, V::Inst(u), 0);
+                        mutated[u as usize] = true;
+                        mutated[id as usize] = true;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        changed
+    }
+
+    /// Whether `v` is a raw load from the host `SLOT_SHIFTS` table or decoded
+    /// from `t252` bits `28..29` via `(entry >> 26) & 12` (values are always `0|4|8|12`).
     fn is_slot_shifts_val(&self, mut v: V) -> bool {
+        if let V::Inst(id) = v
+            && let Op::Bin(Bin::And, a, b, _) = self.insts[id as usize].op
+        {
+            let other = if self.int_k(b) == Some((32, 12)) {
+                Some(a)
+            } else if self.int_k(a) == Some((32, 12)) {
+                Some(b)
+            } else {
+                None
+            };
+            if let Some(V::Inst(sh)) = other
+                && let Op::Bin(Bin::LShr, _, sh_amt, _) = self.insts[sh as usize].op
+                && self.int_k(sh_amt) == Some((32, 26))
+            {
+                return true;
+            }
+        }
         if let V::Inst(id) = v
             && let Op::Cast(Cast::Bitcast, inner) = self.insts[id as usize].op
         {

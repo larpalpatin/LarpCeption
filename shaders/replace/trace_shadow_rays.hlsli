@@ -233,9 +233,9 @@ uint shadow_rays_body_at(ShadowRaysCandidate c, ShadowRaysPass p, SamplerState s
                 {
                     float _11976 = uv_scale_124;
                     uint _11982 = buf_11938.Load<uint>(shadow_rays_shift_off(shift_11938, (min(_11956, 2147483584u) >> 2u) * 4));
-                    float _11987 = float(int(uint(int((_11982 & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                    float _11987 = float(int(uint(int((_11982 & 65535u) << 16u) >> int(16u)))) * (1.0f / 32767.0f);
                     float _11988 = max(_11987, -1.0f);
-                    float _11995 = float(int(uint(int(((_11982 >> 16u) & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                    float _11995 = float(int(uint(int(((_11982 >> 16u) & 65535u) << 16u) >> int(16u)))) * (1.0f / 32767.0f);
                     float _11997 = _11976 * _11988;
                     float _11999 = _11976 * max(_11995, -1.0f);
                     _12001 = asuint(_11997);
@@ -271,9 +271,9 @@ uint shadow_rays_body_at(ShadowRaysCandidate c, ShadowRaysPass p, SamplerState s
                 {
                     float _12027 = uv_scale_124;
                     uint _12033 = buf_11938.Load<uint>(shadow_rays_shift_off(shift_11938, (min(_12007, 2147483584u) >> 2u) * 4));
-                    float _12038 = float(int(uint(int((_12033 & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                    float _12038 = float(int(uint(int((_12033 & 65535u) << 16u) >> int(16u)))) * (1.0f / 32767.0f);
                     float _12039 = max(_12038, -1.0f);
-                    float _12046 = float(int(uint(int(((_12033 >> 16u) & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                    float _12046 = float(int(uint(int(((_12033 >> 16u) & 65535u) << 16u) >> int(16u)))) * (1.0f / 32767.0f);
                     float _12048 = _12027 * _12039;
                     float _12050 = _12027 * max(_12046, -1.0f);
                     _12052 = asuint(_12048);
@@ -307,27 +307,19 @@ uint shadow_rays_body_at(ShadowRaysCandidate c, ShadowRaysPass p, SamplerState s
                 {
                     float _12078 = uv_scale_124;
                     uint _12084 = buf_11938.Load<uint>(shadow_rays_shift_off(shift_11938, (min(_12058, 2147483584u) >> 2u) * 4));
-                    float _12089 = float(int(uint(int((_12084 & 65535u) << 16u) >> int(16u)))) / 32767.0f;
-                    float _12096 = float(int(uint(int(((_12084 >> 16u) & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                    float _12089 = float(int(uint(int((_12084 & 65535u) << 16u) >> int(16u)))) * (1.0f / 32767.0f);
+                    float _12096 = float(int(uint(int(((_12084 >> 16u) & 65535u) << 16u) >> int(16u)))) * (1.0f / 32767.0f);
                     float _12098 = _12078 * max(_12089, -1.0f);
                     float _12100 = _12078 * max(_12096, -1.0f);
                     _12102 = asuint(_12098);
                     _12103 = asuint(_12100);
                 }
-                float _12110 = p.zero_term.y;
-                float _12111 = _12110 * _12110;
                 float _12113 = c.i * asfloat(_12052);
                 float _12115 = c.i * asfloat(_12053);
-                float _12116 = p.zero_term.x;
-                float _12117 = _12116 * _12116;
-                float _12118 = _12117 + _12111;
                 float _12120 = _11829 * asfloat(_12001);
                 float _12121 = _12120 + _12113;
                 float _12123 = _11829 * asfloat(_12002);
                 float _12124 = _12123 + _12115;
-                float _12125 = p.zero_term.z;
-                float _12126 = _12125 * _12125;
-                float _12127 = _12126 + _12118;
                 float _12129 = c.j * asfloat(_12102);
                 float _12130 = _12129 + _12121;
                 float _12132 = c.j * asfloat(_12103);
@@ -338,10 +330,7 @@ uint shadow_rays_body_at(ShadowRaysCandidate c, ShadowRaysPass p, SamplerState s
                 float4 _12153 = asfloat(records.Load4(shadow_rays_shift_off(records_shift, _12140 * 4)));
                 float _12157 = _12153.w;
                 uint _12165 = records.Load<uint>(shadow_rays_shift_off(records_shift, (min((_11682 + 52u), 2147483584u) >> 2u) * 4));
-                float _12172 = sqrt(_12127) * 0.0f;
-                float _12173 = _12172 + 0.0f;
-                float _12174 = _12135 * c.t;
-                float _12175 = _12174 + _12173;
+                float _12175 = _12135 * c.t;
                 float _12176 = _12153.x * _12130;
                 float _12177 = _12176 + _12153.z;
                 uint _12178 = _12165 << 5u;
@@ -436,9 +425,9 @@ uint shadow_rays_body_at(ShadowRaysCandidate c, ShadowRaysPass p, SamplerState s
                     {
                         float _12426 = uv2_scale_124;
                         uint _12432 = buf_11938.Load<uint>(shadow_rays_shift_off(shift_11938, (min(_12356, 2147483584u) >> 2u) * 4));
-                        float _12437 = float(int(uint(int((_12432 & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                        float _12437 = float(int(uint(int((_12432 & 65535u) << 16u) >> int(16u)))) * (1.0f / 32767.0f);
                         float _12438 = max(_12437, -1.0f);
-                        float _12445 = float(int(uint(int(((_12432 >> 16u) & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                        float _12445 = float(int(uint(int(((_12432 >> 16u) & 65535u) << 16u) >> int(16u)))) * (1.0f / 32767.0f);
                         float _12446 = max(_12445, -1.0f);
                         float _12448 = _12426 * _12438;
                         float _12450 = _12426 * _12446;
@@ -473,8 +462,8 @@ uint shadow_rays_body_at(ShadowRaysCandidate c, ShadowRaysPass p, SamplerState s
                     {
                         float _12477 = uv2_scale_124;
                         uint _12483 = buf_11938.Load<uint>(shadow_rays_shift_off(shift_11938, (min(_12457, 2147483584u) >> 2u) * 4));
-                        float _12488 = float(int(uint(int((_12483 & 65535u) << 16u) >> int(16u)))) / 32767.0f;
-                        float _12495 = float(int(uint(int(((_12483 >> 16u) & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                        float _12488 = float(int(uint(int((_12483 & 65535u) << 16u) >> int(16u)))) * (1.0f / 32767.0f);
+                        float _12495 = float(int(uint(int(((_12483 >> 16u) & 65535u) << 16u) >> int(16u)))) * (1.0f / 32767.0f);
                         float _12497 = _12477 * max(_12488, -1.0f);
                         float _12499 = _12477 * max(_12495, -1.0f);
                         _12501 = asuint(_12497);
@@ -506,8 +495,8 @@ uint shadow_rays_body_at(ShadowRaysCandidate c, ShadowRaysPass p, SamplerState s
                     {
                         float _12524 = uv2_scale_124;
                         uint _12530 = buf_11938.Load<uint>(shadow_rays_shift_off(shift_11938, (min(_12504, 2147483584u) >> 2u) * 4));
-                        float _12535 = float(int(uint(int((_12530 & 65535u) << 16u) >> int(16u)))) / 32767.0f;
-                        float _12542 = float(int(uint(int(((_12530 >> 16u) & 65535u) << 16u) >> int(16u)))) / 32767.0f;
+                        float _12535 = float(int(uint(int((_12530 & 65535u) << 16u) >> int(16u)))) * (1.0f / 32767.0f);
+                        float _12542 = float(int(uint(int(((_12530 >> 16u) & 65535u) << 16u) >> int(16u)))) * (1.0f / 32767.0f);
                         float _12544 = _12524 * max(_12535, -1.0f);
                         float _12546 = _12524 * max(_12542, -1.0f);
                         _12548 = asuint(_12544);

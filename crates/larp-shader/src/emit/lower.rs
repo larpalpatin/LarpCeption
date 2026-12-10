@@ -541,8 +541,13 @@ struct Lower<'a> {
     /// ([`super::shader::SLOT_STRIDES`]), by block and descriptor load.
     strides: HashMap<(usize, Site, u8), V>,
     /// View shifts read from the host's table by heap slot
-    /// ([`super::shader::SLOT_SHIFTS`]), by block and descriptor load.
-    shifts: HashMap<(usize, Site, u8), V>,
+    /// ([`super::shader::SLOT_SHIFTS`]) or packed into `t252` bits `28..29`,
+    /// paired with a proven byte upper bound, by block, descriptor load,
+    /// and `allow_in_heap`.
+    shifts: HashMap<(usize, Site, u8, bool), (V, u32)>,
+    /// Cached [`Self::listed_shift_bounded`] results keyed by
+    /// `(block, index, all_tabled, allow_in_heap)`.
+    listed_shifts: HashMap<(usize, V, bool, bool), (V, u32)>,
     /// The handle and first byte of a table's constant view
     /// ([`Self::table_constants`]), by block and descriptor load.
     constants: HashMap<(usize, Site, u8), (V, V)>,
@@ -3340,6 +3345,7 @@ impl<'a> Lower<'a> {
             handles: HashMap::new(),
             strides: HashMap::new(),
             shifts: HashMap::new(),
+            listed_shifts: HashMap::new(),
             constants: HashMap::new(),
             edges: HashMap::new(),
             exported: vec![false; p.blocks.len()],
@@ -6954,21 +6960,17 @@ impl<'a> Lower<'a> {
         if threads > 128 || mesh.max_vertices > 256 || mesh.max_primitives > 256 {
             return Err("a mesh shader beyond the host's limits");
         }
-        // D3D12 caps the outputs of the declared maxima at 32 KiB. Lane n
-        // writes only vertex n and primitive n, so maxima past the lanes are
-        // never reached: they come down to the lane count when the outputs
-        // do not fit.
-        use super::container::{MESH_OUTPUT_LIMIT, mesh_output_bytes};
-        let (outputs, prims) = (&self.s.outputs, &self.s.prims);
-        let fits = |m: super::shader::Mesh| {
-            mesh_output_bytes(outputs, prims, m.max_vertices, m.max_primitives) <= MESH_OUTPUT_LIMIT
-        };
-        if !fits(mesh) {
-            mesh.max_vertices = mesh.max_vertices.min(threads);
-            mesh.max_primitives = mesh.max_primitives.min(threads);
-            // shortcut: outputs past the cap even at the lane count are
-            // still emitted with the lower maxima (drivers take them);
-            // refuse them here if one hangs.
+        // Lane `n` only ever writes vertex `n` and primitive `n` (`mesh_thread`
+        // is `flattenedThreadIdInGroup`, and `emit_indices` already culls any
+        // vertex index >= `max_vertices.min(threads)`), so output slots past
+        // `threads` are never written. Always clamping both declared maxima to
+        // `threads` cuts mesh output allocation (boosting wave occupancy) and
+        // eliminates emitting unused `(0,0,0)` degenerate triangles per meshlet.
+        let clamped_v = mesh.max_vertices.min(threads);
+        let clamped_p = mesh.max_primitives.min(threads);
+        if clamped_v != mesh.max_vertices || clamped_p != mesh.max_primitives {
+            mesh.max_vertices = clamped_v;
+            mesh.max_primitives = clamped_p;
             self.s.mesh = Some(mesh);
         }
         // `LARP_MESH_EXACT=1` with a plan: the call and the culls go at the
@@ -8941,8 +8943,9 @@ impl<'a> Lower<'a> {
             let is_buffer = self.s.m.cmp(self.cur, pred::NE, stride, zero);
             let at = self.begin_guarded(Some(is_buffer));
             let h = self.handle(site, src, false, (11, 0))?;
-            // The bytes the host's raw view begins early by (`view_shift`).
-            let shift = self.view_shift(src)?;
+            // The bytes the host's raw view begins early by (`view_shift_bounded`).
+            let shift = self.view_shift_bounded(src, true)?;
+            let small = shift.is_some_and(|(_, max)| max <= 12);
             let mut raw = Vec::with_capacity(count as usize);
             let mut k = 0u32;
             while k < count {
@@ -8955,7 +8958,7 @@ impl<'a> Lower<'a> {
                 let off = self.s.m.i32(4 * k);
                 let a = self.s.m.bin(b, Bin::Add, addr, off);
                 let a = match shift {
-                    Some(shift) => self.shifted_raw(a, shift, !self.through_tables(src, false)),
+                    Some((shift, _)) => self.shifted_raw(a, shift, small),
                     None => a,
                 };
                 let mask = self.s.m.i8((1u8 << n) - 1);
@@ -8997,15 +9000,16 @@ impl<'a> Lower<'a> {
         }
         if matches!(kind, Some(u) if u.kind == ResourceType::Srv) {
             let h = self.handle(site, src, false, (11, 0))?;
-            // The bytes the host's raw view begins early by (`view_shift`).
-            let shift = self.view_shift(src)?;
+            // The bytes the host's raw view begins early by (`view_shift_bounded`).
+            let shift = self.view_shift_bounded(src, true)?;
+            let small = shift.is_some_and(|(_, max)| max <= 12);
             let mut k = 0u32;
             while k < count {
                 let n = if shift.is_some() { 1 } else { (count - k).min(4) };
                 let off = self.s.m.i32(4 * k);
                 let a = self.s.m.bin(c, Bin::Add, addr, off);
                 let a = match shift {
-                    Some(shift) => self.shifted_raw(a, shift, !self.through_tables(src, false)),
+                    Some((shift, _)) => self.shifted_raw(a, shift, small),
                     None => a,
                 };
                 let mask = self.s.m.i8((1u8 << n) - 1);
@@ -9360,9 +9364,9 @@ impl<'a> Lower<'a> {
                 // A raw view counts bytes; the descriptor's record count is in elements.
                 let mut n = field(self, 0);
                 // Not the bytes the host's raw view begins early by
-                // (`view_shift`; a null view counts none).
+                // (`view_shift_bounded`; a null view counts none).
                 if props.0 & 0xFF == 11
-                    && let Some(shift) = self.view_shift(&src)?
+                    && let Some((shift, _)) = self.view_shift_bounded(&src, props.0 == 11)?
                 {
                     let i32t = self.s.t.i32;
                     let most = self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 39, &[n, shift]);
@@ -9773,8 +9777,48 @@ impl<'a> Lower<'a> {
             return self.handle(site, src, false, props);
         }
         let index = self.heap_index(site, first, false)?;
-        let index = self.listed(src, index, false, props);
-        Ok(self.s.heap_handle(self.cur, index, false, true, props))
+        let (index, bounded) = self.listed(src, index, false, props);
+        Ok(self.heap_handle(self.cur, index, false, true, props, bounded))
+    }
+
+    /// Emits a descriptor heap handle, omitting the `VIEW_LIMIT` `UMin` clamp
+    /// when `!sampler && bounded` (the caller has proved `index <= VIEW_LIMIT`:
+    /// a `ResourceHeap` index already clamped to `view_title_limit() <= VIEW_LIMIT`).
+    /// A slot read from a table's list is never bounded: the list word is read at
+    /// an offset the title computes, and the list view spans the whole scratch
+    /// chunk, so a read past a list yields any 28-bit slot.
+    fn heap_handle(
+        &mut self,
+        block: usize,
+        index: V,
+        sampler: bool,
+        nonuniform: bool,
+        props: (u32, u32),
+        bounded: bool,
+    ) -> V {
+        if sampler || !bounded {
+            return self.s.heap_handle(block, index, sampler, nonuniform, props);
+        }
+        self.s.flags |= super::shader::flags::RESOURCE_HEAP;
+        #[cfg(test)]
+        super::shader::HEAP_HANDLES.with(|h| h.borrow_mut().push((false, nonuniform)));
+        let (s, n) = (self.s.m.bool(false), self.s.m.bool(nonuniform));
+        let h = self.s.op(
+            block,
+            "createHandleFromHeap",
+            Attr::ReadNone,
+            self.s.t.handle,
+            218,
+            &[index, s, n],
+        );
+        // a UAV (bit 12) of a program of ordered views: rasterizer ordered (bit 13)
+        let props0 = if self.s.ordered_views && props.0 & 0x1000 != 0 {
+            self.s.flags |= super::shader::flags::ROVS;
+            props.0 | 0x2000
+        } else {
+            props.0
+        };
+        self.s.annotate(block, h, props0, props.1)
     }
 
     /// A handle for the descriptor `src` read at `site`.
@@ -9792,13 +9836,11 @@ impl<'a> Lower<'a> {
                     return Ok(h);
                 }
                 let index = self.heap_index(*load, *first, sampler)?;
-                let index = self.listed(src, index, sampler, props);
+                let (index, bounded) = self.listed(src, index, sampler, props);
                 // A waterfall loop's load at the first lane's offset reads
                 // each lane's own entry (see `resource::Waterfall`).
                 let per_lane = self.x.res.waterfall.loads.contains(load);
-                let h = self
-                    .s
-                    .heap_handle(self.cur, index, sampler, per_lane, props);
+                let h = self.heap_handle(self.cur, index, sampler, per_lane, props, bounded);
                 self.handles.insert(key, h);
                 Ok(h)
             }
@@ -9869,22 +9911,22 @@ impl<'a> Lower<'a> {
                 let _ = site;
                 let per_lane = self.split_join(src)?;
                 let phi = self.descriptor_phi(*block, args, sampler, 8)?;
-                let phi = self.listed(src, phi, sampler, props);
-                Ok(self.s.heap_handle(self.cur, phi, sampler, per_lane, props))
+                let (phi, bounded) = self.listed(src, phi, sampler, props);
+                Ok(self.heap_handle(self.cur, phi, sampler, per_lane, props, bounded))
             }
             Source::Select { scc, args } => {
                 let per_lane = self.split_join(src)?;
                 let index = self.select_index(*scc, args, sampler)?;
-                let index = self.listed(src, index, sampler, props);
-                Ok(self.s.heap_handle(self.cur, index, sampler, per_lane, props))
+                let (index, bounded) = self.listed(src, index, sampler, props);
+                Ok(self.heap_handle(self.cur, index, sampler, per_lane, props, bounded))
             }
             Source::Fetched { .. } | Source::Lanes { .. } | Source::LanePhi { .. } => {
                 // A descriptor each lane has its own of (a waterfall loop
                 // reads it from the first active lane): each lane's heap
                 // index, non-uniform.
                 let index = self.lane_heap_index(src, sampler)?;
-                let index = self.listed(src, index, sampler, props);
-                Ok(self.s.heap_handle(self.cur, index, sampler, true, props))
+                let (index, bounded) = self.listed(src, index, sampler, props);
+                Ok(self.heap_handle(self.cur, index, sampler, true, props, bounded))
             }
         }
     }
@@ -9987,22 +10029,43 @@ impl<'a> Lower<'a> {
     }
 
     /// The heap slot of the view handle with `props` that `index`, the
-    /// word of `src`, makes, in the current block. A raw handle of a shader
-    /// view read through a table's list takes the word either way
-    /// ([`Self::in_heap`]): the heap view's slot where the word names bytes
-    /// in it, and the view's shift ([`Self::view_shift`]) is then their
-    /// offset. Every other handle takes the word as a slot, and what `src`
-    /// may name of a table is noted for the host
-    /// ([`super::HostShader::slot_views`]).
-    fn listed(&mut self, src: &Source, index: V, sampler: bool, props: (u32, u32)) -> V {
+    /// word of `src`, makes, in the current block, together with whether the
+    /// slot is already statically bounded to `<= VIEW_LIMIT` (so
+    /// [`Self::heap_handle`] may omit `UMin(slot, VIEW_LIMIT)`): only a
+    /// `ResourceHeap` index is; a list word is whatever the title's offset
+    /// reads, and keeps the clamp to the null slot.
+    ///
+    /// A raw handle of a shader view (`props == (11, 0)`) read through a
+    /// table's list takes the word either way ([`Self::in_heap`]): the heap
+    /// view's slot where bit 31 is set, and otherwise the word with bits
+    /// `28..29` (packed shift) stripped. Every other handle takes the word as
+    /// a slot, masking ONLY bits `28..29` (`0xCFFF_FFFF`) while preserving bit
+    /// 31 (`CONSTANTS_IN_HEAP` from `CONSTANTS_OTHER_KIND`) and keeping the
+    /// `VIEW_LIMIT` `UMin` clamp so bit-31 words always map to `NULL_SLOT`.
+    fn listed(&mut self, src: &Source, index: V, sampler: bool, props: (u32, u32)) -> (V, bool) {
         if sampler {
-            return index;
+            return (index, false);
         }
+        let tl = super::shader::view_title_limit();
+        let vl = super::shader::view_heap_limit();
+        let heap_bounded = |l: &Self| {
+            tl != 0
+                && (vl == 0 || tl <= vl)
+                && l.through_root(src, RootType::ResourceHeap, true)
+        };
         if props != (11, 0) {
             self.note_slot(src);
-            return index;
+            if self.through_tables(src, false) {
+                let mask = self.s.m.i32(0xcfff_ffff);
+                let index = self.s.m.bin(self.cur, Bin::And, index, mask);
+                return (index, false);
+            }
+            return (index, heap_bounded(self));
         }
-        if self.through_tables(src, false) { self.in_heap(index).1 } else { index }
+        if self.through_tables(src, false) {
+            return (self.in_heap(index).1, false);
+        }
+        (index, heap_bounded(self))
     }
 
     /// Whether the dwords the descriptor load `inst` at `site` writes are
@@ -10066,15 +10129,18 @@ impl<'a> Lower<'a> {
     /// whether its top bit says the bytes lie in the heap view
     /// ([`super::shader::CONSTANTS_IN_HEAP`],
     /// [`super::shader::BYTES_IN_HEAP`]); the heap slot of the raw view to
-    /// read them through, the heap view's then and else the word; and the
+    /// read them through, the heap view's then and else the word with bits
+    /// `28..29` (packed raw-view shift) stripped (`& 0x0FFF_FFFF`); and the
     /// byte at which they begin in the heap view (the low 28 bits, in units
     /// of 16 bytes), which means nothing otherwise.
     fn in_heap(&mut self, entry: V) -> (V, V, V) {
         let c = self.cur;
         let zero = self.s.m.i32(0);
         let in_heap = self.s.m.cmp(c, pred::SLT, entry, zero);
+        let mask = self.s.m.i32(0x0fff_ffff);
+        let clean = self.s.m.bin(c, Bin::And, entry, mask);
         let heap_view = self.s.m.i32(super::shader::heap_view_slot());
-        let slot = self.s.m.select(c, in_heap, heap_view, entry);
+        let slot = self.s.m.select(c, in_heap, heap_view, clean);
         // (The shift drops the flag: offsets are below 2^32 bytes.)
         let four = self.s.m.i32(4);
         let offset = self.s.m.bin(c, Bin::Shl, entry, four);
@@ -10082,8 +10148,8 @@ impl<'a> Lower<'a> {
     }
 
     /// Whether a descriptor `src` picks from is loaded through a root
-    /// parameter of type `Table` (`all`: every one of them).
-    fn through_tables(&self, src: &Source, all: bool) -> bool {
+    /// parameter of type `root` (`all`: every leaf of `src`).
+    fn through_root(&self, src: &Source, root: RootType, all: bool) -> bool {
         let mut leaves = Vec::new();
         fn walk<'s>(src: &'s Source, leaves: &mut Vec<&'s Source>) {
             match src {
@@ -10095,19 +10161,25 @@ impl<'a> Lower<'a> {
             }
         }
         walk(src, &mut leaves);
-        let tabled = |leaf: &&Source| match leaf {
+        let matches_root = |leaf: &&Source| match leaf {
             Source::Loaded { load, .. } | Source::Fetched { load, .. } => self
                 .scalar
                 .get(load)
                 .and_then(|a| self.x.native.layout.get(a.param))
-                .is_some_and(|p| p.root == RootType::Table),
+                .is_some_and(|p| p.root == root),
             _ => false,
         };
         if all {
-            !leaves.is_empty() && leaves.iter().all(tabled)
+            !leaves.is_empty() && leaves.iter().all(matches_root)
         } else {
-            leaves.iter().any(tabled)
+            leaves.iter().any(matches_root)
         }
+    }
+
+    /// Whether a descriptor `src` picks from is loaded through a root
+    /// parameter of type `Table` (`all`: every one of them).
+    fn through_tables(&self, src: &Source, all: bool) -> bool {
+        self.through_root(src, RootType::Table, all)
     }
 
     /// The constants of the constant view `src` names in a descriptor
@@ -10162,7 +10234,9 @@ impl<'a> Lower<'a> {
         let (in_heap, slot, offset) = self.in_heap(entry);
         let at = self.s.m.select(c, in_heap, offset, zero);
         self.s.bounded.insert(at);
-        let h = self.s.heap_handle(c, slot, false, per_lane, (11, 0));
+        // (`slot` is a list word's low 28 bits where it is not the heap view's:
+        // clamped to the null slot like every other list word, see `listed`.)
+        let h = self.heap_handle(c, slot, false, per_lane, (11, 0), false);
         if let Source::Loaded { load, first } = src {
             self.constants.insert((c, *load, *first), (h, at));
         }
@@ -10401,21 +10475,32 @@ impl<'a> Lower<'a> {
     }
 
     /// The bytes by which the raw view of the buffer descriptor `src` begins
-    /// before the console's view (`shader.rs` `SLOT_SHIFTS`), for a
-    /// descriptor from a table or the view heap: read from the host's table
-    /// by the heap slot the handle is made from, in the current block. None
-    /// for root views (their bias is [`Self::root_bias`]) and constant
-    /// descriptors.
+    /// before the console's view, for a descriptor from a table (`t252` bits
+    /// `28..29` or `BYTES_IN_HEAP` offset) or the view heap (`t253`
+    /// `SLOT_SHIFTS`), in the current block. None for root views (their bias
+    /// is [`Self::root_bias`]) and constant descriptors.
     fn view_shift(&mut self, src: &Source) -> Result<Option<V>, Why> {
+        Ok(self.view_shift_bounded(src, true)?.map(|(v, _)| v))
+    }
+
+    /// [`Self::view_shift`] together with a statically proven upper bound on
+    /// the shift in bytes. Pass `allow_in_heap = true` for raw SRVs
+    /// (`props == (11, 0)`) and `false` for raw UAVs (`props == (11 | 0x1000, 0)`),
+    /// where `BYTES_IN_HEAP` is never used and pure-table shifts are bounded by `<= 12`.
+    fn view_shift_bounded(
+        &mut self,
+        src: &Source,
+        allow_in_heap: bool,
+    ) -> Result<Option<(V, u32)>, Why> {
         let index = match src {
             Source::Built { .. } | Source::Constant(_) => return Ok(None),
             Source::Loaded { load, first } => {
-                let key = (self.cur, *load, *first);
+                let key = (self.cur, *load, *first, allow_in_heap);
                 if let Some(&v) = self.shifts.get(&key) {
                     return Ok(Some(v));
                 }
                 let index = self.heap_index(*load, *first, false)?;
-                let v = self.listed_shift(src, index);
+                let v = self.listed_shift_bounded(src, index, allow_in_heap);
                 self.shifts.insert(key, v);
                 return Ok(Some(v));
             }
@@ -10425,29 +10510,107 @@ impl<'a> Lower<'a> {
                 self.lane_heap_index(src, false)?
             }
         };
-        Ok(Some(self.listed_shift(src, index)))
+        Ok(Some(self.listed_shift_bounded(src, index, allow_in_heap)))
     }
 
-    /// [`Self::view_shift`] of `index`, the word of `src`: of a view read
-    /// through a table's list, the offset of its bytes in the heap view
-    /// where the word names them there ([`Self::in_heap`]), as the raw
-    /// handle of [`Self::listed`] is then the heap view's.
-    fn listed_shift(&mut self, src: &Source, index: V) -> V {
-        if !self.through_tables(src, false) {
-            return self.shift_at(index);
-        }
+    /// Decodes the 2-bit raw-view shift (`0, 4, 8, 12`) packed into bits
+    /// `28..29` of a non-`BYTES_IN_HEAP` `SLOT_TABLES` (`t252`) word:
+    /// `(entry >> 26) & 12`.
+    fn packed_shift(&mut self, index: V) -> V {
         let c = self.cur;
-        let (in_heap, _, offset) = self.in_heap(index);
-        // Clamp heap-view byte offset to `CONSTANTS_REACH` so `listed_shift`
-        // shares the same <= 0x7FFF_0000 range invariant as `table_constants`.
-        let reach = self.s.m.i32(super::shader::CONSTANTS_REACH as u32);
-        let offset = self
-            .s
-            .op(c, "binary.i32", Attr::ReadNone, self.s.t.i32, 40, &[offset, reach]);
-        let shift = self.shift_at(index);
-        let v = self.s.m.select(c, in_heap, offset, shift);
+        let k26 = self.s.m.i32(26);
+        let k12 = self.s.m.i32(12);
+        let shifted = self.s.m.bin(c, Bin::LShr, index, k26);
+        let v = self.s.m.bin(c, Bin::And, shifted, k12);
         self.s.shifts.insert(v);
         v
+    }
+
+    /// [`Self::view_shift_bounded`] of `index`, the word of `src`:
+    /// - When **all** leaves of `src` come from `RootType::Table`
+    ///   (`through_tables(src, true)`), decodes the 2-bit shift directly from
+    ///   `t252` bits `28..29` (`(entry >> 26) & 12`, zero `t253` load!). On
+    ///   raw SRVs (`allow_in_heap == true`), selects `entry << 4` clamped to
+    ///   `CONSTANTS_REACH` when bit 31 (`BYTES_IN_HEAP`) is set; on raw UAVs
+    ///   (`allow_in_heap == false`), returns `packed_shift` directly (`<= 12`).
+    /// - When `!through_tables(src, false)` (`ResourceHeap`), reads `t253`
+    ///   (`shift_at`, bounded `<= 12`).
+    /// - When mixed `Table` + `ResourceHeap`, reads `t253` with
+    ///   `index & 0xCFFF_FFFF` (clears bits `28..29` while preserving bit 31).
+    fn listed_shift_bounded(&mut self, src: &Source, index: V, allow_in_heap: bool) -> (V, u32) {
+        if !self.through_tables(src, false) {
+            return (self.shift_at(index), 12);
+        }
+        let all_tabled = self.through_tables(src, true);
+        let key = (self.cur, index, all_tabled, allow_in_heap);
+        if let Some(&v) = self.listed_shifts.get(&key) {
+            return v;
+        }
+        let c = self.cur;
+        let reach_u = super::shader::CONSTANTS_REACH as u32;
+        let res = if all_tabled {
+            if let Some((_, k)) = self.s.m.int_k(index) {
+                let w = k as u32;
+                if allow_in_heap && w & super::shader::BYTES_IN_HEAP != 0 {
+                    let off = w.wrapping_shl(4).min(reach_u);
+                    (self.s.m.i32(off), off)
+                } else {
+                    let s = (w >> 26) & 12;
+                    let v = self.s.m.i32(s);
+                    self.s.shifts.insert(v);
+                    (v, s)
+                }
+            } else if !allow_in_heap {
+                (self.packed_shift(index), 12)
+            } else {
+                let zero = self.s.m.i32(0);
+                let in_heap = self.s.m.cmp(c, pred::SLT, index, zero);
+                let four = self.s.m.i32(4);
+                let offset = self.s.m.bin(c, Bin::Shl, index, four);
+                // Clamp heap-view byte offset to `CONSTANTS_REACH` so it shares
+                // the same <= 0x7FFF_0000 range invariant as `table_constants`.
+                let reach = self.s.m.i32(reach_u);
+                let offset = self
+                    .s
+                    .op(c, "binary.i32", Attr::ReadNone, self.s.t.i32, 40, &[offset, reach]);
+                let packed = self.packed_shift(index);
+                let v = self.s.m.select(c, in_heap, offset, packed);
+                (v, reach_u)
+            }
+        } else if let Some((_, k)) = self.s.m.int_k(index) {
+            let w = k as u32;
+            if allow_in_heap && w & super::shader::BYTES_IN_HEAP != 0 {
+                let off = w.wrapping_shl(4).min(reach_u);
+                (self.s.m.i32(off), off)
+            } else {
+                let clean_k = self.s.m.i32(w & 0xcfff_ffff);
+                (self.shift_at(clean_k), 12)
+            }
+        } else {
+            let mask = self.s.m.i32(0xcfff_ffff);
+            let clean_idx = self.s.m.bin(c, Bin::And, index, mask);
+            let zero = self.s.m.i32(0);
+            let in_heap = self.s.m.cmp(c, pred::SLT, index, zero);
+            // Bit 31 (`BYTES_IN_HEAP` / `CONSTANTS_IN_HEAP`) is not a real view slot;
+            // pass `0` to `shift_at` so we never index `SLOT_STRIDES_COUNT - 1` (8 MiB
+            // into `t253`, which misses L1$ at tail).
+            let shift_idx = self.s.m.select(c, in_heap, zero, clean_idx);
+            let shift = self.shift_at(shift_idx);
+            if !allow_in_heap {
+                (shift, 12)
+            } else {
+                let four = self.s.m.i32(4);
+                let offset = self.s.m.bin(c, Bin::Shl, index, four);
+                let reach = self.s.m.i32(reach_u);
+                let offset = self
+                    .s
+                    .op(c, "binary.i32", Attr::ReadNone, self.s.t.i32, 40, &[offset, reach]);
+                let v = self.s.m.select(c, in_heap, offset, shift);
+                (v, reach_u)
+            }
+        };
+        self.listed_shifts.insert(key, res);
+        res
     }
 
     /// The dword of the host's table of view shifts at heap slot `index`
@@ -14849,10 +15012,10 @@ impl<'a> Lower<'a> {
         // no stride the code or the host knows, and stops below.)
         if (!typed || format.is_some())
             && index.is_none()
-            && let Some(shift) = self.view_shift(src)?
+            && let Some((shift, shift_max)) = self.view_shift_bounded(src, !uav)?
         {
             off = if narrow.is_none() && format.is_none() {
-                self.shifted_raw(off, shift, !self.through_tables(src, false))
+                self.shifted_raw(off, shift, shift_max <= 12)
             } else {
                 self.shifted(off, shift)
             };
@@ -14883,25 +15046,31 @@ impl<'a> Lower<'a> {
                 let mask = self.s.m.i8(1);
                 let align = self.s.m.i32(4);
                 let dword = |l: &mut Self, at: V| {
+                    let b = l.cur;
                     let r = l.s.op(
-                        c,
+                        b,
                         "rawBufferLoad.f32",
                         Attr::ReadOnly,
                         l.s.t.res_ret,
                         139,
                         &[h, at, iu, mask, align],
                     );
-                    let f = l.s.m.extract(c, r, 0);
+                    let f = l.s.m.extract(b, r, 0);
                     l.as_int(f)
                 };
                 let low = dword(self, aligned);
                 let mut x = self.s.m.bin(c, Bin::LShr, low, shift);
+                // Speculating the straddling second dword load unconditionally triggers
+                // OOB buffer faults on D3D12 when reading at the end of a 2-byte-unaligned
+                // allocation or descriptor edge; guard it dynamically.
                 if bits == 16 {
+                    let second = self.begin_guarded(Some(straddles));
                     let high = dword(self, next);
-                    let high = self.s.m.bin(c, Bin::Shl, high, k8);
-                    let high = self.s.m.select(c, straddles, high, zero);
-                    x = self.s.m.bin(c, Bin::Or, x, high);
+                    let high = self.s.m.bin(self.cur, Bin::Shl, high, k8);
+                    let high = self.end_guarded(second, &[(high, zero)])[0];
+                    x = self.s.m.bin(self.cur, Bin::Or, x, high);
                 }
+                let c = self.cur;
                 x = self.s.m.bin(c, Bin::And, x, ones);
                 if signed {
                     let up = self.s.m.i32(32 - bits);

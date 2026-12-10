@@ -118,28 +118,16 @@ PSOutput main(PSInput stage_input) {
     RawView cb = make_cbv(table_word(tbl_b, 1344u));
     Texture2D<float4> tex_b80 = heap_tex2d(table_word(tbl_b, 128u));
     Texture2DArray<float4> tex_a2a0 = heap_tex2darr(table_word(tbl_a, 672u));
-    RawView cb_b500 = make_cbv(table_word(tbl_b, 1280u));
     uint dither_layer = raw_load1(make_raw(table_word(tbl_a, 192u)), 1520u) & 31u;
 
     float4 cb_510 = cbv_f4(cb, 1296u);
     bool flag_514 = asuint(cb_510.y) != 0u;
-    float4 cb_500 = 0.0f;
-    bool mask_500 = false;
-    if (flag_514) {
-        cb_500 = cbv_f4(cb, 1280u);
-        mask_500 = asuint(cb_500.x) != 0u;
-    }
 
     float4 cb_310 = cbv_f4(cb, 784u);
-    float4 cb_0   = cbv_f4(cb, 0u);
     float4 cb_290 = cbv_f4(cb, 656u);
     float4 cb_2a0 = cbv_f4(cb, 672u);
     float4 cb_2b0 = cbv_f4(cb, 688u);
     float4 cb_2c0 = cbv_f4(cb, 704u);
-    bool   cb_410 = cbv_load1(cb, 1040u) != 0u;
-
-    float depth_sample = heap_tex2d(table_word(tbl_b, 1024u)).SampleLevel(s0, uv, 0.0f).x;
-    float lin_depth = cb_0.z / ((cb_0.w + 1.0f) - depth_sample);
 
     float3 main_tex = heap_tex2d(table_word(tbl_b, 1216u)).Sample(s1, uv).xyz;
     float4 overlay_tex = heap_tex2d(table_word(tbl_b, 320u)).SampleLevel(s2, uv, 0.0f);
@@ -205,48 +193,15 @@ PSOutput main(PSInput stage_input) {
     float exposure = asfloat(raw_load1(make_raw(table_word(tbl_a, 128u)), 0u));
     col *= exposure;
     float lum = mad(0.07209999859333038f, col.z, mad(0.21250000596046448f, col.x, 0.715399980545044f * col.y));
-    float lum_inv = 0.03999999910593033f / (0.03999999910593033f + lum);
-
-    // Adaptation factor
-    float2 ae = cb_410 ? heap_buf(table_word(tbl_b, 0u)).Load(0u).xy : cbv_f4(cb, 992u).zw;
-    float ae_x = saturate(ae.x);
-    float ae_y = saturate(ae.y);
-    float adap = tc0_z;
-    if ((asuint(ae_x) | asuint(ae_y)) != 0u) {
-        float4 c400 = 0.0f;
-        float4 c380 = 0.0f;
-        float  c390_x = 0.0f;
-        Texture1D<float4> tex_b1c0 = heap_tex1d(NULL_SLOT);
-        if (cb_410) {
-            c400 = cbv_f4(cb, 1024u);
-            if (asuint(c400.w) == 0u) {
-                tex_b1c0 = heap_tex1d(table_word(tbl_b, 448u));
-            }
-        } else {
-            c380 = cbv_f4(cb, 896u);
-            c390_x = cbv_f1(cb, 912u);
-        }
-
-        float3 tex_b100 = heap_tex2d(table_word(tbl_b, 256u)).Sample(s1, uv).xyz * exposure;
-        float3 cb_430 = cbv_f4(cb, 1072u).xyz;
-        float lum_b100 = mad(0.07209999859333038f, tex_b100.z, mad(0.21250000596046448f, tex_b100.x, 0.715399980545044f * tex_b100.y));
-        float lum_clamped = med3(lum_b100, cb_430.y, cb_430.z);
-
-        float4 c3f0 = cbv_f4(cb, 1008u);
-        float4 c420 = cbv_f4(cb, 1056u);
-
-        float v0 = adapt_shape(adapt_curve(lum_clamped, cb_410, c400, c380, c390_x, c3f0, tex_b1c0), c420);
-        float a0 = mad(ae_x, v0 - tc1, tc1);
-
-        float v1 = adapt_shape(adapt_curve(lum, cb_410, c400, c380, c390_x, c3f0, tex_b1c0), c420);
-        adap = exp2(mad(ae_y, v1 - a0, a0));
-    }
 
     if (has_608w) {
         col = mad(mad(cb_608.xyz, col, -col), falloff_w, col);
     }
 
-    // Tonemap + 3D LUT (flag_514) or analytical filmic curve
+    uint2 upos = uint2(stage_input.pos.xy) & 63u;
+    float d_raw = 0.0f;
+
+    // Tonemap + 3D LUT (flag_514) or analytical filmic curve (adap sunk here)
     float3 col_tm;
     if (flag_514) {
         float4 cb_3c0 = cbv_f4(cb, 960u);
@@ -269,13 +224,15 @@ PSOutput main(PSInput stage_input) {
             scale_3c0 = exp2(mad(slope, t_pos, mad(cb_3c0.w, sum_log - m, -2.473931074142456f - sum_log)));
         }
 
-        int2 ipos = int2(stage_input.pos.xy) & 63;
         float2 cb_40 = cbv_f4(cb, 64u).xy;
         float3 cb_520_xyz = cbv_f4(cb, 1312u).xyz;
-        float2 cb_b520_40 = asfloat(cbv_load4(make_cbv(table_word(tbl_b, 1312u)), 64u).xy);
-        float d0 = mad(tex_a2a0.Load(int4(ipos.x, ipos.y, dither_layer, 0)).x, 2.0f, -1.0f);
-        float d1 = mad(tex_a2a0.Load(int4(ipos.y, ipos.x, dither_layer, 0)).x, 2.0f, -1.0f);
-        float2 uv_b4e0 = mad(cb_b520_40 * cb_40.y, float2(d0, d1), uv);
+        d_raw = mad(tex_a2a0.Load(int4(upos.x, upos.y, dither_layer, 0)).x, 2.0f, -1.0f);
+        float2 uv_b4e0 = uv;
+        if (asuint(cb_40.y) != 0u) {
+            float2 cb_b520_40 = asfloat(cbv_load4(make_cbv(table_word(tbl_b, 1312u)), 64u).xy);
+            float d1 = mad(tex_a2a0.Load(int4(upos.y, upos.x, dither_layer, 0)).x, 2.0f, -1.0f);
+            uv_b4e0 = mad(cb_b520_40 * cb_40.y, float2(d_raw, d1), uv);
+        }
         float3 tex_b4e0 = heap_tex2d(table_word(tbl_b, 1248u)).Sample(s2, uv_b4e0).xyz * exposure;
         float3 c = max_zero3(mad(cb_40.x, tex_b4e0, scale_3c0 * col) * tc0_z);
 
@@ -283,7 +240,8 @@ PSOutput main(PSInput stage_input) {
             c = cb_520_xyz.x * exp2(cb_510.w * log2(c / cb_520_xyz.x));
         }
 
-        if (mask_500) {
+        float4 cb_500 = cbv_f4(cb, 1280u);
+        if (asuint(cb_500.x) != 0u) {
             float4 cb_530 = cbv_f4(cb, 1328u);
             float2 cb_540 = cbv_f4(cb, 1344u).xy;
             Texture1D<float4> tex_b2c0 = heap_tex1d(table_word(tbl_b, 704u));
@@ -297,6 +255,10 @@ PSOutput main(PSInput stage_input) {
 
         RawView raw_b60 = make_raw(table_word(tbl_b, 96u));
         if (asint(raw_load1(raw_b60, 0u)) >= 1) {
+            float4 cb_0 = cbv_f4(cb, 0u);
+            float depth_sample = heap_tex2d(table_word(tbl_b, 1024u)).SampleLevel(s0, uv, 0.0f).x;
+            float lin_depth = cb_0.z / ((cb_0.w + 1.0f) - depth_sample);
+
             float3 uv1 = mad(0.9696969985961914f, lut0, 0.01515151560306549f);
             float3 lut1 = heap_tex3d(table_word(tbl_b, 768u)).SampleLevel(s1, uv1, 0.0f).xyz;
             float4 b60_10 = asfloat(raw_load4(raw_b60, 16u));
@@ -327,6 +289,41 @@ PSOutput main(PSInput stage_input) {
         );
         col_tm = heap_tex3d(table_word(tbl_b, 992u)).SampleLevel(s1, uv3, 0.0f).xyz;
     } else {
+        bool   cb_410 = cbv_load1(cb, 1040u) != 0u;
+        float2 ae = cb_410 ? heap_buf(table_word(tbl_b, 0u)).Load(0u).xy : cbv_f4(cb, 992u).zw;
+        float ae_x = saturate(ae.x);
+        float ae_y = saturate(ae.y);
+        float adap = tc0_z;
+        if ((asuint(ae_x) | asuint(ae_y)) != 0u) {
+            float4 c400 = 0.0f;
+            float4 c380 = 0.0f;
+            float  c390_x = 0.0f;
+            Texture1D<float4> tex_b1c0 = heap_tex1d(NULL_SLOT);
+            if (cb_410) {
+                c400 = cbv_f4(cb, 1024u);
+                if (asuint(c400.w) == 0u) {
+                    tex_b1c0 = heap_tex1d(table_word(tbl_b, 448u));
+                }
+            } else {
+                c380 = cbv_f4(cb, 896u);
+                c390_x = cbv_f1(cb, 912u);
+            }
+
+            float3 tex_b100 = heap_tex2d(table_word(tbl_b, 256u)).Sample(s1, uv).xyz * exposure;
+            float3 cb_430 = cbv_f4(cb, 1072u).xyz;
+            float lum_b100 = mad(0.07209999859333038f, tex_b100.z, mad(0.21250000596046448f, tex_b100.x, 0.715399980545044f * tex_b100.y));
+            float lum_clamped = med3(lum_b100, cb_430.y, cb_430.z);
+
+            float4 c3f0 = cbv_f4(cb, 1008u);
+            float4 c420 = cbv_f4(cb, 1056u);
+
+            float v0 = adapt_shape(adapt_curve(lum_clamped, cb_410, c400, c380, c390_x, c3f0, tex_b1c0), c420);
+            float a0 = mad(ae_x, v0 - tc1, tc1);
+
+            float v1 = adapt_shape(adapt_curve(lum, cb_410, c400, c380, c390_x, c3f0, tex_b1c0), c420);
+            adap = exp2(mad(ae_y, v1 - a0, a0));
+        }
+
         Buffer<float4> buf_b20 = heap_buf(table_word(tbl_b, 32u));
         float3 tm0 = buf_b20.Load(0).xyz;
         float4 tm1 = buf_b20.Load(1);
@@ -334,6 +331,7 @@ PSOutput main(PSInput stage_input) {
         float3 num = mad(mad(c, tm0.x, tm1.x), c, tm1.y);
         float3 den = mad(mad(c, tm0.x, tm0.y), c, tm1.z);
         col_tm = saturate(mad(num, 1.0f / den, -tm1.w) * tm0.z);
+        d_raw = mad(tex_a2a0.Load(int4(upos.x, upos.y, dither_layer, 0)).x, 2.0f, -1.0f);
     }
 
     float4 cb_220 = cbv_f4(cb, 544u);
@@ -353,6 +351,7 @@ PSOutput main(PSInput stage_input) {
         col_tm = hdr_out ? ((cb_240.z * blended) / max(9.999999974752427e-07f, 1.0f - blended)) : blended;
     }
 
+    RawView cb_b500 = make_cbv(table_word(tbl_b, 1280u));
     if (!flag_514) {
         float  b500_20w = asfloat(cbv_load4(cb_b500, 32u).w);
         float3 b500_30  = asfloat(cbv_load4(cb_b500, 48u).xyz);
@@ -375,6 +374,7 @@ PSOutput main(PSInput stage_input) {
     float m_y = max_zero(c1.y);
     float m_z = max_zero(c1.z);
     float factor = mad(mad(m_z + m_y, 1.0f / max(0.009999999776482582f, c1.x), 1.0f), 1.3300000429153442f, -1.6799999475479126f) * m_y;
+    float lum_inv = 0.03999999910593033f / (0.03999999910593033f + lum);
     float lum_w = saturate(mad(lum_inv, cb_460.x, cb_460.y));
     float3 c_adj = mad(mad(cb_450.w * factor, cb_450.xyz, -col_tm), lum_w, col_tm);
 
@@ -388,10 +388,8 @@ PSOutput main(PSInput stage_input) {
         c_adj = mad(cb_480.w, tex_b420 - c_adj, c_adj);
     }
 
-    uint2 upos = uint2(stage_input.pos.xy) & 63u;
     bool flag_b500 = cbv_load4(cb_b500, 0u).w == 0u;
     float3 cb_180 = cbv_f4(cb, 384u).xyz;
-    float d_raw = mad(tex_a2a0.Load(int4(upos.x, upos.y, dither_layer, 0)).x, 2.0f, -1.0f);
     float alpha = mad(0.07209999859333038f, c_adj.z, mad(0.21250000596046448f, c_adj.x, 0.715399980545044f * c_adj.y));
 
     PSOutput stage_output;
