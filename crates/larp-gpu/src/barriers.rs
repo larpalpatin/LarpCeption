@@ -824,6 +824,36 @@ pub(crate) fn read(count: u32, groups: *const u8, read: &mut Read) {
     }
 }
 
+const BARRIER_FLAG_DISCARD: u32 = 1;
+
+/// Queue-specific UAV / COMMON enhanced-barrier layout values that may touch a
+/// depth texture's colour twin alongside generic `UNORDERED_ACCESS` / `COMMON`.
+fn layout_touches_twin(layout: u32) -> bool {
+    matches!(layout, LAYOUT_COMMON | LAYOUT_UNORDERED_ACCESS | 18 | 20 | 24 | 26)
+}
+
+/// Pure decision helper for a depth-twin texture barrier: returns
+/// `(emit_global, twin_copy)` where `twin_copy` is `Some(true)` for `twin_in`
+/// (`depth -> twin`), `Some(false)` for `twin_out` (`twin -> depth`), or `None`.
+fn twin_barrier_actions(from: u32, to: u32, flags: u32) -> (bool, Option<bool>) {
+    let emit_global = layout_touches_twin(from) || layout_touches_twin(to);
+    let discarded = (flags & BARRIER_FLAG_DISCARD) != 0;
+    let copy = if to == LAYOUT_UNORDERED_ACCESS
+        && !discarded
+        && !matches!(from, LAYOUT_UNORDERED_ACCESS | LAYOUT_UNDEFINED)
+    {
+        Some(true)
+    } else if from == LAYOUT_UNORDERED_ACCESS
+        && !discarded
+        && !matches!(to, LAYOUT_UNORDERED_ACCESS | LAYOUT_UNDEFINED)
+    {
+        Some(false)
+    } else {
+        None
+    };
+    (emit_global, copy)
+}
+
 impl Read {
     /// The kept entries that order execute-indirect after them also order
     /// the clamp's read of the record, a compute shader's (`crate::indirect`)
@@ -983,16 +1013,16 @@ impl Read {
             }
         };
         if let Some(twin) = twin {
-            // The shaders' unordered access is the twin's, a texture the
-            // entry does not name: its sync and access also as a global
-            // barrier, which orders the twin's writes and reads as the
-            // entry orders the depth texture's.
-            self.take(Global { sync: r.sync, access: r.access });
             let [from, to] = r.layout;
-            if to == LAYOUT_UNORDERED_ACCESS && !matches!(from, LAYOUT_UNORDERED_ACCESS | LAYOUT_UNDEFINED) {
-                self.twins.push((true, at, twin, r.sub));
-            } else if from == LAYOUT_UNORDERED_ACCESS && !matches!(to, LAYOUT_UNORDERED_ACCESS | LAYOUT_UNDEFINED) {
-                self.twins.push((false, at, twin, r.sub));
+            let (emit_global, copy) = twin_barrier_actions(from, to, r.flags);
+            if emit_global {
+                // The shaders' unordered access is the twin's, a texture the
+                // entry does not name: its sync and access also as a global
+                // barrier when entering, leaving, or staying in a twin layout.
+                self.take(Global { sync: r.sync, access: r.access });
+            }
+            if let Some(into_twin) = copy {
+                self.twins.push((into_twin, at, twin, r.sub));
             }
         }
         self.textures.push(Texture {
@@ -2019,5 +2049,29 @@ mod tests {
         assert!(holds(copy_layout, ACCESS_COPY_SOURCE));
 
         assert_eq!(resolve_subresource_layout(shape, LAYOUT_COMMON, entries, 12), None);
+    }
+
+    #[test]
+    fn twin_barrier_actions_gates_global_and_discard() {
+        assert_eq!(twin_barrier_actions(LAYOUT_DEPTH_STENCIL_WRITE, LAYOUT_SHADER_RESOURCE, 0), (false, None));
+        assert_eq!(twin_barrier_actions(LAYOUT_SHADER_RESOURCE, LAYOUT_DEPTH_STENCIL_WRITE, 0), (false, None));
+        assert_eq!(twin_barrier_actions(LAYOUT_DEPTH_STENCIL_WRITE, LAYOUT_DEPTH_STENCIL_READ, 0), (false, None));
+
+        assert_eq!(twin_barrier_actions(LAYOUT_DEPTH_STENCIL_WRITE, LAYOUT_UNORDERED_ACCESS, 0), (true, Some(true)));
+        assert_eq!(
+            twin_barrier_actions(LAYOUT_DEPTH_STENCIL_WRITE, LAYOUT_UNORDERED_ACCESS, BARRIER_FLAG_DISCARD),
+            (true, None)
+        );
+        assert_eq!(twin_barrier_actions(LAYOUT_UNDEFINED, LAYOUT_UNORDERED_ACCESS, 0), (true, None));
+
+        assert_eq!(twin_barrier_actions(LAYOUT_UNORDERED_ACCESS, LAYOUT_DEPTH_STENCIL_WRITE, 0), (true, Some(false)));
+        assert_eq!(
+            twin_barrier_actions(LAYOUT_UNORDERED_ACCESS, LAYOUT_DEPTH_STENCIL_WRITE, BARRIER_FLAG_DISCARD),
+            (true, None)
+        );
+        assert_eq!(twin_barrier_actions(LAYOUT_UNORDERED_ACCESS, LAYOUT_UNDEFINED, 0), (true, None));
+
+        assert_eq!(twin_barrier_actions(LAYOUT_UNORDERED_ACCESS, LAYOUT_UNORDERED_ACCESS, 0), (true, None));
+        assert_eq!(twin_barrier_actions(20, LAYOUT_SHADER_RESOURCE, 0), (true, None));
     }
 }
