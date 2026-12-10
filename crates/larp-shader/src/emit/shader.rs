@@ -477,12 +477,23 @@ impl Shader {
     pub fn pair_lanes(&mut self, mode: u32) -> Result<(), &'static str> {
         let threads = self.threads.map(|t| t.iter().product::<u32>());
         let group = match (threads, self.wave_size, self.mesh) {
-            (Some(g), Some(64), None) if g % 64 == 0 && self.lds_dwords == 0 && self.lds.is_none() => g,
-            _ => return Err("lane pairs: not a compute program of whole 64-lane waves without group memory"),
+            (Some(g), Some(64), None) if g % 64 == 0 => g,
+            _ => return Err("lane pairs: not a compute program of whole 64-lane waves"),
         };
         let counter = if group > 64 {
-            self.lds_dwords = 1;
-            Some((self.lds(), 0, mode))
+            if self.lds_dwords >= 8192 {
+                return Err("lane pairs: group shared memory full");
+            }
+            let (lds, slot) = if self.lds.is_some() {
+                let arr = self.m.array(1, self.t.i32);
+                self.lds_dwords += 1;
+                (self.m.global("pairs", arr, 3), 0)
+            } else {
+                let slot = self.lds_dwords;
+                self.lds_dwords += 1;
+                (self.lds(), slot)
+            };
+            Some((lds, slot, mode))
         } else {
             None
         };

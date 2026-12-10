@@ -60,7 +60,10 @@ const LEAVES: Why = "lane pairs: a lane leaving the program inside a per-lane br
 const ENTERED: Why = "lane pairs: a per-lane branch entered from elsewhere";
 const JOINED: Why = "lane pairs: a per-lane branch joining other paths";
 const LOOPS: Why = "lane pairs: a per-lane loop";
-const MEMORY: Why = "lane pairs: thread-group memory";
+const MEMORY: Why = "lane pairs: stack or non-shared memory write";
+const BARRIER_IN_REGION: Why = "lane pairs: a barrier inside a per-lane branch";
+const SHARED_IN_REGION: Why = "lane pairs: shared memory read and written, or written twice, inside a per-lane branch";
+const GROUP_SHARED: u32 = 3;
 const BALLOT_USE: Why = "lane pairs: a ballot read other than by its dwords";
 const REDUCTION: Why = "lane pairs: a wave reduction the pairing does not combine";
 const MALFORMED: Why = "lane pairs: the paired module is not well formed";
@@ -222,7 +225,7 @@ impl Module {
                             || joined && k < self.blocks[b].phis.len()
                             || match (self.dx_code(i), &inst.op) {
                                 (Some(WAVE_LANE_INDEX | FLAT_THREAD_ID | WAVE_PREFIX_OP), _) => true,
-                                (Some(WAVE_ANY | WAVE_ALL | WAVE_BALLOT | WAVE_READ_FIRST | WAVE_ACTIVE_OP | WAVE_ACTIVE_BIT), _) => {
+                                (Some(BARRIER | WAVE_ANY | WAVE_ALL | WAVE_BALLOT | WAVE_READ_FIRST | WAVE_ACTIVE_OP | WAVE_ACTIVE_BIT), _) => {
                                     false
                                 }
                                 (Some(WAVE_READ_AT), Op::Call(_, args)) => args.get(2).is_some_and(|&l| is_var(l)),
@@ -294,9 +297,6 @@ impl Module {
         for &b in &rpo {
             for &i in self.blocks[b].phis.iter().chain(&self.blocks[b].body) {
                 let inst = &self.insts[i as usize];
-                if matches!(inst.op, Op::Store(..) | Op::AtomicRmw(..) | Op::CmpXchg(..)) {
-                    return Err(MEMORY);
-                }
                 let Some(code) = self.dx_code(i) else { continue };
                 // (whatever else asks which lanes run it)
                 if let Op::Call(f, _) = &inst.op
@@ -306,7 +306,8 @@ impl Module {
                     return Err(NOT_KNOWN);
                 }
                 match code {
-                    BARRIER => return Err(MEMORY),
+                    BARRIER if head[b].is_some() => return Err(BARRIER_IN_REGION),
+                    BARRIER => {}
                     THREAD_ID | THREAD_ID_IN_GROUP | WAVE_IS_FIRST_LANE | WAVE_LANE_COUNT | WAVE_ALL_EQUAL | QUAD_READ_AT
                     | QUAD_OP | WAVE_ALL_BIT_COUNT | WAVE_PREFIX_BIT_COUNT => return Err(NOT_KNOWN),
                     WAVE_ANY | WAVE_ALL | WAVE_BALLOT | WAVE_READ_AT | WAVE_READ_FIRST | WAVE_ACTIVE_OP | WAVE_ACTIVE_BIT
@@ -357,6 +358,7 @@ impl Module {
                 }
             }
         }
+        self.memory_checked(&rpo, &head)?;
 
         // The thread's two lanes and their console thread indices, at the top of the entry
         // block.
@@ -467,11 +469,137 @@ impl Module {
     /// Whether instruction `i` does something beyond giving its value (a store, an atomic, a
     /// call that writes): every lane then does it for itself.
     fn effect(&self, i: u32) -> bool {
+        if self.dx_code(i) == Some(BARRIER) {
+            return false;
+        }
         match &self.insts[i as usize].op {
             Op::Store(..) | Op::AtomicRmw(..) | Op::CmpXchg(..) => true,
             Op::Call(f, _) => super::opt::effect(&self.funcs[*f as usize]) == super::opt::Effect::Writes,
             _ => false,
         }
+    }
+
+    /// Checks memory accesses through pointers across `rpo` (`ravana` LDS-capable lane pairing):
+    /// allows `GROUP_SHARED` (addrspace 3) reads/writes/atomics outside per-lane regions, and
+    /// inside per-lane regions allows reads-only, single-write, disjoint constant-place writes,
+    /// or commutative no-live-reader atomic updates.
+    fn memory_checked(&self, rpo: &[usize], head: &[Option<usize>]) -> Result<(), Why> {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Access {
+            Read,
+            Write,
+            Update,
+            Both,
+        }
+        type Place = (V, Vec<i64>);
+        #[derive(Default)]
+        struct Tally {
+            reads: usize,
+            writes: Vec<Option<Place>>,
+            updates: usize,
+        }
+        impl Tally {
+            fn add(&mut self, access: Access, place: Option<Place>) {
+                match access {
+                    Access::Read => self.reads += 1,
+                    Access::Write => self.writes.push(place),
+                    Access::Update => self.updates += 1,
+                    Access::Both => {
+                        self.reads += 1;
+                        self.writes.push(place);
+                    }
+                }
+            }
+            fn in_order(&self) -> bool {
+                match (self.reads, self.writes.len(), self.updates) {
+                    (_, 0, 0) | (0, 1, 0) | (0, 0, _) => true,
+                    (0, _, 0) => {
+                        let mut taken = std::collections::BTreeSet::new();
+                        self.writes
+                            .iter()
+                            .all(|p| p.as_ref().is_some_and(|place| taken.insert(place)))
+                    }
+                    _ => false,
+                }
+            }
+        }
+
+        // Backward liveness to find instruction results read by live ops or terminators.
+        let mut live = vec![false; self.insts.len()];
+        let mut work = Vec::new();
+        let mut read = HashSet::new();
+        for &b in rpo {
+            for &i in &self.blocks[b].body {
+                if self.effect(i) || self.dx_code(i) == Some(BARRIER) {
+                    if !live[i as usize] {
+                        live[i as usize] = true;
+                        work.push(i);
+                    }
+                }
+            }
+            if let Some(Term::CondBr(V::Inst(c), ..)) = self.blocks[b].term {
+                read.insert(c);
+                if !live[c as usize] {
+                    live[c as usize] = true;
+                    work.push(c);
+                }
+            }
+        }
+        while let Some(i) = work.pop() {
+            for_each_operand(&self.insts[i as usize].op, |v| {
+                if let V::Inst(op) = v {
+                    read.insert(op);
+                    if !live[op as usize] {
+                        live[op as usize] = true;
+                        work.push(op);
+                    }
+                }
+            });
+        }
+
+        let place_of = |ptr: V| -> Option<Place> {
+            let V::Inst(at) = ptr else { return None };
+            let Op::Gep(_, base, indices) = &self.insts[at as usize].op else {
+                return None;
+            };
+            let idxs = indices
+                .iter()
+                .map(|&idx| self.int_value(idx))
+                .collect::<Option<Vec<_>>>()?;
+            Some((*base, idxs))
+        };
+
+        let mut tallies: HashMap<usize, Tally> = HashMap::new();
+        for &b in rpo {
+            for &i in &self.blocks[b].body {
+                let (ptr, access) = match self.insts[i as usize].op {
+                    Op::Load(p) => (p, Access::Read),
+                    Op::Store(p, _) => (p, Access::Write),
+                    Op::AtomicRmw(kind, p, _) if kind != Rmw::Xchg && !read.contains(&i) => {
+                        (p, Access::Update)
+                    }
+                    Op::AtomicRmw(_, p, _) | Op::CmpXchg(p, ..) => (p, Access::Both),
+                    _ => continue,
+                };
+                let shared = matches!(
+                    self.types[self.type_of(ptr).0 as usize],
+                    TypeDef::Ptr(_, GROUP_SHARED)
+                );
+                if !shared {
+                    if access != Access::Read {
+                        return Err(MEMORY);
+                    }
+                    continue;
+                }
+                if let Some(opener) = head[b] {
+                    tallies.entry(opener).or_default().add(access, place_of(ptr));
+                }
+            }
+        }
+        if tallies.values().any(|t| !t.in_order()) {
+            return Err(SHARED_IN_REGION);
+        }
+        Ok(())
     }
 
     /// Whether every value read is defined where it is read (in a block dominating the
@@ -677,6 +805,10 @@ impl Pairing<'_> {
         let code = self.m.dx_code(i);
         if let (Some(WAVE_LANE_INDEX | FLAT_THREAD_ID), _) = (code, &inst.op) {
             return Ok(()); // named before (`map`)
+        }
+        if code == Some(BARRIER) {
+            out.push(i);
+            return Ok(());
         }
         if let Op::Extract(V::Inst(agg), k) = inst.op
             && let Some(&halves) = self.ballots.get(&agg)

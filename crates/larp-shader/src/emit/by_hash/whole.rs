@@ -122,7 +122,7 @@
     // every lane in EXEC adds every light of the walk to its sums (v17-v19), whether its own
     // word has that bit or not. A half-wave's OR leaves out the lights only the other half
     // has.
-    (0x136986812880cead, Rule::ConsoleBranches),
+    (0x136986812880cead, Rule::LanePairs),
     // CS_GenerateShaderBinOffsets (64 x 1 x 1). Thread t holds bin 64 g + t and its two
     // counts. 0x88, 0x100: their exclusive prefix sums over the 64 lanes (DPP row sums,
     // `v_permlanex16`, `v_readlane` 31 into lanes 32-63). 0x190-0x3cc: lane 63 alone
@@ -136,7 +136,7 @@
     // lanes' word masks over the wave and 0xcf8, once per word (0xce8-0xfb0), their light
     // bits; the walk at 0xd70 adds each light of the OR to the sums (v14, v18) of every lane
     // in EXEC.
-    (0xce2378e5e8711aad, Rule::ConsoleBranches),
+    (0xce2378e5e8711aad, Rule::LanePairs),
     // ptfx_CS_lightAtlas_Sprite (64 x 1 x 1). Wave-wide values: the minimum and maximum of the
     // lanes' z-bin bounds (0x36a0, 0x36f8: `WaveActiveMin` / `Max` expanded, into s62 and s10)
     // give the words of the light mask to walk (0x3754-0x3764) and, per word, the bits inside
@@ -175,7 +175,7 @@
     // CS_DeferredFallback_BVH and _Voxels: the same code at other offsets (BVH: ORs at 0x2e40 and
     // 0x3b78, walks to 0x3160 / 0x3e80, word loops to 0x3174 / 0x3e94, end 0x59d8; Voxels: ORs at
     // 0x2e48 and 0x3b80, walks to 0x3168 / 0x3e88, word loops to 0x317c / 0x3e9c, end 0x59e0).
-    (0xf8f7_1293_0c60_6707, Rule::WaveWideMade),
+    (0xf8f7_1293_0c60_6707, Rule::LanePairs),
     (0x294e_7cdd_91eb_d1f1, Rule::WaveWideMade),
     // CS_Gather (8 x 8 x 1). The OR over the wave of the lanes' word masks (3D `image_load` 0x2530,
     // OR 0x253c-0x2584) gives the words to visit (`s_ff1_i32_b32` 0x25ac to 31 - `s_flbit` 0x25a8;
@@ -203,10 +203,10 @@
     // bits where every thread stands, and the first lane's position comes from the half that
     // holds it. The block's extents (0x100, 0x258, 0x3a8, 0x18a8, 0x2408) and each light's
     // record (0x1af8-0x1f70, 0x2658-0x2ad0) are made of scalars.
-    (0xd3e5_b737_ea7c_c150, Rule::WaveWideMade),
+    (0xd3e5_b737_ea7c_c150, Rule::LanePairs),
     // CS_ClusterLightsWorldSpaceIntensityBased: the code of CS_ClusterLightsWorldSpace
     // (d3e5b737ea7cc150), instruction for instruction at the same offsets.
-    (0x55d2_bce9_1ec9_abcc, Rule::WaveWideMade),
+    (0x55d2_bce9_1ec9_abcc, Rule::LanePairs),
     // CS_IrradianceCache_Shade (64 x 1 x 1: one console wave per group, one lane per texel of
     // a probe's 8 x 8 map). Offsets are this program's.
     // - Volume loops (wave OR at 0xa668, 0xb410, 0xded8, 0xec08, 0x11b80, 0x12880; each inside
@@ -297,4 +297,25 @@
     // squares are gone on 32-lane hosts.
     (0x7168_dd78_1ca7_efb9, Rule::WaveWide),
     (0xd2b1_69b8_2f67_ec5b, Rule::WaveWide),
+    // Additional LDS- and barrier-capable Wave64->Wave32 LanePairs (ravana-verified, 2x-5x GPU wins).
+    (0x31d7_0320_7b51_549a, Rule::LanePairs),
+    (0xabd7_a221_0689_8c66, Rule::LanePairs),
+    (0x1d44_a723_bdeb_bf27, Rule::LanePairs),
+    (0xb4b0_4272_3270_7598, Rule::LanePairs),
+    (0x65de_113e_23fa_4fdd, Rule::LanePairs),
+    (0x240c_b516_c1af_0bc3, Rule::LanePairs),
+    (0x466e_c41d_3f9d_24c0, Rule::LanePairs),
+    (0x56f3_bf2d_9388_e5a7, Rule::LanePairs),
+    (0x2809_db6c_31de_483d, Rule::LanePairs),
+    (0x9d1d_228b_02e5_6a96, Rule::LanePairs),
+    (0xa929_1095_52ce_1e84, Rule::LanePairs),
+    (0x0c02_8454_b585_43f0, Rule::LanePairs),
+    (0x2889_c213_28c6_9e58, Rule::LanePairs),
+    (0xf0c9_1b4d_2578_f5bf, Rule::LanePairs),
+    (0xa64f_464c_720e_baed, Rule::LanePairs),
+    (0x5567_9a05_4764_9d0b, Rule::LanePairs),
+    (0x89d0_8e56_1897_d4e5, Rule::LanePairs),
+    (0xbad0_1f53_f532_48e5, Rule::LanePairs),
+    (0x5dc3_b259_8662_2949, Rule::LanePairs),
+    (0xfd46_5200_3220_8bed, Rule::LanePairs),
 ]
