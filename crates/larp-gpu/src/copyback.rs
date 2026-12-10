@@ -255,11 +255,24 @@ pub(crate) fn behind(
         from.extend(back);
     }
     let list = last.record_behind(|list| {
-        // The textures are live (the runs and the work hold them).
-        crate::barriers::record_textures(list, &to);
-        buffers::record(list, &kept);
-        crate::barriers::record_textures(list, &from);
-        readbacks::record(list, &buffer_copies);
+        // Fuse pre-copy texture + buffer barriers into one Barrier call (and
+        // post-copy barriers into one) on `ID3D12GraphicsCommandList7`.
+        if let Ok(list7) = windows::core::Interface::cast::<
+            windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList7,
+        >(list)
+        {
+            let buf_before = readbacks::before_barriers(&buffer_copies);
+            let buf_after = readbacks::after_barriers(&buffer_copies);
+            crate::barriers::record_buffers_and_textures(&list7, &buf_before, &to);
+            buffers::record(list, &kept);
+            readbacks::record_copies_only(list, &buffer_copies);
+            crate::barriers::record_buffers_and_textures(&list7, &buf_after, &from);
+        } else {
+            crate::barriers::record_textures(list, &to);
+            buffers::record(list, &kept);
+            crate::barriers::record_textures(list, &from);
+            readbacks::record(list, &buffer_copies);
+        }
     });
     let Some(list) = list else {
         buffers::not_recorded(&kept);

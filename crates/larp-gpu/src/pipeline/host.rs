@@ -1697,7 +1697,9 @@ fn root_signature(
         let blob = blob.ok_or_else(windows::core::Error::empty)?;
         let bytes =
             std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize());
-        (device.CreateRootSignature(0, bytes)?, Arc::<[u8]>::from(bytes))
+        // The run's one object for it, made in the same order in every run
+        // (`super::roots`: the driver's shader cache has a pipeline by them).
+        (super::roots::get(device, bytes)?, Arc::<[u8]>::from(bytes))
     };
     let mut cache = ROOT_CACHE.write().unwrap_or_else(|e| e.into_inner());
     let entry = cache

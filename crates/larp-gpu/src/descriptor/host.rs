@@ -3916,12 +3916,8 @@ fn make_into(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE, sink: KeepSink<'_>) -
                 }
             }
             let mut desc = desc.as_ref().map(uav_desc);
-            let twin = crate::resource::twin_resource(resource)
-                .and_then(|twin| Some((twin, twin_uav(twin, desc.as_ref())?)))
-                .or_else(|| {
-                    let twin = crate::resource::twin_plane_resource(resource)?;
-                    Some((twin, twin_uav(twin, desc.as_ref())?))
-                });
+            let twin = crate::resource::twin_resource_if(resource, |twin| twin_uav(twin, desc.as_ref()))
+                .or_else(|| crate::resource::twin_plane_resource_if(resource, |twin| twin_uav(twin, desc.as_ref())));
             let texture = match twin {
                 Some((twin, view)) => {
                     desc = Some(view);

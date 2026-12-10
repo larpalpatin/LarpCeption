@@ -117,7 +117,7 @@ pub(crate) const ACCESS_COPY_DEST: u32 = 0x400;
 pub(crate) const ACCESS_COPY_SOURCE: u32 = 0x800;
 const ACCESS_RESOLVE_DEST: u32 = 0x1000;
 const ACCESS_RESOLVE_SOURCE: u32 = 0x2000;
-const ACCESS_NO_ACCESS: u32 = 0x8000_0000;
+pub(crate) const ACCESS_NO_ACCESS: u32 = 0x8000_0000;
 // D3D12_BARRIER_LAYOUT values; 31 is the console's for a back buffer handed
 // to the display.
 pub(crate) const LAYOUT_UNDEFINED: u32 = u32::MAX;
@@ -134,6 +134,8 @@ const LAYOUT_RESOLVE_SOURCE: u32 = 9;
 const LAYOUT_RESOLVE_DEST: u32 = 10;
 const LAYOUT_SHADING_RATE_SOURCE: u32 = 11;
 const LAYOUT_DIRECT_GENERIC_READ: u32 = 19;
+const LAYOUT_DIRECT_SHADER_RESOURCE: u32 = 21;
+const LAYOUT_DIRECT_COPY_SOURCE: u32 = 22;
 const LAYOUT_DISPLAYED: u32 = 31;
 
 /// The sync bits the title's sync mapping gives (`gctx_state_code_to_barrier_sync`
@@ -206,12 +208,18 @@ const _: () = assert!(size_of::<Buffer>() == size_of::<BufferRecord>());
 /// D3D12 Enhanced Barriers requires for buffer barriers).
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Buffer {
+pub(crate) struct Buffer {
     sync: [u32; 2],
     access: [u32; 2],
     resource: *mut core::ffi::c_void,
     offset: u64,
     size: u64,
+}
+
+impl Buffer {
+    pub(crate) fn whole(sync: [u32; 2], access: [u32; 2], resource: &ID3D12Resource) -> Self {
+        Self { sync, access, resource: resource.as_raw(), offset: 0, size: u64::MAX }
+    }
 }
 const _: () = assert!(size_of::<TextureRecord>() == 64);
 const _: () = assert!(size_of::<Global>() == size_of::<D3D12_GLOBAL_BARRIER>());
@@ -489,6 +497,39 @@ pub(crate) fn record_textures7(list7: &ID3D12GraphicsCommandList7, barriers: &[T
     if !barriers.is_empty() {
         record(list7, &[], barriers);
     }
+}
+
+/// Records buffer and texture barriers together in a single `ID3D12GraphicsCommandList7::Barrier`
+/// call (skipping when both slices are empty).
+pub(crate) fn record_buffers_and_textures(
+    list7: &ID3D12GraphicsCommandList7,
+    buffers: &[Buffer],
+    textures: &[Texture],
+) {
+    if buffers.is_empty() && textures.is_empty() {
+        return;
+    }
+    let mut groups = [D3D12_BARRIER_GROUP::default(), D3D12_BARRIER_GROUP::default()];
+    let mut count = 0;
+    if !buffers.is_empty() {
+        groups[count] = D3D12_BARRIER_GROUP {
+            Type: D3D12_BARRIER_TYPE_BUFFER,
+            NumBarriers: buffers.len() as u32,
+            Anonymous: D3D12_BARRIER_GROUP_0 { pBufferBarriers: buffers.as_ptr().cast() },
+        };
+        count += 1;
+    }
+    if !textures.is_empty() {
+        groups[count] = D3D12_BARRIER_GROUP {
+            Type: D3D12_BARRIER_TYPE_TEXTURE,
+            NumBarriers: textures.len() as u32,
+            Anonymous: D3D12_BARRIER_GROUP_0 { pTextureBarriers: textures.as_ptr().cast() },
+        };
+        count += 1;
+    }
+    // SAFETY: an open list; `Buffer` has `D3D12_BUFFER_BARRIER`'s layout and
+    // `Texture` has `D3D12_TEXTURE_BARRIER`'s layout; resources live while held by caller.
+    unsafe { list7.Barrier(&groups[..count]) };
 }
 
 /// The barriers that take the whole of a depth texture from the common
@@ -832,6 +873,36 @@ fn layout_touches_twin(layout: u32) -> bool {
     matches!(layout, LAYOUT_COMMON | LAYOUT_UNORDERED_ACCESS | 18 | 20 | 24 | 26)
 }
 
+/// True when an enhanced texture barrier is a pure read-after-read no-op on the
+/// same read-only layout without discard flags or a depth-twin transfer.
+#[inline]
+fn is_noop_rar_texture(before_layout: u32, after_layout: u32, flags: u32, has_transfer: bool) -> bool {
+    flags == 0
+        && !has_transfer
+        && before_layout == after_layout
+        && matches!(
+            before_layout,
+            LAYOUT_GENERIC_READ
+                | LAYOUT_DIRECT_GENERIC_READ
+                | LAYOUT_SHADER_RESOURCE
+                | LAYOUT_DIRECT_SHADER_RESOURCE
+                | LAYOUT_DEPTH_STENCIL_READ
+                | LAYOUT_COPY_SOURCE
+                | LAYOUT_DIRECT_COPY_SOURCE
+                | LAYOUT_RESOLVE_SOURCE
+                | LAYOUT_SHADING_RATE_SOURCE
+        )
+}
+
+/// Whether `r`'s side `i` is a `LAYOUT_COMMON` transition with shader/all visibility
+/// that could synchronize a depth texture's colour twin.
+#[inline]
+fn common_shading_side(layout: u32, access: u32, sync: u32) -> bool {
+    layout == LAYOUT_COMMON
+        && access == ACCESS_COMMON
+        && (sync & (SYNC_ALL | SYNC_ALL_SHADING | SYNC_COMPUTE_SHADING | SYNC_PIXEL_SHADING) != 0)
+}
+
 /// Pure decision helper for a depth-twin texture barrier: returns
 /// `(emit_global, twin_copy)` where `twin_copy` is `Some(true)` for `twin_in`
 /// (`depth -> twin`), `Some(false)` for `twin_out` (`twin -> depth`), or `None`.
@@ -852,6 +923,19 @@ fn twin_barrier_actions(from: u32, to: u32, flags: u32) -> (bool, Option<bool>) 
         None
     };
     (emit_global, copy)
+}
+
+/// Tighter global-barrier check for a depth-twin texture barrier: avoids emitting
+/// a global barrier on non-shader `LAYOUT_COMMON` transitions (such as
+/// `COMMON / NO_ACCESS -> DEPTH_STENCIL_WRITE`) while keeping every UAV and
+/// shader-visible `COMMON` synchronization covered.
+fn twin_needs_global(r: &TextureRecord) -> bool {
+    let uav_or_queue_twin = |l: u32| matches!(l, LAYOUT_UNORDERED_ACCESS | 18 | 20 | 24 | 26);
+    uav_or_queue_twin(r.layout[0])
+        || uav_or_queue_twin(r.layout[1])
+        || common_shading_side(r.layout[0], r.access[0], r.sync[0])
+        || common_shading_side(r.layout[1], r.access[1], r.sync[1])
+        || (r.access[0] | r.access[1]) & ACCESS_UNORDERED_ACCESS != 0
 }
 
 impl Read {
@@ -1005,6 +1089,10 @@ impl Read {
         }
         let depth_unordered = crate::resource::depth_and_unordered(resource);
         let [before, after] = [0, 1].map(|i| side(r.layout[i], r.access[i], r.sync[i], depth_unordered));
+        let twin_copy = twin.as_ref().and_then(|_| twin_barrier_actions(r.layout[0], r.layout[1], r.flags).1);
+        if is_noop_rar_texture(before.0, after.0, r.flags, twin_copy.is_some()) {
+            return;
+        }
         let at = match self.copies.iter().position(|c| std::sync::Arc::ptr_eq(c, &copy)) {
             Some(at) => at,
             None => {
@@ -1013,15 +1101,13 @@ impl Read {
             }
         };
         if let Some(twin) = twin {
-            let [from, to] = r.layout;
-            let (emit_global, copy) = twin_barrier_actions(from, to, r.flags);
-            if emit_global {
+            if twin_needs_global(r) {
                 // The shaders' unordered access is the twin's, a texture the
                 // entry does not name: its sync and access also as a global
-                // barrier when entering, leaving, or staying in a twin layout.
+                // barrier when touching UAV or shader-visible COMMON.
                 self.take(Global { sync: r.sync, access: r.access });
             }
-            if let Some(into_twin) = copy {
+            if let Some(into_twin) = twin_copy {
                 self.twins.push((into_twin, at, twin, r.sub));
             }
         }
@@ -2088,5 +2174,40 @@ mod tests {
 
         assert_eq!(twin_barrier_actions(LAYOUT_UNORDERED_ACCESS, LAYOUT_UNORDERED_ACCESS, 0), (true, None));
         assert_eq!(twin_barrier_actions(20, LAYOUT_SHADER_RESOURCE, 0), (true, None));
+    }
+
+    #[test]
+    fn rar_same_layout_elision_and_common_twin_scoping_preserve_hazards() {
+        assert!(is_noop_rar_texture(LAYOUT_GENERIC_READ, LAYOUT_GENERIC_READ, 0, false));
+        assert!(is_noop_rar_texture(LAYOUT_SHADER_RESOURCE, LAYOUT_SHADER_RESOURCE, 0, false));
+        assert!(is_noop_rar_texture(LAYOUT_DEPTH_STENCIL_READ, LAYOUT_DEPTH_STENCIL_READ, 0, false));
+        assert!(is_noop_rar_texture(LAYOUT_COPY_SOURCE, LAYOUT_COPY_SOURCE, 0, false));
+        assert!(!is_noop_rar_texture(LAYOUT_COMMON, LAYOUT_COMMON, 0, false));
+        assert!(!is_noop_rar_texture(LAYOUT_UNORDERED_ACCESS, LAYOUT_UNORDERED_ACCESS, 0, false));
+        assert!(!is_noop_rar_texture(LAYOUT_DEPTH_STENCIL_WRITE, LAYOUT_DEPTH_STENCIL_WRITE, 0, false));
+        assert!(!is_noop_rar_texture(LAYOUT_GENERIC_READ, LAYOUT_GENERIC_READ, 1, false));
+        assert!(!is_noop_rar_texture(LAYOUT_GENERIC_READ, LAYOUT_GENERIC_READ, 0, true));
+
+        let common_dsv = TextureRecord {
+            sync: [SYNC_NONE, SYNC_DEPTH_STENCIL],
+            access: [ACCESS_NO_ACCESS, ACCESS_DEPTH_STENCIL_WRITE],
+            layout: [LAYOUT_COMMON, LAYOUT_DEPTH_STENCIL_WRITE],
+            resource: 0x5000,
+            sub: WHOLE,
+            flags: 0,
+            _pad: 0,
+        };
+        assert!(!twin_needs_global(&common_dsv));
+
+        let common_cs = TextureRecord {
+            sync: [SYNC_COMPUTE_SHADING, SYNC_ALL_SHADING],
+            access: [ACCESS_COMMON, ACCESS_SHADER_RESOURCE],
+            layout: [LAYOUT_COMMON, LAYOUT_SHADER_RESOURCE],
+            resource: 0x5000,
+            sub: WHOLE,
+            flags: 0,
+            _pad: 0,
+        };
+        assert!(twin_needs_global(&common_cs));
     }
 }
