@@ -74,6 +74,12 @@ pub(crate) fn packed_indices(ib: u64) -> u64 {
     }
 }
 
+/// Reads the first two header dwords `(d0, d1)` of a packed index buffer.
+pub(crate) fn packed_indices_header(ib: u64) -> Option<[u32; 2]> {
+    let ib = crate::pieces::readable(ib, 8, crate::pieces::Reader::PackedIndices);
+    Some([read::<u32>(ib)?, read::<u32>(ib + 4)?])
+}
+
 /// The header and block-record arithmetic of [`packed_indices`], pure: the
 /// length of a packed index buffer with header dwords `d0`, `d1` and its
 /// block records read (empty where there are none or they could not be

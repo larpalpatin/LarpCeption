@@ -149,6 +149,29 @@ fn compile(
     std::fs::rename(&part, to).map_err(|e| format!("{}: {e}", to.display()))
 }
 
+fn dxc_6_10(base: &Path) -> Option<PathBuf> {
+    if let Some(named) = std::env::var_os("DXC_6_10").filter(|d| !d.is_empty()) {
+        return Some(named.into());
+    }
+    let out = Command::new(base).arg("--version").output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    for line in text.lines().chain(stderr.lines()) {
+        if let Some(rest) = line.split("dxcompiler.dll:").nth(1) {
+            let ver = rest.trim().split_whitespace().next().unwrap_or("");
+            let mut parts = ver.split('.');
+            if let (Some(maj), Some(min)) = (
+                parts.next().and_then(|s| s.parse::<u32>().ok()),
+                parts.next().and_then(|s| s.parse::<u32>().ok()),
+            ) && (maj > 1 || (maj == 1 && min >= 10))
+            {
+                return Some(base.to_path_buf());
+            }
+        }
+    }
+    None
+}
+
 fn parallel_jobs() -> usize {
     if let Ok(val) = std::env::var("LARP_DXC_JOBS")
         && let Ok(n) = val.trim().parse::<usize>()
@@ -166,6 +189,7 @@ fn replacements() {
     println!("cargo:rerun-if-changed={}", shaders.display());
     println!("cargo:rerun-if-changed={}", out.display());
     println!("cargo:rerun-if-env-changed=DXC");
+    println!("cargo:rerun-if-env-changed=DXC_6_10");
     println!("cargo:rerun-if-env-changed=LARP_DXC_JOBS");
     let Ok(entries) = std::fs::read_dir(&sources) else {
         return;
@@ -176,7 +200,8 @@ fn replacements() {
     let mut include = None;
     newest_include(&shaders, &mut include);
     let mut failed: Vec<String> = Vec::new();
-    let mut jobs: Vec<(&Path, PathBuf, &'static str, Option<u32>, &'static str, &'static [&'static str])> = Vec::new();
+    let mut jobs: Vec<(&Path, PathBuf, String, Option<u32>, &'static str, &'static [&'static str], bool)> = Vec::new();
+    let mut need_6_10 = false;
     for path in &files {
         let (Some(name), Some(kind)) =
             (path.file_stem().and_then(|s| s.to_str()), path.extension().and_then(|e| e.to_str()))
@@ -204,6 +229,7 @@ fn replacements() {
         let extra = replace_build_flags::extra_flags(&source);
         let uses_layout = source.lines().any(|line| line.trim() == "#include \"view_heap_layout.hlsli\"");
         let needs_nvidia_od = name == "191ecaed66eea3b1.compute";
+        let uses_6_10 = source.contains("CommittedTriangleObjectPositions");
         let variants: Vec<(PathBuf, Option<u32>, &str)> = [
             (out.clone(), uses_layout.then_some(1_000_000), "-O3"),
         ]
@@ -220,19 +246,57 @@ fn replacements() {
             if modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
                 continue;
             }
-            jobs.push((path.as_path(), to, profile, heap_size, opt_flag, extra));
+            jobs.push((path.as_path(), to, profile.to_owned(), heap_size, opt_flag, extra, false));
+        }
+        if uses_6_10 {
+            let profile_6_10 = profile.replace("_6_6", "_6_10");
+            let variants_6_10: Vec<(PathBuf, Option<u32>)> = [
+                (out.join("6_10"), uses_layout.then_some(1_000_000)),
+            ]
+            .into_iter()
+            .chain(uses_layout.then(|| (out.join("6_10").join("heap-2097152"), Some(2_097_152))))
+            .collect();
+            for (dir, heap_size) in variants_6_10 {
+                let to = dir.join(format!("{name}.dxil"));
+                if modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
+                    continue;
+                }
+                need_6_10 = true;
+                jobs.push((path.as_path(), to, profile_6_10.clone(), heap_size, "-O3", extra, true));
+            }
         }
     }
     if !jobs.is_empty() {
         let compiler = dxc();
+        let compiler_6_10 = if need_6_10 { dxc_6_10(&compiler) } else { None };
+        let mut active_jobs = Vec::with_capacity(jobs.len());
+        for job in jobs {
+            if job.6 {
+                if compiler_6_10.is_some() {
+                    if let Some(parent) = job.1.parent() {
+                        std::fs::create_dir_all(parent).unwrap_or_else(|e| panic!("{}: {e}", parent.display()));
+                    }
+                    active_jobs.push(job);
+                } else {
+                    let _ = std::fs::remove_file(&job.1);
+                    println!(
+                        "cargo:warning={}: no shader model 6.10 compile (set DXC_6_10 to dxc 1.10 or newer)",
+                        job.0.display()
+                    );
+                }
+            } else {
+                active_jobs.push(job);
+            }
+        }
         // Keep large compute shaders (e.g. >150 KiB such as 191ecaed66eea3b1)
         // serialized so peak compiler RAM never stacks across parallel workers (#249).
         const HEAVY_SHADER_BYTES: u64 = 150 * 1024;
-        let (serial_jobs, parallel_jobs_list): (Vec<_>, Vec<_>) = jobs
+        let (serial_jobs, parallel_jobs_list): (Vec<_>, Vec<_>) = active_jobs
             .into_iter()
-            .partition(|(from, _, _, _, _, _)| std::fs::metadata(from).is_ok_and(|m| m.len() > HEAVY_SHADER_BYTES));
-        for (from, to, profile, heap_size, opt_flag, extra) in serial_jobs {
-            if let Err(e) = compile(&compiler, from, &to, profile, heap_size, opt_flag, extra) {
+            .partition(|(from, _, _, _, _, _, _)| std::fs::metadata(from).is_ok_and(|m| m.len() > HEAVY_SHADER_BYTES));
+        for (from, to, profile, heap_size, opt_flag, extra, is_6_10) in serial_jobs {
+            let tool = if is_6_10 { compiler_6_10.as_deref().unwrap() } else { &compiler };
+            if let Err(e) = compile(tool, from, &to, &profile, heap_size, opt_flag, extra) {
                 failed.push(e);
             }
         }
@@ -245,10 +309,13 @@ fn replacements() {
                     scope.spawn(|| {
                         loop {
                             let index = next.fetch_add(1, Ordering::Relaxed);
-                            let Some(&(from, ref to, profile, heap_size, opt_flag, extra)) = parallel_jobs_list.get(index) else {
+                            let Some(&(from, ref to, ref profile, heap_size, opt_flag, extra, is_6_10)) =
+                                parallel_jobs_list.get(index)
+                            else {
                                 break;
                             };
-                            if let Err(e) = compile(&compiler, from, to, profile, heap_size, opt_flag, extra) {
+                            let tool = if is_6_10 { compiler_6_10.as_deref().unwrap() } else { &compiler };
+                            if let Err(e) = compile(tool, from, to, profile, heap_size, opt_flag, extra) {
                                 compile_failed.lock().unwrap().push((index, e));
                             }
                         }

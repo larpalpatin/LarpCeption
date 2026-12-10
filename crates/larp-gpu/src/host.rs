@@ -2291,6 +2291,16 @@ fn create() -> windows::core::Result<Host> {
             tracing::info!(min = o1.WaveLaneCountMin, max = o1.WaveLaneCountMax, "host device: wave lanes");
             larp_shader::emit::set_host_max_wave(o1.WaveLaneCountMax);
         }
+        // Shader model 6.10 (0x6A): ray queries give a triangle hit's corners, which the
+        // replacements compiled at that model read in place of the layer's copies. A runtime or
+        // driver without it refuses or answers lower. `LARP_SM_6_10=0` keeps the copies.
+        let mut model = D3D12_FEATURE_DATA_SHADER_MODEL { HighestShaderModel: D3D_SHADER_MODEL(0x6A) };
+        let corners = device
+            .CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, (&raw mut model).cast(), size_of_val(&model) as u32)
+            .is_ok()
+            && model.HighestShaderModel.0 >= 0x6A
+            && !std::env::var("LARP_SM_6_10").is_ok_and(|v| v.trim() == "0");
+        crate::shader_replace::set_triangle_positions(corners);
         // Native 16-bit shader ops (SM 6.2 `half` ALU for exact f16 add/sub/mul).
         let mut o4 = D3D12_FEATURE_DATA_D3D12_OPTIONS4::default();
         let native16 = device
