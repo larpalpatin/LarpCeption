@@ -4911,40 +4911,59 @@ uint3 indices_of(uint t) {
 float3 placed(float3 p, float4 r0, float4 r1, float4 r2) {
     return float3(dot(r0.xyz, p) + r0.w, dot(r1.xyz, p) + r1.w, dot(r2.xyz, p) + r2.w);
 }
+groupshared uint gs[128u * 9u];
 [numthreads(128, 1, 1)]
-void main(uint3 id : SV_DispatchThreadID) {
+void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint3 id : SV_DispatchThreadID) {
     if (id.x == 0u) {
         if (geometry == 0u) outb.Store(0u, geometries);
         outb.Store(4u + 4u * geometry, first);
         if (geometry + 1u == geometries) outb.Store(8u + 4u * geometry, first + triangles);
     }
     uint area = 4u * (geometries + 2u);
-    if (transform != 0u) {
-        if (id.x < triangles) {
-            float4 r0 = asfloat(tf.Load4(tbias));
-            float4 r1 = asfloat(tf.Load4(tbias + 16u));
-            float4 r2 = asfloat(tf.Load4(tbias + 32u));
-            for (uint t = id.x; t < triangles; t += threads) {
-                uint3 idx = indices_of(t);
-                float3 p0 = placed(vertex(idx.x), r0, r1, r2);
-                float3 p1 = placed(vertex(idx.y), r0, r1, r2);
-                float3 p2 = placed(vertex(idx.z), r0, r1, r2);
-                uint at = area + 36u * (first + t);
-                outb.Store3(at, asuint(p0));
-                outb.Store3(at + 12u, asuint(p1));
-                outb.Store3(at + 24u, asuint(p2));
-            }
-        }
-    } else {
-        for (uint t = id.x; t < triangles; t += threads) {
+    float4 r0 = float4(0.0, 0.0, 0.0, 0.0);
+    float4 r1 = float4(0.0, 0.0, 0.0, 0.0);
+    float4 r2 = float4(0.0, 0.0, 0.0, 0.0);
+    if (transform != 0u && gid.x * 128u < triangles) {
+        r0 = asfloat(tf.Load4(tbias));
+        r1 = asfloat(tf.Load4(tbias + 16u));
+        r2 = asfloat(tf.Load4(tbias + 32u));
+    }
+    for (uint base_t = gid.x * 128u; base_t < triangles; base_t += threads) {
+        uint t = base_t + gtid.x;
+        if (t < triangles) {
             uint3 idx = indices_of(t);
             float3 p0 = vertex(idx.x);
             float3 p1 = vertex(idx.y);
             float3 p2 = vertex(idx.z);
-            uint at = area + 36u * (first + t);
-            outb.Store3(at, asuint(p0));
-            outb.Store3(at + 12u, asuint(p1));
-            outb.Store3(at + 24u, asuint(p2));
+            if (transform != 0u) {
+                p0 = placed(p0, r0, r1, r2);
+                p1 = placed(p1, r0, r1, r2);
+                p2 = placed(p2, r0, r1, r2);
+            }
+            uint dst = gtid.x * 9u;
+            uint3 u0 = asuint(p0);
+            uint3 u1 = asuint(p1);
+            uint3 u2 = asuint(p2);
+            gs[dst + 0u] = u0.x; gs[dst + 1u] = u0.y; gs[dst + 2u] = u0.z;
+            gs[dst + 3u] = u1.x; gs[dst + 4u] = u1.y; gs[dst + 5u] = u1.z;
+            gs[dst + 6u] = u2.x; gs[dst + 7u] = u2.y; gs[dst + 8u] = u2.z;
+        }
+        GroupMemoryBarrierWithGroupSync();
+        uint n = min(128u, triangles - base_t);
+        uint dwords = n * 9u;
+        uint quads = dwords >> 2u;
+        uint base_byte = area + 36u * (first + base_t);
+        for (uint q = gtid.x; q < quads; q += 128u) {
+            uint o = q * 4u;
+            outb.Store4(base_byte + o * 4u, uint4(gs[o], gs[o + 1u], gs[o + 2u], gs[o + 3u]));
+        }
+        uint rem = dwords & 3u;
+        if (gtid.x < rem) {
+            uint o = quads * 4u + gtid.x;
+            outb.Store(base_byte + o * 4u, gs[o]);
+        }
+        if (base_t + threads < triangles) {
+            GroupMemoryBarrierWithGroupSync();
         }
     }
 }

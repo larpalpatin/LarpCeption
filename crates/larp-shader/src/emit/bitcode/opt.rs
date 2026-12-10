@@ -119,6 +119,7 @@ pub(crate) struct Usage {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Key {
     BufferRead(usize, u32, Vec<V>),
+    MemRead(usize, u32, Vec<V>),
     Bin(u8, u8, V, V),
     Cast(u8, Ty, V),
     Cmp(u8, V, V),
@@ -450,6 +451,8 @@ impl Module {
                 let mut changed = self.merge(passes);
                 if passes & FOLD != 0 {
                     changed |= self.retype_float_phis();
+                    changed |= self.simplify_select_trees();
+                    changed |= self.narrow_guarded_selects();
                     changed |= self.simplify_guarded_uses();
                     changed |= self.prune();
                     if passes & DEAD != 0 {
@@ -3026,6 +3029,111 @@ impl Module {
         })
     }
 
+    /// Whether the program holds a store to a texture or an atomic in any reached block.
+    fn stores_to_textures(&self, order: &[usize]) -> bool {
+        order.iter().flat_map(|&b| &self.blocks[b].body).any(|&i| {
+            let Op::Call(f, _) = &self.insts[i as usize].op else {
+                return false;
+            };
+            let name = self.funcs[*f as usize].name.as_str();
+            let name = name.strip_prefix("dx.op.").unwrap_or(name);
+            name.starts_with("textureStore") || name.starts_with("atomic")
+        })
+    }
+
+    /// True if `handle` is an annotated SRV (neither UAV `0x1000` nor ROV `0x2000` bit set).
+    fn is_annotated_srv(&self, handle: V) -> bool {
+        let V::Inst(a) = handle else { return false };
+        let Op::Call(f, args) = &self.insts[a as usize].op else {
+            return false;
+        };
+        if self.funcs[*f as usize].name != "dx.op.annotateHandle" {
+            return false;
+        }
+        let Some(&V::Const(props)) = args.get(2) else {
+            return false;
+        };
+        let Const::Aggregate(fields) = &self.consts[props as usize].1 else {
+            return false;
+        };
+        fields
+            .first()
+            .and_then(|&w| self.int_k(V::Const(w)))
+            .is_some_and(|(_, kind)| kind & 0x3000 == 0)
+    }
+
+    /// Whether `i` is an explicit-coordinate SRV buffer or texture read safe for
+    /// region-scoped dominating CSE (excludes implicit-derivative `sample*` calls
+    /// and UAV/ROV handles that another wave may mutate).
+    fn is_explicit_resource_read(&self, i: u32) -> bool {
+        let Op::Call(f, args) = &self.insts[i as usize].op else {
+            return false;
+        };
+        let name = self.funcs[*f as usize].name.as_str();
+        let short = name.strip_prefix("dx.op.").unwrap_or(name);
+        (short.starts_with("rawBufferLoad.")
+            || short.starts_with("bufferLoad.")
+            || short.starts_with("textureLoad.")
+            || short.starts_with("sampleLevel.")
+            || short.starts_with("sampleGrad.")
+            || short.starts_with("sampleCmpLevelZero.")
+            || short.starts_with("textureGather."))
+            && args.get(1).is_some_and(|&h| self.is_annotated_srv(h))
+    }
+
+    /// [`FIXED`] for textures: when the shader has no texture stores or atomics,
+    /// explicit-coordinate reads from annotated SRV textures give identical values
+    /// across dominating blocks.
+    fn fixed_texture_read(&self, i: u32, no_tex_stores: bool) -> bool {
+        if !no_tex_stores {
+            return false;
+        }
+        let Op::Call(f, args) = &self.insts[i as usize].op else {
+            return false;
+        };
+        let name = self.funcs[*f as usize].name.as_str();
+        let short = name.strip_prefix("dx.op.").unwrap_or(name);
+        (short.starts_with("textureLoad.")
+            || short.starts_with("sampleLevel.")
+            || short.starts_with("sampleGrad.")
+            || short.starts_with("sampleCmpLevelZero.")
+            || short.starts_with("textureGather."))
+            && args.get(1).is_some_and(|&h| self.is_annotated_srv(h))
+    }
+
+    /// Whether `i` reads the fixed `SLOT_SHIFTS` or `SLOT_STRIDES` root SRV table
+    /// (always clamped in bounds by lowering; safe to speculate out of loops).
+    fn is_slot_table_shift_or_stride_read(&self, i: u32) -> bool {
+        let Some((_, _, V::Inst(create))) = self.raw_srv_load(i) else {
+            return false;
+        };
+        let Op::Call(f, args) = &self.insts[create as usize].op else {
+            return false;
+        };
+        if self.funcs[*f as usize].name != "dx.op.createHandleFromBinding" {
+            return false;
+        }
+        let Some(V::Const(bind)) = args.get(1) else {
+            return false;
+        };
+        let Const::Aggregate(fields) = &self.consts[*bind as usize].1 else {
+            return false;
+        };
+        let [lower, upper, space, kind] = fields.as_slice() else {
+            return false;
+        };
+        let Some((32, slot)) = self.int_k(V::Const(*lower)) else {
+            return false;
+        };
+        let Ok(slot_u8) = u8::try_from(slot) else {
+            return false;
+        };
+        self.int_k(V::Const(*upper)) == Some((32, slot))
+            && self.int_k(V::Const(*space)) == Some((32, u64::from(ROOT_CBV_SPACE)))
+            && self.int_k(V::Const(*kind)) == Some((8, 0))
+            && matches!(slot_u8, SLOT_SHIFTS | SLOT_STRIDES)
+    }
+
     /// [`FIXED`]: whether `i` reads a buffer the program cannot change:
     /// any buffer read where the program stores to none (`every`), else a
     /// read of one of the host's own tables, which no view of the title's
@@ -3137,6 +3245,7 @@ impl Module {
             Vec::new()
         };
         let fixed = (passes & FIXED != 0).then(|| !self.stores_to_buffers(&tree.order));
+        let fixed_tex = (passes & FIXED != 0).then(|| !self.stores_to_textures(&tree.order));
         let regions = (passes & DOM_LOADS != 0).then(|| self.memory_regions(&tree, &effects));
         let mut repl: Vec<Option<V>> = vec![None; self.insts.len()];
         let mut changed = false;
@@ -3299,10 +3408,20 @@ impl Module {
                 let class = self.class(&effects, i);
                 let across = if passes & REUSE != 0 && class == Effect::Pure {
                     self.key(i)
-                } else if fixed.is_some_and(|every| self.fixed_read(i, every)) {
+                } else if fixed.is_some_and(|every| self.fixed_read(i, every))
+                    || fixed_tex.is_some_and(|no_tex| self.fixed_texture_read(i, no_tex))
+                {
                     self.key(i)
                 } else if regions.is_some() && class == Effect::Reads {
-                    self.raw_srv_key(i, region)
+                    if let Some(key) = self.raw_srv_key(i, region) {
+                        Some(key)
+                    } else if self.is_explicit_resource_read(i)
+                        && let Op::Call(f, args) = &self.insts[i as usize].op
+                    {
+                        Some(Key::MemRead(region, *f, args.clone()))
+                    } else {
+                        None
+                    }
                 } else {
                     None
                 };
@@ -3908,6 +4027,7 @@ impl Module {
         global_uni: &[bool],
         raw_srv_handles: &[bool],
         fixed_every: Option<bool>,
+        fixed_tex: Option<bool>,
         i: u32,
         guaranteed: bool,
         loop_has_no_writes: bool,
@@ -3937,11 +4057,14 @@ impl Module {
             Op::Call(f, args) => {
                 let cls = self.class(effects, i);
                 if cls == Effect::Reads {
+                    if (guaranteed || self.is_slot_table_shift_or_stride_read(i))
+                        && (fixed_every.is_some_and(|every| self.fixed_read(i, every))
+                            || fixed_tex.is_some_and(|no_tex| self.fixed_texture_read(i, no_tex)))
+                    {
+                        return true;
+                    }
                     if !guaranteed {
                         return false;
-                    }
-                    if fixed_every.is_some_and(|every| self.fixed_read(i, every)) {
-                        return true;
                     }
                     if !loop_has_no_writes {
                         return false;
@@ -4093,6 +4216,7 @@ impl Module {
         let raw_srv_handles = self.raw_srv_heap_handles();
         let mut tree = self.dominator_tree();
         let fixed_every = (passes & FIXED != 0).then(|| !self.stores_to_buffers(&tree.order));
+        let fixed_tex = (passes & FIXED != 0).then(|| !self.stores_to_textures(&tree.order));
         let mut loops = self.natural_loops(&tree);
         if loops.is_empty() {
             return false;
@@ -4191,6 +4315,7 @@ impl Module {
                                 &global_uni,
                                 &raw_srv_handles,
                                 fixed_every,
+                                fixed_tex,
                                 i,
                                 guaranteed,
                                 loop_has_no_writes,
@@ -6701,7 +6826,13 @@ impl Module {
                             return false;
                         }
                         let short = func.name.strip_prefix("dx.op.").unwrap_or(&func.name);
-                        if short.starts_with("deriv") {
+                        if short.starts_with("deriv")
+                            || (short.starts_with("unary.")
+                                && args
+                                    .first()
+                                    .and_then(|&op| self.int_k(op))
+                                    .is_some_and(|(_, code)| matches!(code, 83..=86)))
+                        {
                             return false;
                         }
                         func.name != "dx.op.createHandleFromHeap"
@@ -6796,6 +6927,453 @@ impl Module {
             }
         }
         any_changed
+    }
+
+    /// Collapses nested `select` chains and factors common outer `select`/`and`/`or`
+    /// operations out of `select` arms so duplicated guard trees shrink and expose CSE.
+    fn simplify_select_trees(&mut self) -> bool {
+        let mut any_changed = false;
+        let i1_ty = self.int(1);
+        for _ in 0..4 {
+            let reached = self.reached();
+            let mut uses = vec![0u32; self.insts.len()];
+            for (b, blk) in self.blocks.iter().enumerate() {
+                if !reached[b] {
+                    continue;
+                }
+                for &id in blk.phis.iter().chain(&blk.body) {
+                    for_each_operand(&self.insts[id as usize].op, |v| {
+                        if let V::Inst(u) = v {
+                            uses[u as usize] += 1;
+                        }
+                    });
+                }
+                if let Some(Term::CondBr(V::Inst(u), _, _)) = blk.term {
+                    uses[u as usize] += 1;
+                }
+            }
+            let mut round_changed = false;
+            for b in 0..self.blocks.len() {
+                if !reached[b] || self.blocks[b].body.is_empty() {
+                    continue;
+                }
+                let old_body = std::mem::take(&mut self.blocks[b].body);
+                let mut new_body = Vec::with_capacity(old_body.len());
+                for i in old_body {
+                    let ty = self.insts[i as usize].ty;
+                    if let Op::Select(c, t, f) = self.insts[i as usize].op {
+                        // 1. `select(c1, select(c2, a, b), b)` -> `select(c1 & c2, a, b)`
+                        if let V::Inst(ti) = t
+                            && uses[ti as usize] == 1
+                            && let Op::Select(c2, a, b_arm) = self.insts[ti as usize].op
+                            && b_arm == f
+                        {
+                            let m_id = self.insts.len() as u32;
+                            self.insts.push(Inst {
+                                ty: i1_ty,
+                                op: Op::Bin(Bin::And, c, c2, 0),
+                            });
+                            uses.push(1);
+                            uses[ti as usize] = 0;
+                            self.insts[i as usize].op = Op::Select(V::Inst(m_id), a, f);
+                            new_body.push(m_id);
+                            new_body.push(i);
+                            round_changed = true;
+                            continue;
+                        }
+                        // 2. `select(c1, a, select(c2, a, b))` -> `select(c1 | c2, a, b)`
+                        if let V::Inst(fi) = f
+                            && uses[fi as usize] == 1
+                            && let Op::Select(c2, a, b_arm) = self.insts[fi as usize].op
+                            && a == t
+                        {
+                            let m_id = self.insts.len() as u32;
+                            self.insts.push(Inst {
+                                ty: i1_ty,
+                                op: Op::Bin(Bin::Or, c, c2, 0),
+                            });
+                            uses.push(1);
+                            uses[fi as usize] = 0;
+                            self.insts[i as usize].op = Op::Select(V::Inst(m_id), t, b_arm);
+                            new_body.push(m_id);
+                            new_body.push(i);
+                            round_changed = true;
+                            continue;
+                        }
+                        // 3. `select(c1, or(c2, x), x)` (i1) -> `or(c1 & c2, x)`
+                        if ty == i1_ty
+                            && let V::Inst(ti) = t
+                            && uses[ti as usize] == 1
+                            && let Op::Bin(Bin::Or, oa, ob, 0) = self.insts[ti as usize].op
+                            && (oa == f || ob == f)
+                        {
+                            let c2 = if oa == f { ob } else { oa };
+                            let m_id = self.insts.len() as u32;
+                            self.insts.push(Inst {
+                                ty: i1_ty,
+                                op: Op::Bin(Bin::And, c, c2, 0),
+                            });
+                            uses.push(1);
+                            uses[ti as usize] = 0;
+                            self.insts[i as usize].op = Op::Bin(Bin::Or, V::Inst(m_id), f, 0);
+                            new_body.push(m_id);
+                            new_body.push(i);
+                            round_changed = true;
+                            continue;
+                        }
+                        // 4. Factor identical outer select/and/or out of both arms when at least
+                        //    one arm is single-use: `select(c, op(k, a), op(k, b))` -> `op(k, select(c, a, b))`.
+                        if let (V::Inst(ti), V::Inst(fi)) = (t, f)
+                            && ti != fi
+                            && (uses[ti as usize] == 1 || uses[fi as usize] == 1)
+                        {
+                            let factored = match (
+                                self.insts[ti as usize].op.clone(),
+                                self.insts[fi as usize].op.clone(),
+                            ) {
+                                (Op::Select(d1, a1, b1), Op::Select(d2, a2, b2)) if d1 == d2 => {
+                                    if a1 == a2 {
+                                        Some((b1, b2, true, d1, a1))
+                                    } else if b1 == b2 {
+                                        Some((a1, a2, false, d1, b1))
+                                    } else {
+                                        None
+                                    }
+                                }
+                                _ => None,
+                            };
+                            if let Some((x1, x2, shared_true, d1, k)) = factored {
+                                let s_id = self.insts.len() as u32;
+                                self.insts.push(Inst {
+                                    ty,
+                                    op: Op::Select(c, x1, x2),
+                                });
+                                uses.push(1);
+                                for v in [d1, k, x1, x2] {
+                                    if let V::Inst(u) = v {
+                                        uses[u as usize] += 1;
+                                    }
+                                }
+                                uses[ti as usize] = uses[ti as usize].saturating_sub(1);
+                                uses[fi as usize] = uses[fi as usize].saturating_sub(1);
+                                self.insts[i as usize].op = if shared_true {
+                                    Op::Select(d1, k, V::Inst(s_id))
+                                } else {
+                                    Op::Select(d1, V::Inst(s_id), k)
+                                };
+                                new_body.push(s_id);
+                                new_body.push(i);
+                                round_changed = true;
+                                continue;
+                            }
+                            if self.int_bits(ty).is_some()
+                                && let (Op::Bin(bop1, a1, b1, 0), Op::Bin(bop2, a2, b2, 0)) = (
+                                    self.insts[ti as usize].op.clone(),
+                                    self.insts[fi as usize].op.clone(),
+                                )
+                                && bop1 == bop2
+                                && matches!(bop1, Bin::And | Bin::Or)
+                            {
+                                let shared = if a1 == a2 {
+                                    Some((a1, b1, b2))
+                                } else if a1 == b2 {
+                                    Some((a1, b1, a2))
+                                } else if b1 == a2 {
+                                    Some((b1, a1, b2))
+                                } else if b1 == b2 {
+                                    Some((b1, a1, a2))
+                                } else {
+                                    None
+                                };
+                                if let Some((k, o1, o2)) = shared {
+                                    let s_id = self.insts.len() as u32;
+                                    self.insts.push(Inst {
+                                        ty,
+                                        op: Op::Select(c, o1, o2),
+                                    });
+                                    uses.push(1);
+                                    for v in [k, o1, o2] {
+                                        if let V::Inst(u) = v {
+                                            uses[u as usize] += 1;
+                                        }
+                                    }
+                                    uses[ti as usize] = uses[ti as usize].saturating_sub(1);
+                                    uses[fi as usize] = uses[fi as usize].saturating_sub(1);
+                                    self.insts[i as usize].op =
+                                        Op::Bin(bop1, k, V::Inst(s_id), 0);
+                                    new_body.push(s_id);
+                                    new_body.push(i);
+                                    round_changed = true;
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                    new_body.push(i);
+                }
+                self.blocks[b].body = new_body;
+            }
+            if !round_changed {
+                break;
+            }
+            any_changed = true;
+        }
+        any_changed
+    }
+
+    /// Whether instruction `id` is a single-lane pure ALU/cast/select value
+    /// whose operands may be narrowed when every live use requires `cond == want`.
+    fn is_safe_guard_passthrough(&self, effects: &[Effect], id: u32) -> bool {
+        match &self.insts[id as usize].op {
+            Op::Bin(b, ..) => !matches!(b, Bin::SDiv | Bin::UDiv | Bin::URem),
+            Op::Cast(..) | Op::Cmp(..) | Op::Extract(..) | Op::Select(..) => true,
+            Op::Call(f, args) => {
+                if effects[*f as usize] != Effect::Pure {
+                    return false;
+                }
+                let name = self.funcs[*f as usize].name.as_str();
+                let short = name.strip_prefix("dx.op.").unwrap_or(name);
+                !matches!(
+                    short,
+                    "createHandleFromHeap"
+                        | "createHandleFromBinding"
+                        | "annotateHandle"
+                        | "createHandle"
+                ) && self.is_speculatable_pure_call(short, args)
+            }
+            _ => false,
+        }
+    }
+
+    /// Narrows guarded `select` arms and single-guard pure DAG passthroughs
+    /// backward within each block while strictly pinning resource handles.
+    fn narrow_guarded_selects(&mut self) -> bool {
+        let effects = self.effects();
+        let reached = self.reached();
+        let mut uses = vec![0u32; self.insts.len()];
+        for (b, blk) in self.blocks.iter().enumerate() {
+            if !reached[b] {
+                continue;
+            }
+            for &id in blk.phis.iter().chain(&blk.body) {
+                for_each_operand(&self.insts[id as usize].op, |v| {
+                    if let V::Inst(u) = v {
+                        uses[u as usize] += 1;
+                    }
+                });
+            }
+            if let Some(Term::CondBr(V::Inst(u), _, _)) = blk.term {
+                uses[u as usize] += 1;
+            }
+        }
+        let mut is_host_table = vec![false; self.insts.len()];
+        for (b, blk) in self.blocks.iter().enumerate() {
+            if !reached[b] {
+                continue;
+            }
+            for &id in &blk.body {
+                if self.fixed_read(id, false) {
+                    is_host_table[id as usize] = true;
+                }
+            }
+        }
+        let mut dead_q = Vec::new();
+        let mut dropped = vec![false; self.insts.len()];
+        let drop_dead_uses =
+            |dead_q: &mut Vec<u32>, dropped: &mut [bool], uses: &mut [u32], insts: &[Inst]| {
+                while let Some(d) = dead_q.pop() {
+                    if uses[d as usize] != 0 || dropped[d as usize] {
+                        continue;
+                    }
+                    dropped[d as usize] = true;
+                    let is_pure = match &insts[d as usize].op {
+                        Op::Call(f, _) => {
+                            effects[*f as usize] == Effect::Pure || is_host_table[d as usize]
+                        }
+                        Op::Store(..) | Op::AtomicRmw(..) | Op::CmpXchg(..) => false,
+                        _ => true,
+                    };
+                    if !is_pure {
+                        continue;
+                    }
+                    for_each_operand(&insts[d as usize].op, |v| {
+                        if let V::Inst(op) = v
+                            && uses[op as usize] > 0
+                        {
+                            uses[op as usize] -= 1;
+                            if uses[op as usize] == 0 && !dropped[op as usize] {
+                                dead_q.push(op);
+                            }
+                        }
+                    });
+                }
+            };
+        for (b, blk) in self.blocks.iter().enumerate() {
+            if !reached[b] {
+                continue;
+            }
+            for &id in blk.phis.iter().chain(&blk.body) {
+                if uses[id as usize] == 0 {
+                    dead_q.push(id);
+                }
+            }
+        }
+        drop_dead_uses(&mut dead_q, &mut dropped, &mut uses, &self.insts);
+
+        #[derive(Clone, Copy)]
+        enum GuardUse {
+            Unseen,
+            Same {
+                block: usize,
+                cond: V,
+                want: bool,
+                hits: u32,
+            },
+            Blocked,
+        }
+        let mut state = vec![GuardUse::Unseen; self.insts.len()];
+        let note_guard = |state: &mut [GuardUse], block: usize, v: V, cond: V, want: bool| {
+            let V::Inst(u) = v else { return };
+            match &mut state[u as usize] {
+                s @ GuardUse::Unseen => {
+                    *s = GuardUse::Same {
+                        block,
+                        cond,
+                        want,
+                        hits: 1,
+                    };
+                }
+                GuardUse::Same {
+                    block: sb,
+                    cond: sc,
+                    want: sw,
+                    hits,
+                } if *sb == block && *sc == cond && *sw == want => {
+                    *hits += 1;
+                }
+                s => *s = GuardUse::Blocked,
+            }
+        };
+        let unwrap_select = |insts: &[Inst], mut v: V, cond: V, want: bool| -> V {
+            while let V::Inst(s2) = v
+                && let Op::Select(c2, t2, f2) = insts[s2 as usize].op
+                && c2 == cond
+            {
+                let next = if want { t2 } else { f2 };
+                if next == v {
+                    break;
+                }
+                v = next;
+            }
+            v
+        };
+
+        let mut changed = false;
+        let block_count = self.blocks.len();
+        for b in (0..block_count).rev() {
+            if !reached[b] {
+                continue;
+            }
+            for idx in (0..self.blocks[b].body.len()).rev() {
+                let id = self.blocks[b].body[idx];
+                if uses[id as usize] == 0 {
+                    continue;
+                }
+                let outer_guard = match state[id as usize] {
+                    GuardUse::Same {
+                        block: sb,
+                        cond,
+                        want,
+                        hits,
+                    } if sb == b && hits == uses[id as usize] => Some((cond, want)),
+                    _ => None,
+                };
+
+                if let Op::Select(cond, t, f) = self.insts[id as usize].op {
+                    let mut new_t = unwrap_select(&self.insts, t, cond, true);
+                    let mut new_f = unwrap_select(&self.insts, f, cond, false);
+                    let mut new_cond = cond;
+                    if let Some((outer_c, outer_w)) = outer_guard
+                        && outer_c != cond
+                    {
+                        new_cond = unwrap_select(&self.insts, new_cond, outer_c, outer_w);
+                        new_t = unwrap_select(&self.insts, new_t, outer_c, outer_w);
+                        new_f = unwrap_select(&self.insts, new_f, outer_c, outer_w);
+                    }
+                    if new_cond != cond || new_t != t || new_f != f {
+                        for (old_v, next_v) in [(cond, new_cond), (t, new_t), (f, new_f)] {
+                            if old_v != next_v
+                                && let V::Inst(ni) = next_v
+                            {
+                                uses[ni as usize] += 1;
+                            }
+                        }
+                        for (old_v, next_v) in [(cond, new_cond), (t, new_t), (f, new_f)] {
+                            if old_v != next_v
+                                && let V::Inst(oi) = old_v
+                                && uses[oi as usize] > 0
+                            {
+                                uses[oi as usize] -= 1;
+                                if uses[oi as usize] == 0 && !dropped[oi as usize] {
+                                    dead_q.push(oi);
+                                }
+                            }
+                        }
+                        drop_dead_uses(&mut dead_q, &mut dropped, &mut uses, &self.insts);
+                        self.insts[id as usize].op = Op::Select(new_cond, new_t, new_f);
+                        changed = true;
+                    }
+                    if new_t != new_f {
+                        note_guard(&mut state, b, new_t, new_cond, true);
+                        note_guard(&mut state, b, new_f, new_cond, false);
+                    }
+                    if let V::Inst(ci) = new_cond {
+                        state[ci as usize] = GuardUse::Blocked;
+                    }
+                    continue;
+                }
+
+                if let Some((cond, want)) = outer_guard
+                    && self.is_safe_guard_passthrough(&effects, id)
+                {
+                    let mut op = self.insts[id as usize].op.clone();
+                    let mut local_changed = false;
+                    let mut replaced_old = Vec::new();
+                    map_operands(&mut op, |v| {
+                        let chosen = unwrap_select(&self.insts, v, cond, want);
+                        if chosen != v {
+                            if let V::Inst(cn) = chosen {
+                                uses[cn as usize] += 1;
+                            }
+                            if let V::Inst(oi) = v {
+                                replaced_old.push(oi);
+                            }
+                            local_changed = true;
+                            chosen
+                        } else {
+                            v
+                        }
+                    });
+                    if local_changed {
+                        for oi in replaced_old {
+                            if uses[oi as usize] > 0 {
+                                uses[oi as usize] -= 1;
+                                if uses[oi as usize] == 0 && !dropped[oi as usize] {
+                                    dead_q.push(oi);
+                                }
+                            }
+                        }
+                        drop_dead_uses(&mut dead_q, &mut dropped, &mut uses, &self.insts);
+                        self.insts[id as usize].op = op;
+                        changed = true;
+                    }
+                    for_each_operand(&self.insts[id as usize].op, |v| {
+                        note_guard(&mut state, b, v, cond, want);
+                    });
+                }
+            }
+        }
+        changed
     }
 
     fn is_lca_sinkable_op(&self, id: u32) -> bool {

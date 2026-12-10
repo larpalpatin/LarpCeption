@@ -14,14 +14,15 @@
 //
 // Optimizations vs translated DXIL (1,762 IR insts, live_quad_kills=2, 31 quadReadLaneAt):
 // - Native HLSL `discard` eliminates software live_quad_kills tracking and lets hardware kill
-//   all-dead foliage quads immediately at Kill #1 before voxel occlusion & normal/spec samples.
+//   all-dead foliage quads immediately at Kill #1 and Kill #2 before normal/spec samples.
 // - `if (!IsHelperLane())` skips the voxel volume loop and 27-tap bitfield reads for helper/killed
 //   lanes while keeping helper lanes alive for valid normal/spec Sample() and ddx/ddy derivatives.
 // - Native `ddx_coarse`/`ddy_coarse` eliminates all 31 manual `quadReadLaneAt` swizzles.
 // - Skips grazing-angle derivative/cross/normalize/pow completely when `grazingExp == 0`.
 // - Hoists voxel volume descriptor handle + `maxDist` out of the volume loop and vectorizes the
 //   84-byte volume struct from 20 scalar loads into 4x Load4 + Load3 + Load.
-// - Skips ~48% of the 27 voxel taps (`d2 >= 2.25f` when `falloffExp > 0`, where weight == 0 exactly).
+// - Walks the 27-tap voxel loop in (oz, oy, ox) unit-stride X order with 32-bit bitfield word
+//   sharing (`cachedWordOff`/`cachedWord`), slice Z/YZ radius pruning, and hoisted falloff mode.
 // - Eliminates all 67 v_mul_legacy_f32 5-inst sequences and 3 bogus WaveReadLaneFirst calls.
 
 #include "view_heap_layout.hlsli"
@@ -67,6 +68,14 @@ uint raw_off(uint base_off, uint off)
 {
     uint sum = base_off + off;
     return min((sum < base_off) ? off : sum, RAW_MAX_OFFSET);
+}
+
+bool quad_any(bool cond)
+{
+    uint m = cond ? 1u : 0u;
+    m |= QuadReadAcrossX(m);
+    m |= QuadReadAcrossY(m);
+    return m != 0u;
 }
 
 uint title_slot(uint idx)
@@ -135,14 +144,14 @@ PSOutput main(PSInput inp)
     // Open material CBV (table C + 0x000) and check Kill #1 (grazing-angle / alpha cutoff).
     uint cbCBase;
     ByteAddressBuffer cbC = open_cbv(tabC, 0u, cbCBase);
-    float2 grazingParams = asfloat(cbC.Load2(min(cbCBase + 160u, RAW_MAX_OFFSET))); // 0xa0: (exp, maxCutoff)
-    const float grazingExp = grazingParams.x;
-    const float maxCutoff  = grazingParams.y;
+    float3 killParams = asfloat(cbC.Load3(min(cbCBase + 156u, RAW_MAX_OFFSET))); // 0x9c: baseCutoff, 0xa0: grazingExp, maxCutoff
+    const float baseCutoff = killParams.x;
+    const float grazingExp = killParams.y;
+    const float maxCutoff  = killParams.z;
 
     [branch]
     if (grazingExp != 0.0f)
     {
-        float baseCutoff = asfloat(cbC.Load(min(cbCBase + 156u, RAW_MAX_OFFSET))); // 0x9c
         float3 dpdx = ddx_coarse(inp.tc11);
         float3 dpdy = ddy_coarse(inp.tc11);
         float3 faceN = safe_normalize(cross(dpdx, dpdy));
@@ -156,7 +165,6 @@ PSOutput main(PSInput inp)
     }
     else
     {
-        float baseCutoff = asfloat(cbC.Load(min(cbCBase + 156u, RAW_MAX_OFFSET))); // 0x9c
         [branch]
         if (baseCutoff != 0.0f)
         {
@@ -216,6 +224,10 @@ PSOutput main(PSInput inp)
                 uint volOff = volIdx * 84u;
 
                 uint bfByteOff = voxDescBuf.Load(raw_off(voxDescBase, volOff));
+                if (bfByteOff == 0xffffffffu)
+                {
+                    continue;
+                }
                 float4 r0 = asfloat(voxDescBuf.Load4(raw_off(voxDescBase, volOff + 4u)));
                 float4 r1 = asfloat(voxDescBuf.Load4(raw_off(voxDescBase, volOff + 20u)));
                 float4 r2 = asfloat(voxDescBuf.Load4(raw_off(voxDescBase, volOff + 36u)));
@@ -244,7 +256,7 @@ PSOutput main(PSInput inp)
                     sdf = length(delta);
                 }
 
-                if (bfByteOff != 0xffffffffu && sdf <= maxDist)
+                if (sdf <= maxDist)
                 {
                     foundVol = true;
                     foundBfOff = bfByteOff;
@@ -266,170 +278,103 @@ PSOutput main(PSInput inp)
                 float occSum = 0.0f;
                 float wSum = 0.0f;
 
+                // Walk (oz, oy, ox) along unit-stride X so adjacent taps in the same
+                // 32-bit bitfield word share one Load, and hoist falloff mode outside.
+                #define FOLIAGE_VOXEL_PASS(PRUNE_RAD, CALC_W)                                              \
+                    for (int oz = -1; oz <= 1; ++oz)                                                       \
+                    {                                                                                      \
+                        int cz = baseCell.z + oz;                                                          \
+                        float dz = fracOff.z + float(cz);                                                  \
+                        float dz2 = dz * dz;                                                               \
+                        if ((PRUNE_RAD) && dz2 >= 2.25f) continue;                                         \
+                        bool inZ = (uint(cz) < foundDims.z);                                               \
+                        uint zRow = inZ ? uint(cz) * foundDims.y : 0u;                                     \
+                        for (int oy = -1; oy <= 1; ++oy)                                                   \
+                        {                                                                                  \
+                            int cy = baseCell.y + oy;                                                      \
+                            float dy = fracOff.y + float(cy);                                              \
+                            float dyz2 = mad(dy, dy, dz2);                                                 \
+                            if ((PRUNE_RAD) && dyz2 >= 2.25f) continue;                                    \
+                            bool inYZ = inZ && (uint(cy) < foundDims.y);                                   \
+                            uint yzRow = inYZ ? (zRow + uint(cy)) * foundDims.x : 0u;                      \
+                            uint cachedWordOff = 0xffffffffu;                                              \
+                            uint cachedWord = 0u;                                                          \
+                            for (int ox = -1; ox <= 1; ++ox)                                               \
+                            {                                                                              \
+                                int cx = baseCell.x + ox;                                                  \
+                                float dx = fracOff.x + float(cx);                                          \
+                                float d2 = mad(dx, dx, dyz2);                                              \
+                                if ((PRUNE_RAD) && d2 >= 2.25f) continue;                                  \
+                                float w = (CALC_W);                                                        \
+                                if (inYZ && (uint(cx) < foundDims.x))                                      \
+                                {                                                                          \
+                                    uint bitIdx = yzRow + uint(cx);                                        \
+                                    uint wordOff = (bitIdx >> 5u) << 2u;                                   \
+                                    if (wordOff != cachedWordOff)                                          \
+                                    {                                                                      \
+                                        cachedWord = matBuf.Load(raw_off(matBase, foundBfOff + wordOff));  \
+                                        cachedWordOff = wordOff;                                           \
+                                    }                                                                      \
+                                    if ((cachedWord & (1u << (bitIdx & 31u))) != 0u)                       \
+                                    {                                                                      \
+                                        occSum += w;                                                       \
+                                    }                                                                      \
+                                }                                                                          \
+                                wSum += w;                                                                 \
+                            }                                                                              \
+                        }                                                                                  \
+                    }
+
                 [branch]
                 if (falloffExp > 0.0f)
                 {
-                    for (int ox = -1; ox <= 1; ++ox)
+                    [branch]
+                    if (falloffExp == 1.0f)
                     {
-                        int cx = baseCell.x + ox;
-                        bool inX = (uint(cx) < foundDims.x);
-                        float dx = fracOff.x + float(cx);
-                        float dx2 = dx * dx;
-
-                        for (int oy = -1; oy <= 1; ++oy)
-                        {
-                            int cy = baseCell.y + oy;
-                            bool inXY = inX && (uint(cy) < foundDims.y);
-                            float dy = fracOff.y + float(cy);
-                            float dxy2 = mad(dy, dy, dx2);
-                            if (dxy2 >= 2.25f) continue;
-
-                            for (int oz = -1; oz <= 1; ++oz)
-                            {
-                                int cz = baseCell.z + oz;
-                                float dz = fracOff.z + float(cz);
-                                float d2 = mad(dz, dz, dxy2);
-                                if (d2 >= 2.25f) continue;
-
-                                float t = saturate((sqrt(d2) - 1.5f) * NEG_TWO_THIRDS);
-                                float w;
-                                [branch]
-                                if (falloffExp == 1.0f)
-                                {
-                                    w = t;
-                                }
-                                else if (falloffExp == 2.0f)
-                                {
-                                    w = t * t;
-                                }
-                                else
-                                {
-                                    w = exp2(falloffExp * log2(t));
-                                }
-
-                                if (inXY && (uint(cz) < foundDims.z))
-                                {
-                                    uint bitIdx = (uint(cz) * foundDims.y + uint(cy)) * foundDims.x + uint(cx);
-                                    uint wordOff = (bitIdx >> 5u) << 2u;
-                                    uint bits = matBuf.Load(raw_off(matBase, foundBfOff + wordOff));
-                                    if ((bits & (1u << (bitIdx & 31u))) != 0u)
-                                    {
-                                        occSum += w;
-                                    }
-                                }
-                                wSum += w;
-                            }
-                        }
+                        FOLIAGE_VOXEL_PASS(true, saturate((sqrt(d2) - 1.5f) * NEG_TWO_THIRDS))
+                    }
+                    else if (falloffExp == 2.0f)
+                    {
+                        FOLIAGE_VOXEL_PASS(true, saturate((sqrt(d2) - 1.5f) * NEG_TWO_THIRDS) * saturate((sqrt(d2) - 1.5f) * NEG_TWO_THIRDS))
+                    }
+                    else
+                    {
+                        FOLIAGE_VOXEL_PASS(true, exp2(falloffExp * log2(saturate((sqrt(d2) - 1.5f) * NEG_TWO_THIRDS))))
                     }
                 }
                 else
                 {
-                    for (int ox = -1; ox <= 1; ++ox)
+                    [branch]
+                    if (falloffExp == 0.0f)
                     {
-                        int cx = baseCell.x + ox;
-                        bool inX = (uint(cx) < foundDims.x);
-                        float dx = fracOff.x + float(cx);
-                        float dx2 = dx * dx;
-
-                        for (int oy = -1; oy <= 1; ++oy)
-                        {
-                            int cy = baseCell.y + oy;
-                            bool inXY = inX && (uint(cy) < foundDims.y);
-                            float dy = fracOff.y + float(cy);
-                            float dxy2 = mad(dy, dy, dx2);
-
-                            for (int oz = -1; oz <= 1; ++oz)
-                            {
-                                int cz = baseCell.z + oz;
-                                float w = 1.0f;
-                                if (falloffExp != 0.0f)
-                                {
-                                    float dz = fracOff.z + float(cz);
-                                    float t = saturate((sqrt(mad(dz, dz, dxy2)) - 1.5f) * NEG_TWO_THIRDS);
-                                    w = exp2(falloffExp * log2(t));
-                                }
-
-                                if (inXY && (uint(cz) < foundDims.z))
-                                {
-                                    uint bitIdx = (uint(cz) * foundDims.y + uint(cy)) * foundDims.x + uint(cx);
-                                    uint wordOff = (bitIdx >> 5u) << 2u;
-                                    uint bits = matBuf.Load(raw_off(matBase, foundBfOff + wordOff));
-                                    if ((bits & (1u << (bitIdx & 31u))) != 0u)
-                                    {
-                                        occSum += w;
-                                    }
-                                }
-                                wSum += w;
-                            }
-                        }
+                        FOLIAGE_VOXEL_PASS(false, 1.0f)
+                    }
+                    else
+                    {
+                        FOLIAGE_VOXEL_PASS(false, exp2(falloffExp * log2(saturate((sqrt(d2) - 1.5f) * NEG_TWO_THIRDS))))
                     }
                 }
+
+                #undef FOLIAGE_VOXEL_PASS
 
                 voxOcc = mad(-occSum, rcp(wSum), 1.0f);
             }
         }
     }
 
-    // Sample normal & spec/rough/tint maps (implicit derivatives valid for whole 2x2 quad).
-    Texture2D<float4> normTex = ResourceDescriptorHeap[normSlot];
-    Texture2D<float4> specTex = ResourceDescriptorHeap[specSlot];
-    SamplerState sampNorm = SamplerDescriptorHeap[75];
-    SamplerState sampSpec = SamplerDescriptorHeap[67];
-
-    float2 normRG = normTex.Sample(sampNorm, uv).xy;
-    float4 specSample = specTex.Sample(sampSpec, uv);
-
-    // Material constants from cbC.
-    float2 c20 = asfloat(cbC.Load2(min(cbCBase + 32u, RAW_MAX_OFFSET)));  // 0x20: tintStrength, lumaScale
+    // Material constants from cbC + distance fade / IGN dither test (Kill #2),
+    // hoisted ahead of normal/spec texture sampling and TBN/SpecAA math so
+    // fully-killed 2x2 quads skip all GBuffer shading work while partial quads
+    // keep helper lanes active until normal derivatives finish.
     float3 c84 = asfloat(cbC.Load3(min(cbCBase + 132u, RAW_MAX_OFFSET))); // 0x84: normalScale, grazingRoughScale, alphaScale
-
-    // Tangent-space normal -> world-space normal.
-    float2 nTS_xy = mad(normRG, 2.0f, -1.0f);
-    float nTS_z = sqrt(max(asfloat(0x38d1b717u), mad(-nTS_xy.x, nTS_xy.x, mad(-nTS_xy.y, nTS_xy.y, 1.0f))));
-    if (c84.x != 1.0f)
-    {
-        nTS_xy *= c84.x;
-    }
-
-    float3 vtxN = inp.tc1 * faceSign;
-    float3 N_ws = safe_normalize(inp.tc2 * nTS_xy.x + inp.tc3 * nTS_xy.y + vtxN * nTS_z);
-
-    // Specular anti-aliasing from coarse normal derivatives + grazing roughness boost.
-    float3 dNdx = ddx_coarse(N_ws);
-    float3 dNdy = ddy_coarse(N_ws);
-    float normVar = dot(dNdy, dNdy) + dot(dNdx, dNdx);
 
     uint frmBase;
     ByteAddressBuffer frmBuf = open_raw(tabA, 1760u, frmBase); // 0x6e0
-    float roughMipBias = asfloat(frmBuf.Load(raw_off(frmBase, 1568u))); // 0x620
-
-    const float INV_TWO_PI = asfloat(0x3e22f983u);
-    float specAA = sqrt(min(asfloat(0x3e3851ecu), (INV_TWO_PI * normVar) * (roughMipBias + 1.0f)));
-
-    float3 viewDir = safe_normalize(inp.tc4);
-    float fres1 = saturate(1.0f + dot(N_ws, viewDir));
-    float fres2 = fres1 * fres1;
-    float fres4 = fres2 * fres2;
-    float fres10 = (fres4 * fres4) * fres2;
-    float baseRough = mad(fres10, mad(c84.y + 1.0f, specSample.g, -specSample.g), specSample.g);
-    float roughness = saturate(baseRough + specAA);
-
-    // Albedo vertex tinting.
-    float luma = mad(asfloat(0x3d93a92au), albedo.b, mad(asfloat(0x3e59999au), albedo.r, asfloat(0x3f372474u) * albedo.g));
-    float tintLuma = c20.y * luma;
-    float tintMask = c20.x * (specSample.a * inp.color1.w);
-    float3 tintedAlbedo = mad(mad(tintLuma, inp.color1.rgb, -albedo.rgb), tintMask, albedo.rgb);
-
-    // Motion vectors & distance fade.
-    uint jitterBase;
-    ByteAddressBuffer jitterBuf = open_raw(tabB, FOLIAGE_JITTER_TABLE_B_OFF, jitterBase);
-    float2 jitterDelta = asfloat(jitterBuf.Load2(raw_off(jitterBase, 68u))); // 0x44, 0x48
-
-    float invPrevW = rcp(inp.tc6.w);
-    float2 mv = mad(jitterDelta, 0.5f, mad(inp.tc6.xy, invPrevW, -inp.svPos.xy));
 
     int uvInt = int(10.0f * uv.y);
     float opacity = voxOcc * inp.color3;
+    bool mvHasFade = false;
+    float fadeT3 = 1.0f;
 
     [branch]
     if ((objFlags & 2u) == 0u)
@@ -440,14 +385,13 @@ PSOutput main(PSInput inp)
         {
             float2 fadeRange = asfloat(frmBuf.Load2(raw_off(frmBase, 1512u))); // 0x5e8, 0x5ec
             float fadeT = saturate(fadeRange.y * (inp.svPos.w - fadeRange.x));
-            float fadeT3 = (fadeT * fadeT) * fadeT;
+            fadeT3 = (fadeT * fadeT) * fadeT;
             opacity *= fadeT;
-            mv *= fadeT3;
+            mvHasFade = true;
             uvInt = int(fadeT3 * float(uvInt));
         }
     }
 
-    // Interleaved Gradient Noise dither test (Kill #2).
     uint frameIdx = frmBuf.Load(raw_off(frmBase, 1520u)); // 0x5f0
     uint seed = (((uint(uvInt) << 4u) | 9u) + frameIdx) & 63u;
     float2 ignPos = mad(asfloat(0x40b2d2d8u), float(seed), inp.svPos.xy);
@@ -466,9 +410,74 @@ PSOutput main(PSInput inp)
     float invOp = 1.0f - opacity;
     float fadeFactor = (ditherInv != 0u) ? (ditherFadeW * invOp) : mad(-ditherFadeW, invOp, 1.0f);
     float alphaVal = saturate((c84.z * albedo.a) * alphaMul);
-    if (ign > alphaVal * fadeFactor)
+    bool alive2 = !(ign > alphaVal * fadeFactor);
+    if (!quad_any(alive2 && !IsHelperLane()))
     {
         discard;
+        return (PSOutput)0;
+    }
+
+    // Sample normal & spec/rough/tint maps (implicit derivatives valid for whole 2x2 quad).
+    Texture2D<float4> normTex = ResourceDescriptorHeap[normSlot];
+    Texture2D<float4> specTex = ResourceDescriptorHeap[specSlot];
+    SamplerState sampNorm = SamplerDescriptorHeap[75];
+    SamplerState sampSpec = SamplerDescriptorHeap[67];
+
+    float2 normRG = normTex.Sample(sampNorm, uv).xy;
+    float4 specSample = specTex.Sample(sampSpec, uv);
+
+    // Tangent-space normal -> world-space normal.
+    float2 nTS_xy = mad(normRG, 2.0f, -1.0f);
+    float nTS_z = sqrt(max(asfloat(0x38d1b717u), mad(-nTS_xy.x, nTS_xy.x, mad(-nTS_xy.y, nTS_xy.y, 1.0f))));
+    if (c84.x != 1.0f)
+    {
+        nTS_xy *= c84.x;
+    }
+
+    float3 vtxN = inp.tc1 * faceSign;
+    float3 N_ws = safe_normalize(inp.tc2 * nTS_xy.x + inp.tc3 * nTS_xy.y + vtxN * nTS_z);
+
+    // Specular anti-aliasing from coarse normal derivatives (needs active quad helper lanes).
+    float3 dNdx = ddx_coarse(N_ws);
+    float3 dNdy = ddy_coarse(N_ws);
+
+    if (!alive2)
+    {
+        discard;
+        return (PSOutput)0;
+    }
+
+    float normVar = dot(dNdy, dNdy) + dot(dNdx, dNdx);
+    float roughMipBias = asfloat(frmBuf.Load(raw_off(frmBase, 1568u))); // 0x620
+
+    const float INV_TWO_PI = asfloat(0x3e22f983u);
+    float specAA = sqrt(min(asfloat(0x3e3851ecu), (INV_TWO_PI * normVar) * (roughMipBias + 1.0f)));
+
+    float3 viewDir = safe_normalize(inp.tc4);
+    float fres1 = saturate(1.0f + dot(N_ws, viewDir));
+    float fres2 = fres1 * fres1;
+    float fres4 = fres2 * fres2;
+    float fres10 = (fres4 * fres4) * fres2;
+    float baseRough = mad(fres10, mad(c84.y + 1.0f, specSample.g, -specSample.g), specSample.g);
+    float roughness = saturate(baseRough + specAA);
+
+    // Albedo vertex tinting + remaining cbC loads.
+    float2 c20 = asfloat(cbC.Load2(min(cbCBase + 32u, RAW_MAX_OFFSET)));  // 0x20: tintStrength, lumaScale
+    float luma = mad(asfloat(0x3d93a92au), albedo.b, mad(asfloat(0x3e59999au), albedo.r, asfloat(0x3f372474u) * albedo.g));
+    float tintLuma = c20.y * luma;
+    float tintMask = c20.x * (specSample.a * inp.color1.w);
+    float3 tintedAlbedo = mad(mad(tintLuma, inp.color1.rgb, -albedo.rgb), tintMask, albedo.rgb);
+
+    // Motion vectors.
+    uint jitterBase;
+    ByteAddressBuffer jitterBuf = open_raw(tabB, FOLIAGE_JITTER_TABLE_B_OFF, jitterBase);
+    float2 jitterDelta = asfloat(jitterBuf.Load2(raw_off(jitterBase, 68u))); // 0x44, 0x48
+
+    float invPrevW = rcp(inp.tc6.w);
+    float2 mv = mad(jitterDelta, 0.5f, mad(inp.tc6.xy, invPrevW, -inp.svPos.xy));
+    if (mvHasFade)
+    {
+        mv *= fadeT3;
     }
 
     // Octahedral normal encoding.

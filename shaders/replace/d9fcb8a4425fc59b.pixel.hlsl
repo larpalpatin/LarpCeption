@@ -61,12 +61,9 @@ Texture2D<float4> heap_tex2d(uint idx) {
 }
 
 bool quad_any(bool cond) {
-    uint b = cond ? 1u : 0u;
-    uint m = b
-        | QuadReadLaneAt(b, 0u)
-        | QuadReadLaneAt(b, 1u)
-        | QuadReadLaneAt(b, 2u)
-        | QuadReadLaneAt(b, 3u);
+    uint m = cond ? 1u : 0u;
+    m |= QuadReadAcrossX(m);
+    m |= QuadReadAcrossY(m);
     return m != 0u;
 }
 
