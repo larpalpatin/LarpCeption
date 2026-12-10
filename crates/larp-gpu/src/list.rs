@@ -1073,6 +1073,7 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
             crate::copystat::add(crate::copystat::C::WaitsForBuffers, 1);
         }
         if !host.is_empty() {
+            crate::barriers::flush(list);
             #[cfg(feature = "diagnostics")]
             crate::barriers::other_barrier(list);
             use windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_BARRIER;
@@ -1184,7 +1185,7 @@ fn copy_owned(list: &crate::host::HostList, dst: u64, src: u64, len: u64) -> boo
     } else {
         list.note_op(|| format!("title copy {src:#x} -> {dst:#x} ({len:#x} bytes) on the card, from a buffer object's copy"));
     }
-    crate::barriers::wait(list, crate::barriers::Wait::CopyBefore);
+    crate::barriers::wait(list, crate::barriers::Wait::BufferCopyBefore);
     list.mark_work();
     // SAFETY: an open list; the ranges lie in the live buffers (checked
     // above), which the list keeps.
@@ -1210,7 +1211,7 @@ fn copy_owned(list: &crate::host::HostList, dst: u64, src: u64, len: u64) -> boo
             list.list.CopyBufferRegion(&to.buffer, into, &from.buffer, at, len);
         }
     }
-    crate::barriers::wait(list, crate::barriers::Wait::CopyAfter);
+    crate::barriers::wait(list, crate::barriers::Wait::BufferCopyAfter);
     true
 }
 
@@ -1273,6 +1274,7 @@ extern "system" fn copy_resource(this: This, dst: This, src: This) {
         crate::texture::host_written(dst);
         #[cfg(feature = "diagnostics")]
         list.note_op(|| format!("copy resource {src:?} to {dst:?}"));
+        crate::barriers::flush(list);
         list.mark_work();
         // SAFETY: an open list and live textures.
         unsafe { list.list.CopyResource(to, from) };
@@ -1437,6 +1439,7 @@ extern "system" fn copy_texture_region(
         }
     }
     const _: () = assert!(size_of::<CopyLocation>() == size_of::<D3D12_TEXTURE_COPY_LOCATION>());
+    crate::barriers::flush(list);
     list.mark_work();
     // SAFETY: an open list; both locations in the host's layout, naming
     // live resources; the box is the title's (same layout).
@@ -1474,7 +1477,7 @@ fn owned_footprint_source(
     #[cfg(feature = "diagnostics")]
     crate::regions::on_card(0, data as usize, bytes as usize);
     let at = shadow.offset(data);
-    crate::barriers::wait(list, crate::barriers::Wait::CopyBefore);
+    crate::barriers::wait(list, crate::barriers::Wait::BufferCopyBefore);
     if at.is_multiple_of(u64::from(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT)) {
         return Some((shadow.buffer.clone(), at));
     }
@@ -1562,7 +1565,7 @@ fn read_back(
         to.resource = buffer.as_raw().cast_const().cast();
         to.footprint = placed;
         let host_box = (!source_box.is_null()).then(|| source_box.cast::<D3D12_BOX>());
-        crate::barriers::wait(list, crate::barriers::Wait::CopyBefore);
+        crate::barriers::wait(list, crate::barriers::Wait::BufferCopyBefore);
         list.mark_work();
         // SAFETY: an open list; both locations in the host's layout, naming
         // a live texture and the live host copy, which the list keeps; the
@@ -1572,7 +1575,7 @@ fn read_back(
             list.list
                 .CopyTextureRegion((&raw const to).cast(), 0, 0, 0, (&raw const from).cast(), host_box)
         };
-        crate::barriers::wait(list, crate::barriers::Wait::CopyAfter);
+        crate::barriers::wait(list, crate::barriers::Wait::BufferCopyAfter);
         return Ok(());
     }
     let buffer = host.read_back_buffer(crate::hostmem::Pool::ReadBack, size).ok_or("no read-back buffer")?;
@@ -1594,6 +1597,7 @@ fn read_back(
             src.resource, src.footprint.offset as u32, dst.resource, dst.footprint.offset
         )
     });
+    crate::barriers::flush(list);
     list.mark_work();
     // SAFETY: an open list; both locations in the host's layout (asserted
     // in `copy_texture_region`), naming a live texture and our buffer, which
@@ -1651,9 +1655,12 @@ pub(crate) fn copy_into_block(
     list.note_op(|| format!("copy of {resource:?} sub {subresource} into a readback item's block"));
     list.mark_work();
     if let Some([to_barrier, _]) = bracket {
+        crate::barriers::flush(list);
         crate::barriers::record_textures(&list.list, &[to_barrier]);
     } else if copy.rest().is_none() {
         crate::barriers::wait(list, crate::barriers::Wait::CopyBefore);
+    } else {
+        crate::barriers::flush(list);
     }
     // SAFETY: an open list; a live texture and our buffer, which the list
     // keeps until it is reset; the footprint lies in the buffer.
@@ -1721,6 +1728,7 @@ extern "system" fn resolve(
         crate::texture::host_written(dst);
         #[cfg(feature = "diagnostics")]
         list.note_op(|| format!("resolve {src:?} to {dst:?} format {format}"));
+        crate::barriers::flush(list);
         list.mark_work();
         // SAFETY: an open list and live textures; the region is inside both.
         unsafe {
@@ -1800,6 +1808,7 @@ extern "system" fn clear_rtv(
     crate::passrec::clear(list, record.resource as usize, || format!("colour to {color:?}, {count} rectangles"));
     const RENDER_TARGET: u32 = 0x4;
     let rtv = host.rtv_with_bounds(0, Some(texture), Some(bounds), record.desc().as_ref());
+    crate::barriers::flush(list);
     list.mark_work();
     // SAFETY: an open list, a fresh view of a live texture.
     unsafe {
@@ -1860,6 +1869,7 @@ extern "system" fn clear_dsv(
     let Some(dsv) = host.dsv(texture, record.depth_desc().as_ref()) else {
         return;
     };
+    crate::barriers::flush(list);
     list.mark_work();
     // SAFETY: an open list, a fresh view of a live texture.
     unsafe {
@@ -2576,6 +2586,9 @@ impl ValueWait {
 
 fn wait_for(this: This, address: u64, comparison: u32, reference: u64, mask: Option<u32>) {
     let _zone = larp_tracy::zone_fine!("list: wait for a memory value");
+    if let Some(list) = host_list(this) {
+        crate::barriers::flush(list);
+    }
     let wait = ValueWait {
         address,
         comparison,
@@ -2661,11 +2674,17 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
 /// (the clocks a few frames later for its frame statistics, the
 /// watchdog's location markers at a crash).
 extern "system" fn write32(this: This, address: u64, value: u32, _flush: u32, _flags: u32) {
+    if let Some(list) = host_list(this) {
+        crate::barriers::flush(list);
+    }
     crate::queues::write(crate::queues::WRITE_VALUE32);
     value_written(this, address, u64::from(value));
     write_value(this, address, Written::Value(u64::from(value)), 4);
 }
 extern "system" fn write64(this: This, address: u64, value: u64, _flush: u32, flags: u32) {
+    if let Some(list) = host_list(this) {
+        crate::barriers::flush(list);
+    }
     const GPU_TIMESTAMP: u32 = 1;
     const SYSTEM_TIMESTAMP: u32 = 2;
     let what = match flags {

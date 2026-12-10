@@ -3921,6 +3921,14 @@ impl State {
     /// could not be given a view.
     pub(crate) fn bind(&mut self, list: &HostList, p: &HostPipeline, compute: bool) -> bool {
         let _zone = larp_tracy::zone_fine!("draw: bind (pipeline, roots, tables)");
+        // Loom C51/C67B: flush pending title/RT/copy barriers right before GPU work.
+        // Compute dispatches narrow pure-shading SyncAfter to SYNC_COMPUTE_SHADING
+        // and defer graphics shading sync until the next draw/copy/close.
+        if compute {
+            crate::barriers::flush_for_dispatch(list);
+        } else {
+            crate::barriers::flush(list);
+        }
         // Scope thread-local weak shadow lookups (`descriptor::host::find_in_list`)
         // to this list while binding this draw/dispatch (zero TLS traffic when off).
         let _memo = crate::descriptor::host::copy_memo()
@@ -5295,6 +5303,9 @@ impl State {
     /// (`DispatchX` with the hardware's `USE_THREAD_DIMENSIONS`), else
     /// thread groups.
     pub(crate) fn dispatch(&mut self, list: &HostList, x: u32, y: u32, z: u32, threads: bool) {
+        if x == 0 || y == 0 || z == 0 {
+            return;
+        }
         if crate::pipeline::is_skipped(self.pipeline as This) {
             DROPPED.fetch_add(1, Ordering::Relaxed);
             #[cfg(feature = "diagnostics")]
@@ -6156,6 +6167,9 @@ impl State {
     /// Runs a mesh dispatch of `x` groups on the host (the title's mesh
     /// programs are one-dimensional).
     pub(crate) fn dispatch_mesh(&mut self, list: &HostList, x: u32) {
+        if x == 0 {
+            return;
+        }
         if self.masked_out() {
             return;
         }
@@ -7626,6 +7640,9 @@ impl State {
         first: u32,
         first_instance: u32,
     ) {
+        if vertices == 0 || instances == 0 {
+            return;
+        }
         if self.masked_out() {
             return;
         }
@@ -7944,6 +7961,9 @@ impl State {
         base: i32,
         first_instance: u32,
     ) {
+        if indices == 0 || instances == 0 {
+            return;
+        }
         if self.masked_out() {
             return;
         }
@@ -8018,6 +8038,9 @@ impl State {
         arguments: u64,
         count: Option<u64>,
     ) -> bool {
+        if max == 0 {
+            return true;
+        }
         // Skip before the argument clamp can mutate the indirect buffer.
         if crate::pipeline::is_skipped(self.pipeline as This) {
             #[cfg(feature = "diagnostics")]
@@ -8113,7 +8136,11 @@ impl State {
         } else {
             None
         };
+        let split_n = split_param
+            .and(p.stages.first())
+            .and_then(|stage| crate::indirect::split_parts(stage.shader.hash.as_str()));
         let parts = split_param
+            .zip(split_n)
             .zip(host_signature(DISPATCH, crate::indirect::PART_BYTES as u32));
         let (clamped, at) = {
             args.refresh(list, arguments, len, Ask::sized(Who::Indirect, len));
@@ -8209,8 +8236,8 @@ impl State {
         // SAFETY: an open list with everything set; the scratch buffer and
         // host copies are kept alive by the list, and the signature is cached.
         unsafe {
-            if let Some(((param, dword), signature)) = &parts {
-                for part in 0..crate::indirect::SPLIT {
+            if let Some((((param, dword), n_parts), signature)) = &parts {
+                for part in 0..*n_parts {
                     list.list.SetComputeRoot32BitConstant(*param, part * crate::indirect::PART, *dword);
                     let at = at + u64::from(part) * crate::indirect::PART_BYTES;
                     list.list.ExecuteIndirect(signature, 1, bounded, at, None, 0);

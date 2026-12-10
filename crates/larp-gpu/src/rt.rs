@@ -2613,6 +2613,7 @@ fn compact_own(l: &HostList, l4: &ID3D12GraphicsCommandList4) {
     if copies.is_empty() {
         return;
     }
+    crate::barriers::flush(l);
     l.mark_work();
     l.note_rt_write();
     let mut seen: Vec<usize> = Vec::with_capacity(copies.len() * 2);
@@ -2848,18 +2849,45 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
             D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_CLONE
         };
         let copies_pool = !share_range && from_range.is_some() && copy_pass_range.is_some();
-        let (pre_targets, pre_len) = pre_copy_uav_targets(
-            &from_resource,
-            &resource,
-            copies_pool.then_some(&ready.copies._pool),
-        );
-        let pre_barriers = pre_targets.map(uav_barrier_for);
+        // Loom C67A: replace legacy `uav_barrier_for` with scoped Enhanced Barriers +
+        // deferred RT post-barrier so compaction/clone copies never stall graphics waves
+        // and consecutive disjoint compaction copies overlap on RT cores.
+        let compact_ranges = [(from_gpu, from_gpu.saturating_add(size.max(1))), (gpu, gpu.saturating_add(size.max(1)))];
+        let compact_parallel = crate::perf_flags::rt_parallel_blas();
+        let compact_overlap = if compact_parallel {
+            crate::barriers::prepare_blas_batch(l, &compact_ranges, top).is_overlap()
+        } else {
+            crate::barriers::flush(l);
+            false
+        };
         // SAFETY: an open list; both structures (and the process-lifetime positions pool)
         // live while the list holds them.
         l.mark_work();
         l.note_rt_write();
         unsafe {
-            l4.ResourceBarrier(&pre_barriers[..pre_len]);
+            if compact_parallel {
+                if !compact_overlap {
+                    rt_global_barrier(
+                        l,
+                        D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE
+                            | D3D12_BARRIER_SYNC_COPY_RAYTRACING_ACCELERATION_STRUCTURE
+                            | D3D12_BARRIER_SYNC_COMPUTE_SHADING,
+                        D3D12_BARRIER_SYNC_COPY_RAYTRACING_ACCELERATION_STRUCTURE | D3D12_BARRIER_SYNC_COMPUTE_SHADING,
+                        D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE | D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+                        D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ
+                            | D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE
+                            | D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+                    );
+                }
+            } else {
+                let (pre_targets, pre_len) = pre_copy_uav_targets(
+                    &from_resource,
+                    &resource,
+                    copies_pool.then_some(&ready.copies._pool),
+                );
+                let pre_barriers = pre_targets.map(uav_barrier_for);
+                l4.ResourceBarrier(&pre_barriers[..pre_len]);
+            }
             l4.CopyRaytracingAccelerationStructure(gpu, from_gpu, how);
         }
         if !share_range && let (Some(f), Some(r)) = (&from_range, &copy_pass_range) {
@@ -2881,9 +2909,11 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
         } else if let Some(r) = &range {
             l.hold(Box::new(r.arc()));
         }
-        // SAFETY: an open list; targeted UAV barriers on the written AS (and positions pool if copied).
+        // SAFETY: an open list; targeted Enhanced/deferred RT barrier on the written AS.
         unsafe {
-            if copies_pool {
+            if compact_parallel {
+                crate::barriers::defer_rt_post_barrier(l, &compact_ranges, top);
+            } else if copies_pool {
                 l4.ResourceBarrier(&[uav_barrier_for(&resource), uav_barrier_for(&ready.copies._pool)]);
             } else {
                 l4.ResourceBarrier(&[uav_barrier_for(&resource)]);
@@ -3690,6 +3720,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             continue;
         };
         if !pre_decode_ordered {
+            crate::barriers::flush_for_dispatch(l);
             l.mark_work();
             // SAFETY: an open list; decoders may read prior title shader writes.
             unsafe { l.list.ResourceBarrier(&[uav_barrier()]) };
@@ -3737,10 +3768,12 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         && let Some(out) = buffer(decoded, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "ray tracing decoded inputs")
     {
         if !pre_decode_ordered {
+            crate::barriers::flush_for_dispatch(l);
             l.mark_work();
             // The decoders can read title shader writes, just like the builds.
             // SAFETY: an open list.
             unsafe { l.list.ResourceBarrier(&[uav_barrier()]) };
+            pre_decode_ordered = true;
         }
         // SAFETY: a live buffer.
         let base = unsafe { out.GetGPUVirtualAddress() };
@@ -3820,6 +3853,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         };
         let (first, synchronize) = instances_prepared.push(array.at, passes);
         if first {
+            crate::barriers::flush_for_dispatch(l);
             ready.copies.instances.bind(l);
             l.keep(&ready.counts);
         }
@@ -4213,23 +4247,77 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     };
     // SAFETY: a live buffer.
     let base = scratch.as_ref().map_or(0, |s| unsafe { s.GetGPUVirtualAddress() });
-    // Order prior title work, destination structures, and title-supplied
-    // scratch buffers unless the pre-decode global UAV barrier already ran on
-    // this batch. (The instance preparation path only emits targeted barriers
-    // on `_pool`, `counts`, and the instance source buffer, not TLAS dest or
-    // title scratch.)
-    barriers.clear();
-    if !pre_decode_ordered {
-        barriers.push(uav_barrier());
-    }
-    if let Some(p) = &post {
-        barriers.push(transition(&p.resource, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
-    }
+    // Loom C66/C67A: unlock parallel RT overlap for disjoint pure-BLAS and pure-TLAS
+    // batches whenever no GPU `CopyBufferRegion` from `post.resource` runs.
+    let parallel_mode = crate::perf_flags::rt_parallel_blas();
+    let has_gpu_post_copy = post.is_some()
+        && descs.iter().any(|(_, k, slot)| {
+            slot.is_some()
+                && jobs[*k]
+                    .posts
+                    .iter()
+                    .any(|&dest| !crate::pieces::holds(dest, 8) && !crate::regions::owned(dest as usize, 8))
+        });
+    let pure_blas = tops.is_empty();
+    let pure_tlas = !tops.is_empty() && tops.len() == descs.len();
+    let parallel_rt = parallel_mode && (pure_blas || pure_tlas) && !has_gpu_post_copy;
+    let rt_ranges: Vec<(u64, u64)> = if parallel_rt {
+        let mut ranges = Vec::with_capacity(descs.len() * 2);
+        for ((desc, _, _), &(at, scratch_size, result_size)) in descs.iter().zip(&build_memory) {
+            let s_start = match at {
+                Ok(title) => title,
+                Err(offset) => base + offset,
+            };
+            ranges.push((s_start, s_start.saturating_add(scratch_size.max(1))));
+            let d_start = desc.DestAccelerationStructureData;
+            ranges.push((d_start, d_start.saturating_add(result_size.max(1))));
+        }
+        ranges
+    } else {
+        Vec::new()
+    };
+    let overlap_rt = if parallel_rt {
+        crate::barriers::prepare_blas_batch(l, &rt_ranges, pure_tlas).is_overlap()
+    } else {
+        crate::barriers::flush(l);
+        false
+    };
     l.mark_work();
     l.note_rt_write();
-    if !barriers.is_empty() {
-        // SAFETY: an open list; the post-build buffer is new, in the common state.
-        unsafe { l4.ResourceBarrier(&barriers) };
+    if parallel_mode {
+        if !overlap_rt && !pre_decode_ordered {
+            // SAFETY: an open list; scoped compute/RT Enhanced Barrier (never stalls graphics waves).
+            // `post.resource` is freshly created in COMMON and implicitly promotes to UAV.
+            unsafe {
+                rt_global_barrier(
+                    l,
+                    D3D12_BARRIER_SYNC_COMPUTE_SHADING
+                        | D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE
+                        | D3D12_BARRIER_SYNC_COPY_RAYTRACING_ACCELERATION_STRUCTURE,
+                    D3D12_BARRIER_SYNC_COMPUTE_SHADING
+                        | D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE,
+                    D3D12_BARRIER_ACCESS_UNORDERED_ACCESS
+                        | D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE,
+                    D3D12_BARRIER_ACCESS_SHADER_RESOURCE
+                        | D3D12_BARRIER_ACCESS_UNORDERED_ACCESS
+                        | D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ
+                        | D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE,
+                );
+            }
+        }
+    } else {
+        // Legacy path (`LARP_RT_PARALLEL_BLAS=0`).
+        barriers.clear();
+        if !pre_decode_ordered {
+            barriers.push(uav_barrier());
+        }
+        if let Some(p) = &post {
+            barriers.push(transition(&p.resource, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
+        }
+        if !barriers.is_empty() {
+            // SAFETY: an open list; the post-build buffer is new, in the common state.
+            unsafe { l4.ResourceBarrier(&barriers) };
+        }
     }
     l.used_pipeline("[layer: host ray-tracing builds]");
     // The copies of the positions, from what the builds read.
@@ -4259,7 +4347,19 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                     scratch_size,
                 )
             }) {
-                l4.ResourceBarrier(&[uav_barrier()]);
+                if parallel_mode {
+                    rt_global_barrier(
+                        l,
+                        D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE | D3D12_BARRIER_SYNC_COMPUTE_SHADING,
+                        D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE | D3D12_BARRIER_SYNC_COMPUTE_SHADING,
+                        D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE | D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+                        D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ
+                            | D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE
+                            | D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+                    );
+                } else {
+                    l4.ResourceBarrier(&[uav_barrier()]);
+                }
             }
             let info = slot.map(|s| D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC {
                 DestBuffer: post_gpu + 8 * u64::from(s),
@@ -4267,23 +4367,45 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             });
             l4.BuildRaytracingAccelerationStructure(desc, info.as_ref().map(std::slice::from_ref));
         }
-        barriers.clear();
-        barriers.push(uav_barrier());
-        if lean
-            && let Some(p) = &post
-        {
-            barriers.push(transition(
-                &p.resource,
-                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                D3D12_RESOURCE_STATE_COPY_SOURCE,
-            ));
+        if parallel_rt {
+            // Loom C50A/C67A: defer the post-build RT barrier until opposite-level RT,
+            // trace dispatch, draw, copy, conflicting scratch/dest, or Close().
+            crate::barriers::defer_rt_post_barrier(l, &rt_ranges, pure_tlas);
+        } else if parallel_mode {
+            // Scoped post-build Enhanced Barrier (orders TLAS reads, RT trace, and post-build copies
+            // without stalling graphics/pixel/mesh waves).
+            rt_global_barrier(
+                l,
+                D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE | D3D12_BARRIER_SYNC_COMPUTE_SHADING,
+                D3D12_BARRIER_SYNC_COMPUTE_SHADING
+                    | D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE
+                    | D3D12_BARRIER_SYNC_COPY_RAYTRACING_ACCELERATION_STRUCTURE
+                    | D3D12_BARRIER_SYNC_COPY,
+                D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE | D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+                D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ
+                    | D3D12_BARRIER_ACCESS_SHADER_RESOURCE
+                    | D3D12_BARRIER_ACCESS_UNORDERED_ACCESS
+                    | D3D12_BARRIER_ACCESS_COPY_SOURCE,
+            );
+        } else {
+            barriers.clear();
+            barriers.push(uav_barrier());
+            if lean
+                && let Some(p) = &post
+            {
+                barriers.push(transition(
+                    &p.resource,
+                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                    D3D12_RESOURCE_STATE_COPY_SOURCE,
+                ));
+            }
+            l4.ResourceBarrier(&barriers);
         }
-        l4.ResourceBarrier(&barriers);
     }
     for (dest, resource, gpu, span, holds) in &tops {
         shown_built(l, *dest, resource, *gpu, span, holds);
     }
-    give_sizes(l, post.as_ref(), &jobs, &descs, lean);
+    give_sizes(l, post.as_ref(), &jobs, &descs, lean, parallel_mode);
     if let Some(scratch) = &scratch {
         l.keep(scratch);
     }
@@ -4476,9 +4598,10 @@ fn give_sizes(
     jobs: &[Job],
     descs: &[(D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC, usize, Option<u32>)],
     lean: bool,
+    lazy_post: bool,
 ) {
     if let Some(post) = post {
-        if !lean {
+        if !lean && !lazy_post {
             // SAFETY: an open list; the buffer was written by this list's builds.
             unsafe {
                 l.list.ResourceBarrier(&[
@@ -4490,6 +4613,7 @@ fn give_sizes(
         l.keep(&post.resource);
     }
     let mut copied = false;
+    let mut post_transitioned = !lazy_post;
     for (_, k, slot) in descs {
         let job = &jobs[*k];
         if job.posts.is_empty() {
@@ -4524,6 +4648,21 @@ fn give_sizes(
                 C[C_POST_NO_COPY].fetch_add(1, Ordering::Relaxed);
                 continue;
             };
+            // Loom C66: transition `post.resource` to COPY_SOURCE lazily only when an
+            // actual GPU `CopyBufferRegion` is recorded (zero legacy barrier when only
+            // CPU `defer_write` or no post-asks are present).
+            if !post_transitioned {
+                // SAFETY: an open list; the post-build Enhanced Barrier in `record_jobs`
+                // already ordered builds.
+                unsafe {
+                    l.list.ResourceBarrier(&[transition(
+                        &post.resource,
+                        D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                        D3D12_RESOURCE_STATE_COPY_SOURCE,
+                    )]);
+                }
+                post_transitioned = true;
+            }
             copy.refresh(l, dest, 8, Ask::sized(Who::RtRange, 8));
             copy.gpu_writes(l, dest, 8);
             // SAFETY: an open list; both buffers live while the list holds them (the copy is
@@ -4538,6 +4677,28 @@ fn give_sizes(
         // SAFETY: an open list.
         unsafe { l.list.ResourceBarrier(&[uav_barrier()]) };
     }
+}
+
+/// Scoped Enhanced Barrier for ray-tracing build/copy synchronization (Loom C50A/C67A).
+unsafe fn rt_global_barrier(
+    l: &HostList,
+    sync_before: D3D12_BARRIER_SYNC,
+    sync_after: D3D12_BARRIER_SYNC,
+    access_before: D3D12_BARRIER_ACCESS,
+    access_after: D3D12_BARRIER_ACCESS,
+) {
+    let barrier = D3D12_GLOBAL_BARRIER {
+        SyncBefore: sync_before,
+        SyncAfter: sync_after,
+        AccessBefore: access_before,
+        AccessAfter: access_after,
+    };
+    let group = D3D12_BARRIER_GROUP {
+        Type: D3D12_BARRIER_TYPE_GLOBAL,
+        NumBarriers: 1,
+        Anonymous: D3D12_BARRIER_GROUP_0 { pGlobalBarriers: &barrier },
+    };
+    unsafe { l.list7.Barrier(&[group]) };
 }
 
 /// Thread groups a pass of ours dispatches at most in x; its threads step by the threads

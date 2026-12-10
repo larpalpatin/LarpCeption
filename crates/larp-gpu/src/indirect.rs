@@ -69,7 +69,7 @@ static const uint BUDGET = 1u << 27;
 static const uint MOST_DRAW = 1u << 23;
 // Groups of one dispatch; more run empty.
 static const uint GROUPS = 1u << 20;
-static const uint SPLIT = 2;
+static const uint SPLIT = 4;
 // Each group charges the budget once: the costs of its records go here,
 // one thread charges their sum, saturating as each record would in lane
 // order, and every thread then reads whether its own record fitted. A
@@ -424,7 +424,7 @@ fn validate_layout(
 
 /// The parts [`bound_split`] makes of a dispatch, the most groups of each,
 /// and the bytes between them.
-pub(crate) const SPLIT: u32 = 2;
+pub(crate) const SPLIT: u32 = 4;
 pub(crate) const PART: u32 = 65_535;
 pub(crate) const PART_BYTES: u64 = 12;
 
@@ -476,23 +476,95 @@ pub(crate) enum Bound {
     Unread = 3,
 }
 
-/// The programs whose indirect dispatches are executed in parts
-/// ([`bound_split`]): by their writer's arithmetic the record can pass
-/// [`PART`] groups in x at a render size the layer gives.
+/// How an [`OVER`] program's indirect dispatch X group count scales with
+/// resolution, for Loom C53 (`LARP_SMART_SPLIT=1`) resolution-aware clamp
+/// elision and split trimming.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum OverKind {
+    /// One group per 8x8 screen tile (`ceil(W/8) * ceil(H/8)`):
+    /// 32,400 at 1080p (1 part), 57,600 at 1440p (1 part), 129,600 at 2160p (2 parts).
+    Tile8x8,
+    /// FinalGather: 8 groups per 16x16 screen tile (`ceil(W/16) * ceil(H/16) * 8`):
+    /// 65,280 at 1080p (1 part), 115,200 at 1440p (2 parts), 259,200 at 2160p (4 parts).
+    FinalGather16x16x8,
+    /// Depends on scene content rather than screen tiles: always keep full [`SPLIT`].
+    ByContent,
+}
+
+/// Active swap chain output size `(width << 32) | height` for Loom C53.
+/// `0` before the first swap chain is created (conservative fallback to [`SPLIT`]).
+static OUTPUT_SIZE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Loom C53 telemetry: `[clamps_elided, empty_parts_trimmed]`.
+static SMART_SPLIT_STATS: [std::sync::atomic::AtomicU64; 2] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// Records the active swap chain output resolution for Loom C53 (`LARP_SMART_SPLIT`).
+pub(crate) fn set_output_size(width: u32, height: u32) {
+    let packed = (u64::from(width) << 32) | u64::from(height);
+    OUTPUT_SIZE.store(packed, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[allow(dead_code)]
+pub(crate) fn take_smart_split_stats() -> [u64; 2] {
+    [
+        SMART_SPLIT_STATS[0].swap(0, std::sync::atomic::Ordering::Relaxed),
+        SMART_SPLIT_STATS[1].swap(0, std::sync::atomic::Ordering::Relaxed),
+    ]
+}
+
+/// The programs whose indirect dispatches can pass [`PART`] groups in x
+/// ([`bound_split`]), paired with how their bound scales with resolution.
 /// By hash, in order.
-const OVER: &[&str] = &[
-    "0ea6fac38d096770", // DenoiseShadowMaskLDSPacked: by content
-    "1f1fbd86759b3da2", // ProjDecalReduceClassification_Scalarized: 129,600 at 2160p
-    "2dc364df5d3278b8", // FinalGather_0_1_1_0: 115,200 at 1440p
-    "34992f2b65a789a5", // TemporalResolve1_Alpha: 129,600 at 2160p
-    "559d9f0184e15fe3", // TraceShadowRays_Checkerboard: by content
-    "71883e40620a567a", // TemporalResolve2_Opaque_FrameStatistics: 129,600 at 2160p
-    "940c2635dc1312f4", // FinalGather_1_1_1_0: 115,200 at 1440p
-    "b96880482a17f632", // ProjDecalReduceClassification_Vectorized
-    "c4183d3cbee28e8e", // ProjDecalResolve_Vectorized
-    "cad2edef5ecea3ba", // Transmission: 129,600 at 2160p
-    "e4a9f58e3acfcf7b", // ProjDecalResolve_Scalarized
+const OVER: &[(&str, OverKind)] = &[
+    ("0ea6fac38d096770", OverKind::ByContent),          // DenoiseShadowMaskLDSPacked: by content
+    ("1f1fbd86759b3da2", OverKind::Tile8x8),            // ProjDecalReduceClassification_Scalarized: 129,600 at 2160p
+    ("2dc364df5d3278b8", OverKind::FinalGather16x16x8), // FinalGather_0_1_1_0: 115,200 at 1440p
+    ("34992f2b65a789a5", OverKind::Tile8x8),            // TemporalResolve1_Alpha: 129,600 at 2160p
+    ("559d9f0184e15fe3", OverKind::ByContent),          // TraceShadowRays_Checkerboard: by content
+    ("71883e40620a567a", OverKind::Tile8x8),            // TemporalResolve2_Opaque_FrameStatistics: 129,600 at 2160p
+    ("940c2635dc1312f4", OverKind::FinalGather16x16x8), // FinalGather_1_1_1_0: 115,200 at 1440p
+    ("b96880482a17f632", OverKind::Tile8x8),            // ProjDecalReduceClassification_Vectorized
+    ("c4183d3cbee28e8e", OverKind::Tile8x8),            // ProjDecalResolve_Vectorized
+    ("cad2edef5ecea3ba", OverKind::Tile8x8),            // Transmission: 129,600 at 2160p
+    ("e4a9f58e3acfcf7b", OverKind::Tile8x8),            // ProjDecalResolve_Scalarized
 ];
+
+/// Number of [`PART`]-group parts required for `kind` at output `width x height`
+/// (`1` means no split and no clamp needed).
+fn split_parts_for(kind: OverKind, width: u32, height: u32) -> u32 {
+    if width == 0 || height == 0 {
+        return SPLIT;
+    }
+    let max_groups = match kind {
+        OverKind::ByContent => return SPLIT,
+        OverKind::Tile8x8 => u64::from(width.div_ceil(8)) * u64::from(height.div_ceil(8)),
+        OverKind::FinalGather16x16x8 => u64::from(width.div_ceil(16)) * u64::from(height.div_ceil(16)) * 8,
+    };
+    max_groups.div_ceil(u64::from(PART)).clamp(1, u64::from(SPLIT)) as u32
+}
+
+/// Loom C53 (`LARP_SMART_SPLIT`): how many split parts `hash` needs at the
+/// active output resolution. `None` means `groups <= PART` is guaranteed so
+/// the clamp compute dispatch, clamp barrier, and extra `ExecuteIndirect`
+/// calls are elided completely.
+pub(crate) fn split_parts(hash: &str) -> Option<u32> {
+    let idx = OVER.binary_search_by_key(&hash, |&(h, _)| h).ok()?;
+    if !crate::perf_flags::smart_split() {
+        return Some(SPLIT);
+    }
+    let packed = OUTPUT_SIZE.load(std::sync::atomic::Ordering::Relaxed);
+    let (w, h) = ((packed >> 32) as u32, packed as u32);
+    let n = split_parts_for(OVER[idx].1, w, h);
+    if n <= 1 {
+        SMART_SPLIT_STATS[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        return None;
+    }
+    if n < SPLIT {
+        SMART_SPLIT_STATS[1].fetch_add(u64::from(SPLIT - n), std::sync::atomic::Ordering::Relaxed);
+    }
+    Some(n)
+}
 
 /// The programs whose record's bound is read ([`Bound`]), by hash, in
 /// order.
@@ -585,7 +657,7 @@ const BOUNDED: &[(&str, Bound)] = &[
 /// Whether an indirect dispatch of program `hash` is executed as the title
 /// made it, and why: every program but those of [`OVER`].
 pub(crate) fn bounded(hash: &str) -> Option<Bound> {
-    if OVER.binary_search(&hash).is_ok() {
+    if OVER.binary_search_by_key(&hash, |&(h, _)| h).is_ok() {
         return None;
     }
     Some(BOUNDED.binary_search_by(|(h, _)| (*h).cmp(hash)).map_or(Bound::Unread, |i| BOUNDED[i].1))
@@ -657,6 +729,9 @@ fn clamp_into_at(
     spec: (u32, u32, u32),
     how: u32,
 ) -> bool {
+    // Loom C67B: clamp is a compute dispatch; flush_for_dispatch preserves
+    // deferred graphics shading sync while ordering pending title barriers.
+    crate::barriers::flush_for_dispatch(list);
     let recorded = record_clamp_at(c, &list.list, (dst, at), budget, src, count, spec, how);
     if recorded {
         crate::barriers::clamp_after(list, dst);
@@ -760,5 +835,42 @@ fn record_passes(c: &Clamp, l: &ID3D12GraphicsCommandList, budget: u64, passes: 
             l.SetComputeRootUnorderedAccessView(3, dst_gpu);
             l.Dispatch(records.div_ceil(64), 1, 1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn c53_smart_split_resolution_bounds() {
+        assert!(OVER.windows(2).all(|w| w[0].0 < w[1].0));
+
+        // Unknown resolution (0, 0) falls back conservatively to full SPLIT.
+        assert_eq!(split_parts_for(OverKind::Tile8x8, 0, 0), SPLIT);
+        assert_eq!(split_parts_for(OverKind::FinalGather16x16x8, 0, 0), SPLIT);
+        assert_eq!(split_parts_for(OverKind::ByContent, 1920, 1080), SPLIT);
+
+        // 720p & 1080p: both Tile8x8 (32,400) and FinalGather (65,280) fit in 1 part (<= 65,535).
+        assert_eq!(split_parts_for(OverKind::Tile8x8, 1280, 720), 1);
+        assert_eq!(split_parts_for(OverKind::FinalGather16x16x8, 1280, 720), 1);
+        assert_eq!(split_parts_for(OverKind::Tile8x8, 1920, 1080), 1);
+        assert_eq!(split_parts_for(OverKind::FinalGather16x16x8, 1920, 1080), 1);
+
+        // 1440p: Tile8x8 (57,600) fits in 1 part; FinalGather (115,200) needs 2 parts.
+        assert_eq!(split_parts_for(OverKind::Tile8x8, 2560, 1440), 1);
+        assert_eq!(split_parts_for(OverKind::FinalGather16x16x8, 2560, 1440), 2);
+
+        // 1664p: Tile8x8 (76,960) -> 2 parts; FinalGather (153,920) -> 3 parts.
+        assert_eq!(split_parts_for(OverKind::Tile8x8, 2960, 1664), 2);
+        assert_eq!(split_parts_for(OverKind::FinalGather16x16x8, 2960, 1664), 3);
+
+        // 4K (2160p): Tile8x8 (129,600) -> 2 parts; FinalGather (259,200) -> 4 parts.
+        assert_eq!(split_parts_for(OverKind::Tile8x8, 3840, 2160), 2);
+        assert_eq!(split_parts_for(OverKind::FinalGather16x16x8, 3840, 2160), 4);
+
+        // Ultrawide 5120x1440: Tile8x8 (115,200) -> 2 parts; FinalGather (230,400) -> 4 parts.
+        assert_eq!(split_parts_for(OverKind::Tile8x8, 5120, 1440), 2);
+        assert_eq!(split_parts_for(OverKind::FinalGather16x16x8, 5120, 1440), 4);
     }
 }
