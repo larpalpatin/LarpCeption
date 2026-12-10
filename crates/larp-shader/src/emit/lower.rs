@@ -11335,34 +11335,40 @@ impl<'a> Lower<'a> {
                         self.as_float(x)
                     }
                 };
+                // On RDNA2, only `v_fmac_f32` is fused (single rounding). `v_mac_f32`
+                // and `v_mac_legacy_f32` are unfused (`round(a * b) + acc`); contracting
+                // them into DXIL `FMad` (NVIDIA `FFMA`) introduces negative residuals
+                // when subtracting a rounded product, causing NaN black patches on skin/cloth.
                 let r = match name {
-                    "v_fmac_f32" | "v_mac_f32" => self.fmad(a, bb, acc),
-                    _ if self.legacy_mul_is_plain(inst, a, bb, guard) => self.fmad(a, bb, acc),
+                    "v_fmac_f32" => self.fmad(a, bb, acc),
+                    "v_mac_f32" => {
+                        let m = self.s.m.bin(c, Bin::Mul, a, bb);
+                        self.s.m.bin(c, Bin::Add, m, acc)
+                    }
+                    _ if self.legacy_mul_is_plain(inst, a, bb, guard) => {
+                        let m = self.s.m.bin(c, Bin::Mul, a, bb);
+                        self.s.m.bin(c, Bin::Add, m, acc)
+                    }
                     _ => {
                         let m = self.legacy_mul(inst, a, bb, guard);
-                        let add = self.s.m.bin(c, Bin::Add, m, acc);
-                        if super::flm3_enabled() {
-                            self.s.m.mark_fmad_candidate(add);
-                        }
-                        add
+                        self.s.m.bin(c, Bin::Add, m, acc)
                     }
                 };
                 float(self, r)
             }
             "v_mad_f32" | "v_madak_f32" | "v_madmk_f32" | "v_mad_legacy_f32" => {
                 let (a, bb, cc) = (f(self, 0)?, f(self, 1)?, f(self, 2)?);
-                let r = if name != "v_mad_legacy_f32"
+                // All four `v_mad*_f32` instructions are unfused on RDNA2 (`round(a * b) + c`);
+                // emit separate `Mul` + `Add` rather than DXIL `FMad` (while keeping FLM3's
+                // `legacy_mul_is_plain` / non-finite taint guard elimination).
+                let m = if name != "v_mad_legacy_f32"
                     || self.legacy_mul_is_plain(inst, a, bb, guard)
                 {
-                    self.fmad(a, bb, cc)
+                    self.s.m.bin(c, Bin::Mul, a, bb)
                 } else {
-                    let m = self.legacy_mul(inst, a, bb, guard);
-                    let add = self.s.m.bin(c, Bin::Add, m, cc);
-                    if super::flm3_enabled() {
-                        self.s.m.mark_fmad_candidate(add);
-                    }
-                    add
+                    self.legacy_mul(inst, a, bb, guard)
                 };
+                let r = self.s.m.bin(c, Bin::Add, m, cc);
                 float(self, r)
             }
             "v_max3_f32" | "v_min3_f32" | "v_med3_f32" => {

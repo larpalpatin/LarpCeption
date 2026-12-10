@@ -482,6 +482,7 @@ impl Module {
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn mark_fmad_candidate(&mut self, v: V) {
         if let V::Inst(i) = v {
             self.fmad_candidates.push(i);
