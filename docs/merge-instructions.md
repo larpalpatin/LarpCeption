@@ -6,16 +6,19 @@ This document records hard-won correctness invariants, rejected CPU optimization
 
 ## 1. Golden Baseline & Safety Rules
 
-- **Active release branch:** `super4-gpu-only` (based on `28b04c3` + `5cec609`).
+- **Active release branch:** `super4-gpu-only`
+  - **Current verified HEAD (post-Round 5):** `7932538` (Stages 6.1–6.5: `97769c2`, `434550e`, `1b747dd`, `9a33a3a`, `8a1d28d`, `7932538`)
+  - **Pre-Round 5 safety bookmark:** `super4-gpu-only-pre-round5` @ `4d2b3fb` (based on `28b04c3` + `5cec609`)
 - **Ignore legacy commit `20cc614`:** It was an accidental revert of 5 innocent Stage 4.1 shader files and has been dropped.
 - **Never touch or delete:**
   - `%LOCALAPPDATA%\larp\cache\pipelines\blobs-windows-v1-*` (99k+ pre-warmed pipeline blobs)
-  - Backup binaries (`larp-v1.2.0-rea-super2*.exe`, `larp-v1.2.0-rea-super3.exe`)
-  - Branch `super3-true-engineering`
-- **Always set DXC env vars for builds/tests on Windows:**
+  - Backup binaries (`larp-v1.2.0-rea-super2*.exe`, `larp-v1.2.0-rea-super3.exe`, `larp-v1.2.0-rea-super4*.exe`)
+  - Branches `super3-true-engineering` and `super4-gpu-only-pre-round5`
+- **Always set DXC 1.10+ env vars for builds/tests on Windows (required for both SM 6.6 and SM 6.10 `6_10/` dual-compile):**
   ```powershell
   $env:DXC = "C:\Users\omeru\OneDrive\Desktop\EPS\tools\dxc\bin\x64\dxc.exe"
   $env:LARP_DXIL = "C:\Users\omeru\OneDrive\Desktop\EPS\tools\dxc\bin\x64\dxil.dll"
+  $env:DXC_6_10 = $env:DXC
   ```
 
 ---
@@ -83,6 +86,14 @@ During Round 4–5 benchmarking and bisection (`8ab2847`, `ec42b8f`, `3b8f883`),
 - **`fence_wait` changes**
 - **Deferred detile**
 
+### From Round 5 Audit (Rejected Regressions & Safety Traps — Do NOT Re-Port)
+- **Zero-GS `TOPO(19)` rectangle expansion (`R02 933fdc1` + 5 rect VS / `tiled_light_rect.hlsli`):** A/B benchmarked on RTX 4070 Ti SUPER (`R16 842d510`) and proven to regress FPS by **-1.9 to -2.2 FPS** (extra compute dispatches + barriers cost more than `rect_list_gs`). Keep `456f02b52910aabc.pixel.hlsl` only.
+- **`a6a6702e5c2a8ba9.mesh.hlsl` (`R16`):** Regressed FPS by **-1.5 to -2.2 FPS** in R16's own benchmarks (`39.28/42.77` → `37.77/41.03`).
+- **`div_denom_matches` `FAST_MATH` `0x1f` (`R16 c649091`):** Sets LLVM `fast` (`UnsafeAlgebra | NoNaNs | NoInfs`) on `Bin::Mul`/`Add`/`Sub`, violating §2 (allows NVIDIA FFMA contraction on unfused `v_mac`/`v_mad` and turns `0 * rsqrt(0)` into poison).
+- **Recalled/broken shaders (`R02`/`R16`):** `8dd8d739` (eave shadow strobe), `b7a81f5b` (mesh cutouts), v0.9.27 volumetric/shadow shaders, and `FAST_MUL_LEGACY`.
+- **`LARP_SHED_DXIL` (`R27 03ad2d8`):** Demoted by R27 itself (`b9bae8e`) because shedding translated DXIL caused water flicker.
+- **Round 5 CPU-only opts conflicting with §3:** `SubmissionTail` deferred close (`R16 3ffdd9d`), `EverySlotCache`/`ByteViewCache` (`R16 4b9b8c1` CPU part), `b19c0e1` thin-thread `draw.rs` memoization (`R07`), `TLSF` fast-refusal (`R06 5713004`), 64-shard `views/flat` & 4 KiB `o3` (`R13`), Zero-QI (`R16 c649091`).
+
 ---
 
 ## 4. Hard REA Invariants (Must Survive Every Merge)
@@ -118,6 +129,8 @@ Never claim a rendering or shader optimization is clean without screenshot proof
   `run <game_exe> --console series-s --execute -- -skipToIIS`
 - Required environment:
   - `LARP_CACHE_DIR=%LOCALAPPDATA%\larp\cache` (read/reuse translated shaders; auto-keyed by `larp_shader::sources()` hash)
+  - `LARP_DATA_DIR=C:\Users\omeru\OneDrive\Desktop\EPS\larp-bench-run\data` (reuses existing save/settings so the game skips first-time setup screens and lands straight on IIS)
+  - `LARP_DLSS_PATH=<bin>\dlss`, `LARP_STREAMLINE_DIR=<bin>\streamline`, `LARP_SHADER_REPLACE=<bin>\shader-replace`
   - `LARP_PIPELINE_CACHE_DIR=%TEMP%\larp-bisect-<tag>` (fresh isolated pipeline dir — **never** point tests at `%LOCALAPPDATA%\larp\cache\pipelines`)
   - `LARP_PIPELINE_WAIT=0`, `LARP_PIPELINE_WAIT_MS=8`
   - `LARP_UPSCALER=dlss`, `LARP_UPSCALER_SCALE=quality`, `LARP_DLSS_PRESET=L`, `LARP_FG_BACKEND=streamline`
@@ -141,3 +154,77 @@ Tail `larp.exe` stderr and parse `larp_gpu::host`'s periodic frame-stats line:
 - If an automated bisect needs live in-process input or cold-cache fast booting:
   - Inject `VK_RETURN` + `A` / `VK_W` + `left_y = 1.0` via a temporary `LARP_AUTO_KEYS_FILE` wrapper in `gameinput/script.rs`, bypass `holding_input()` in `gameinput.rs` when `LARP_AUTO_KEYS_FILE` is set, and optionally skip background `self.queued` pops in `pipeline/make.rs::Queue::pop` so workers compile only actually-requested scene pipelines in parallel instead of OOM-thrashing on 82k unused startup pipelines.
 - **MANDATORY:** Revert **100%** of any temporary bisect hook (`git checkout -- .`) and verify `git status` is clean before committing and building the final release binary.
+
+---
+
+## 6. Already Implemented Ledger (Avoid Redundant Re-Auditing)
+
+Every engineering feat below is **already implemented and verified** on `super4-gpu-only` as of `7932538` (visually verified clean via §5 Jason-walking porch protocol; `cargo test --workspace` 0 failures):
+
+### Pre-Round 5 Baseline (`4d2b3fb` and earlier)
+- `R32_UINT ↔ R9G9B9E5` relaxed format casting (`formatviews.rs`), `BUFFER_MEMBERS` shared alias pool (`poolheap.rs`), 64 KiB reserved tiled buffers (`sparse.rs`)
+- Zero-copy FSR bridge (`fsr.rs`), VRR/late-frame pacing (`frame.rs`), DLSS/DLSS-FG LH + `hudless`
+- HWRT `WaveActiveBallot` reuse & `SYNC_CLEAR_UAV`, `RAY_QUERY_PROCEED_CAP=512`, `rt/opt.rs`
+- Ended-view live guard, `normalize_placed_desc`, `OnceLock Hosted::made`, compute-first pipeline queue
+- RDNA Wave32 + pixel handle-hoist cap, branchless `listed_shift`, FLM3 `legacy_mul_is_plain`, `LARP_NATIVE_F16` / `f16_short`, `4x rawLoad` coalescing, `bounded_loops`, `U07 #73` folds
+
+### Round 5 Engineering Merge (`97769c2` → `7932538`, audited 2026-12-10 across 30 most recent `git.gtahub.st` repos)
+- **`97769c2` (Stage 6.1 — Correctness & Stability):**
+  - RTX 50 square-shadow fix (`rounded_point_samples.rs` / `#4426`)
+  - Stream-pause budget loan (`ROOM_LOOK` + `STREAMING_PAUSE` / `#2203`)
+  - CLOCK second-chance ownerless descriptor eviction + `2 << 20` cap (`#3438`)
+  - Monotonic `fence.rs` (`fetch_max`) + `Ended::drop` staged descriptor nulling
+  - Wave32 `tile_word_w` race fix in `559d9f0184e15fe3.compute.hlsl`
+  - Non-ReBAR `heapfeed` `GAP_MOST = 0` default (keeps contiguous `gap == 0` merging without bridging unannounced gaps)
+  - `HostPipeline::exposure_wait` compute UAV barrier before `214cae4f6e1ef745`
+- **`434550e` (Stage 6.2A — FMA/NaN-Safe DXIL Compiler Passes):**
+  - `fold_simple_diamonds`, `sink_to_lca`, auto `batch_slots` for `v_readlane_b32`
+  - Entry-block `sampler_handles` cache + `lane_pairs`, `raw_srv_heap_handles` + `fixed_every` LICM
+  - `canonical_cmp` (`#3625`), bounded `UiToFp`/`SiToFp` & range-redundant `FMax`/`FMin`/`fcmp` folding
+  - Addrspace-3-only LDS uniformity + uniform wave-op folding + `is_host_table_read`
+  - `tile_balance.rs` (`7b2c3c1db2298f44` loop-bound clamp `hi = min(hi, 11)`)
+- **`1b747dd` (Stage 6.2B — Extended Wave64→Wave32 Lane Pairing):**
+  - LDS- & barrier-capable lane pairing (`ravana` architecture, expanding paired shaders from 10 → 35)
+- **`9a33a3a` (Stage 6.3 — DXR/HWRT Overhaul & SM 6.10 Plumbing):**
+  - SM 6.10 `RT_FETCH` (`CommittedTriangleObjectPositions()`) dual-compile (`6_10/` + `6_10/heap-2097152/`) & runtime `D3D_SHADER_MODEL(0x6A)` probe (`rt.rs` skips positions pool copies when `!positions_read()`)
+  - `packed_indices_header`, FXC `-O3`, 128-thread coalesced `TRIANGLES` + LDS `Store4` `TRIANGLES_F32_I16_NOTF`
+  - Immutable static BLAS `Arc<Range>` sharing, dynamic BLAS format-53 packed IB decode cache (`DecodedIbKey`)
+  - Default-ON `LARP_RT_FAST_BUILD_TLAS=1` (keeping static BLAS `PREFER_FAST_TRACE`), targeted `INSTANCES` pre-barriers
+  - Auto-compaction of rehydrated static BLASes (`LARP_RT_OWN_COMPACTION`)
+- **`8a1d28d` (Stage 6.4 — Barriers, Memory, Root-Sig Cache & Detile):**
+  - Persistent root-signature creation-order cache (`pipeline/roots.rs`, `root-signatures.bin` / `VICROOT1`)
+  - Lazy depth-plane twin allocation (`OnceLock` `plane_if_made`) + `LARP_TWIN_ASKED_GATE`
+  - Enhanced GPU barrier fusion (`record_buffers_and_textures`, `is_noop_rar_texture`, tighter `LAYOUT_COMMON` twin scoping) + copyback barrier fusion
+  - Multi-order alias-pool VRAM packing (`poolheap.rs::pack_alias_heaps`)
+  - O(1) wave-batched `mips_send` barriers (`emit_mips_waves`)
+  - Multi-threaded large (`>= 8 MiB`) texture detile (`larp-formats/src/texture.rs`, `#3635`)
+- **`7932538` (Stage 6.5 — Verified HLSL Shader Replacements):**
+  - 38 verified new files (31 `.hlsl` + 7 `.hlsli`: 12 compute, 15 pixel, 4 foliage/ped mesh `5bd95fde`/`f841ad74`/`89a62261`/`adc5c689`)
+  - Unified `[WaveSize(32)]` SSRP GI (`2dc364df`), `trace_shadow_rays`/`f22a76fc` `precise` stripping, `96ccb14e` wave-butterfly (eliminating `groupshared`), `191ecaed` hoisted descriptors
+  - SM 6.10 `RT_FETCH` + dead `u252` removal on all 6 HWRT shaders (`08e50a38`, `0fa0a1fc`, `381ef164`, `41d94341`, `6d7fe774`, `8e5d070d`)
+  - `RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES` across 47 triangle-only `RayQuery` shaders (`usable=117 refused=0` at runtime)
+
+---
+
+## 7. Next-Cycle Roadmap & Deferred Candidates
+
+Items intentionally deferred from Round 5 or identified during verification — check these first on the next optimization cycle:
+
+1. **Activate SM 6.10 `RT_FETCH` via Agility SDK 1.621+ & Driver:**
+   - All 6 SM 6.10 `.dxil` replacements (`6_10/` & `6_10/heap-2097152/`) and runtime `rt.rs` bypass logic are already compiled and deployed (`replacements_at_6_10=6`), but current `bin\D3D12\D3D12Core.dll` / driver reports `shader model 6.10 supported=false`.
+   - Updating `D3D12Core.dll` to Agility SDK 1.621+ on a SM 6.10-capable NVIDIA driver will immediately unlock zero-copy `CommittedTriangleObjectPositions()`, eliminating the 512 MiB RT positions pool and copy dispatches with zero Rust changes.
+2. **Unlock 2M Wide View Heap (`heap-2097152`) by Resolving `missing_wide_variants=3`:**
+   - Runtime startup currently logs `host view heaps: hold 1000000 views ... missing_wide_variants=3` because 3 legacy shaders (`0aa7934094794dbf.compute.hlsl`, `eae3498e6553afa8.compute.hlsl`, `f8425d3c03df62a0.compute.hlsl`) do not `#include "view_heap_layout.hlsli"` (they don't reference heap-limit constants).
+   - Either mark view-heap-independent replacements in `apps/larp/build.rs` / `shader_replace.rs` or emit matching `heap-2097152` copies so `descriptor/host.rs` can enable 2M view heaps cleanly instead of clamping title slots past `606782`.
+3. **Adaptive RT Build Cost Budgeting & TDR Pacing (`ravana` `structures/{budget,cost,timing,frozen}.rs`):**
+   - Auto-compaction of rehydrated BLASes is done, while full EWMA GPU-timestamp-calibrated build pacing (6 ms/frame cap, 50 ms in-flight cap, 64 MiB deferred snapshot ring, `WANTED_FIRST` TLAS-miss priority, TDR quarantine) was deferred due to architectural size. Worth porting if high-speed streaming induces RT build spikes or TDRs.
+4. **Idempotent Static BLAS Rehydrate Deduplication (`ReVIctory` `88e5e59`):**
+   - Deferred because `rt.rs::rehydrated` runs synchronously and `watch.rs` lacks a lock-free `unchanged_by_bits` dirty-range query. Worth adding once `watch.rs` exposes a minimal dirty-range check (without introducing any rejected §3 4K/64-shard `watch` rewrites).
+5. **Long-Session `> 12 GiB` VRAM Cap & Sky Artifact Guard:**
+   - `DropItLikeItsHot` `6b9db2a` (`kept_auto_cap` `target / 24` + 85% empty `texheap` release) to prevent 40–100 min VRAM creep on 16–24 GiB cards.
+   - `ravana` LDS zero-initialization pass on `070a5e1b3f1bd670` if `-65504` sky artifacts are ever observed.
+6. **What to Watch For in Future `git.gtahub.st` Audits:**
+   - Expanded LDS/barrier-capable Wave64→Wave32 lane-pairing coverage beyond the current 35 shaders.
+   - New NVIDIA-benchmarked hand-written HLSL compute/pixel/mesh replacements (must beat translated DXIL in A/B testing and pass §5 visual verification).
+   - DXR 1.2 (SER / Opacity Micromaps) or further SM 6.10 shader-replacement conversions.
+   - New upstream GPU/driver crash fixes (RTX 50 / Blackwell, streaming deadlocks, D3D12 barrier validation).
