@@ -153,10 +153,34 @@ extern "system" fn set_event_on_completion(this: This, value: u64, event: *mut c
     S_OK
 }
 /// Moves the fence to `value` and sets the events that waited for it.
+///
+/// Queue completions and deferred queue signals come here. The value never
+/// goes back: two of the title's queues may signal out of order (6 from
+/// one, then 5 from another), so the fence keeps the greater of the two and
+/// waiters are set against the value it holds, not the caller's.
 pub(crate) fn set(this: This, value: u64) {
+    publish(this, value, true);
+}
+
+/// The title's own CPU `Signal`. D3D12 lets that call set a lower value, so
+/// it stays a store, not the queue completions' greatest.
+pub(crate) fn signal_cpu(this: This, value: u64) {
+    publish(this, value, false);
+}
+
+/// Publishes `value` and sets the waiters against the value that landed:
+/// `fetch_max` for queue completions (`monotonic`), a plain store for the
+/// CPU signal. `AcqRel` keeps the release the store had for the `Acquire`
+/// loads of `completed`, `value` and `set_event_on_completion`.
+fn publish(this: This, value: u64, monotonic: bool) {
     let fence = fence(this);
     let mut waiters = fence.waiters.lock().unwrap_or_else(|e| e.into_inner());
-    fence.value.store(value, Ordering::Release);
+    let value = if monotonic {
+        fence.value.fetch_max(value, Ordering::AcqRel).max(value)
+    } else {
+        fence.value.store(value, Ordering::Release);
+        value
+    };
     crate::framewaits::reached(this as usize, value);
     waiters.retain(|&(wanted, event)| {
         let reached = wanted <= value;
@@ -171,7 +195,7 @@ pub(crate) fn set(this: This, value: u64) {
     fence.changed.notify_all();
 }
 pub(crate) extern "system" fn signal(this: This, value: u64) -> HRESULT {
-    set(this, value);
+    signal_cpu(this, value);
     // A queue may have waited for it: what it held runs now.
     crate::queue::release_held(false, crate::queue::Releaser::Fence);
     S_OK

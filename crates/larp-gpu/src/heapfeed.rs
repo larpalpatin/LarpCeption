@@ -215,14 +215,16 @@ const GAP_MOST: u64 = 4096;
 /// ([`joins`]); with more, the announcement is a copy of its own.
 const LOOK_BACK: usize = 64;
 
-/// `LARP_OPT_FEED_MERGE=0`: disable 4 KiB per-thread gap coalescing on the
-/// staged fed-heap fallback path (default ON).
+/// `LARP_OPT_FEED_MERGE=1`: opt-in 4 KiB per-thread gap coalescing on the
+/// staged fed-heap fallback path (default OFF: bridging unannounced gaps can
+/// copy stale or next-frame CPU memory over earlier snapshots; contiguous
+/// `gap == 0` merging stays active).
 fn opt_feed_merge() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        !matches!(
+        matches!(
             std::env::var("LARP_OPT_FEED_MERGE").ok().as_deref().map(str::trim),
-            Some("0" | "false" | "off" | "no")
+            Some("1" | "true" | "on" | "yes")
         )
     })
 }

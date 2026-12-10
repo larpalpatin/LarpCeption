@@ -486,8 +486,14 @@ impl Drop for Ended {
         if let Some(heap) = heap()
             && !slots.is_empty()
         {
-            for &slot in &slots {
-                heap.framed[slot as usize].store(std::ptr::null_mut(), Relaxed);
+            for f in &framed {
+                // A null view in the slot before it goes back free, so a
+                // slot handed out again never shows the resource let go.
+                // Per-frame views describe placed memory inline: no title
+                // object is read.
+                super::host::null_for(&f.view, cpu(heap, f.slot));
+                super::host::write_shift(heap.shifts.as_deref(), f.index, 0);
+                heap.framed[f.slot as usize].store(std::ptr::null_mut(), Relaxed);
             }
             heap.free.lock().unwrap_or_else(|e| e.into_inner()).extend(slots);
         }

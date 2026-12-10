@@ -1942,6 +1942,7 @@ void comp_main()
     precise float _5311 = _5276 * _5276;
     float _5312 = WaveActiveSum(_5311);
     uint4 _5313 = WaveActiveBallot(true);
+    uint tile_word_w = 0u; // larp: lane-local copy of the tile word (see below)
     if (_189)
     {
         uint _5324 = min(asuint(asfloat(_47.Load<uint>((min((((_96 + 64u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), NULL_SLOT);
@@ -1956,6 +1957,7 @@ void comp_main()
         uint _5365 = uint(int(_5347 + (uint(int(_5347) >> int(31u)) >> 29u)) >> int(3u)) + _229;
         if (255u < _67[0u])
         {
+            tile_word_w = _67[0u];
             if (!(_5332 ? (_5353 || (256u > _67[0u])) : _5353))
             {
                 uint4 _5640 = WaveActiveBallot(true);
@@ -2053,6 +2055,7 @@ void comp_main()
             uint _5526 = _5519 ? uint(asfloat(_5519 ? asuint(_5521) : asuint(_5382))) : _5518;
             uint _5529 = (!_5519) ? (256u + _5526) : _5526;
             _67[0u] = _5529;
+            tile_word_w = _5529;
             uint _5613;
             if (_5519)
             {
@@ -2094,7 +2097,11 @@ void comp_main()
             heap_rwtex2d(min(asuint(asfloat(_47.Load<uint>((min((((_96 + 384u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), NULL_SLOT))[uint2(_5364, _5365)] = asfloat(_5613).xxxx;
         }
     }
-    uint _5692 = _67[0u];
+    // larp: the tile's word above is written by the _189 lane alone and read by all with no barrier between,
+    // a race on the host (the console's wave ran in lockstep). Take it from the writing lane instead.
+    uint4 tile_writer = WaveActiveBallot(_189);
+    uint tile_word = (tile_writer.x != 0u) ? WaveReadLaneAt(tile_word_w, firstbitlow(tile_writer.x)) : _67[0u];
+    uint _5692 = tile_word;
     if (!(256u > _5692))
     {
         uint4 _5703 = asuint(table_cbv(asuint(asfloat(_47.Load<uint>((_5120 >> 2u) * 4 + 0))), 5u));

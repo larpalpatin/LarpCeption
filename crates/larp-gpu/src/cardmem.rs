@@ -150,6 +150,38 @@ struct Look {
 
 static LOOK: Mutex<Look> = Mutex::new(Look { frame: 0, at: None, figures: None, heaps: 0, placed: 0 });
 
+/// The card's room under the target at the last look, with the count of
+/// looks it is from, in one word ([`room`]): the count in the high 32 bits,
+/// the room in the low 32 in [`ROOM_UNIT`]s, [`NO_FIGURES`] where the system
+/// reports none.
+static ROOM_LOOK: AtomicU64 = AtomicU64::new(NO_FIGURES as u64);
+const ROOM_UNIT: u64 = 64 << 10;
+const NO_FIGURES: u32 = u32::MAX;
+
+fn publish_room(word: &AtomicU64, room: Option<u64>) {
+    let units = room.map_or(NO_FIGURES, |r| (r / ROOM_UNIT).min(u64::from(NO_FIGURES - 1)) as u32);
+    let _ = word.fetch_update(std::sync::atomic::Ordering::Release, Relaxed, |w| {
+        Some(((w >> 32).wrapping_add(1) & 0xFFFF_FFFF) << 32 | u64::from(units))
+    });
+}
+
+fn read_room(word: &AtomicU64) -> (u64, Option<u64>) {
+    let w = word.load(std::sync::atomic::Ordering::Acquire);
+    let units = w as u32;
+    (w >> 32, (units != NO_FIGURES).then(|| u64::from(units) * ROOM_UNIT))
+}
+
+/// The card's room under the target as of the last look ([`ROOM_LOOK`]),
+/// lock-free so `crate::pager`'s loan can read it under title locks.
+pub(crate) fn room() -> (u64, Option<u64>) {
+    read_room(&ROOM_LOOK)
+}
+
+#[cfg(test)]
+pub(crate) fn set_room(room: Option<u64>) {
+    publish_room(&ROOM_LOOK, room);
+}
+
 /// The figures of this frame and the streamed textures' heaps' bytes at the
 /// look that gave them; the system is asked at the first call of a frame
 /// (and after [`HELD`] where none begins). `None`: the system reports none.
@@ -166,6 +198,7 @@ fn look() -> std::sync::MutexGuard<'static, Look> {
         used,
     });
     l.heaps = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps);
+    publish_room(&ROOM_LOOK, l.figures.map(|f| f.target().saturating_sub(f.used)));
     l.placed = 0;
     (l.frame, l.at) = (frame, Some(Instant::now()));
     add(LOOKS, 1);

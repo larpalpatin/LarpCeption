@@ -1237,6 +1237,21 @@ pub(crate) fn clamp_after(list: &HostList, dst: &ID3D12Resource) {
     unsafe { list.list7.Barrier(&[group]) };
 }
 
+/// Records a compute-to-compute UAV global barrier on `list`.
+/// Used before `214cae4f6e1ef745` (exposure histogram sums) which the title
+/// dispatches right after clearing the histograms without a barrier.
+pub(crate) fn compute_uav(list: &HostList) {
+    list.mark_work();
+    record(
+        &list.list7,
+        &[Global {
+            sync: [SYNC_COMPUTE_SHADING, SYNC_COMPUTE_SHADING],
+            access: [ACCESS_UNORDERED_ACCESS, ACCESS_UNORDERED_ACCESS],
+        }],
+        &[],
+    );
+}
+
 /// Records the wait `wait` of the layer's own into `list`: its global
 /// barrier ([`Wait::global`]).
 pub(crate) fn wait(list: &HostList, wait: Wait) {

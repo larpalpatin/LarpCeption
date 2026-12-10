@@ -621,6 +621,9 @@ pub(crate) struct HostPipeline {
     /// A quad mask variant (`super::quad_pipeline`) of a title pipeline with
     /// no pixel stage, which it was given (`super::quad_mask_stage`).
     pub(crate) quad_stage: bool,
+    /// True for exposure histogram sums (`214cae4f6e1ef745`), which the title
+    /// dispatches right after clearing the histograms without a barrier.
+    pub(crate) exposure_wait: bool,
     /// What the card's time spent in it goes under (`crate::cardzones::pipeline`): made at its
     /// first mark and kept for the run.
     pub(crate) card_name: std::sync::OnceLock<&'static str>,
@@ -1008,6 +1011,7 @@ impl HostPipeline {
                 indirect_split,
                 fast_bind_const_only,
                 quad_stage: false,
+                exposure_wait: shaders.iter().any(|s| s.hash == "214cae4f6e1ef745"),
                 card_name: std::sync::OnceLock::new(),
             });
         }
@@ -1106,6 +1110,7 @@ impl HostPipeline {
                 indirect_split: None,
                 fast_bind_const_only,
                 quad_stage: quad_stage.is_some(),
+                exposure_wait: false,
                 card_name: std::sync::OnceLock::new(),
             });
         }
@@ -1249,6 +1254,7 @@ impl HostPipeline {
             indirect_split: None,
             fast_bind_const_only,
             quad_stage: quad_stage.is_some(),
+            exposure_wait: false,
             card_name: std::sync::OnceLock::new(),
             state: {
                 let (d, r, b) = (&g.depth, &g.rasterizer, &g.blend.RenderTarget[0]);

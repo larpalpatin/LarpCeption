@@ -588,6 +588,9 @@ struct Views {
     /// ([`Views::entry`]). A placed view that no longer fits in a record
     /// becomes one of these, and nothing else ever frees it.
     ownerless: std::collections::VecDeque<(u32, u32)>,
+    /// One bit an entry: an entry of [`Views::ownerless`] asked for again
+    /// since it was queued or last passed over ([`Views::entry_kept`]).
+    asked_again: Vec<u64>,
     /// How many shapes of views of placed memory there are
     /// ([`SHAPE_PAGES`]; the number of each: [`SHAPE_INDEX`]).
     shapes: usize,
@@ -600,6 +603,7 @@ static VIEWS: std::sync::LazyLock<std::sync::RwLock<Views>> = std::sync::LazyLoc
         by_resource: crate::host::FastMap::default(),
         free: Vec::new(),
         ownerless: std::collections::VecDeque::new(),
+        asked_again: Vec::new(),
         shapes: 0,
     })
 });
@@ -925,7 +929,7 @@ fn ownerless_cap() -> usize {
         std::env::var("LARP_OWNERLESS_VIEWS")
             .ok()
             .and_then(|v| v.trim().parse().ok())
-            .unwrap_or(1 << 20)
+            .unwrap_or(2 << 20)
     })
 }
 
@@ -958,17 +962,44 @@ impl Views {
 
     /// [`entry`](Self::entry), keeping at most `cap` entries of views
     /// without a resource (0: all).
+    ///
+    /// Past the cap the oldest entry goes, unless the title asked for its
+    /// view again since it was queued: that one is queued again (a second
+    /// chance) and the next oldest is looked at. Evicting by creation alone
+    /// dropped a view the title was still using, as on a drive back into
+    /// an area seen before, whose slots then read as no view (#3237/#3438).
+    /// Each entry is passed over at most once for each time it is asked for again.
     fn entry_kept(&mut self, view: View, cap: usize) -> [u32; 2] {
         let ownerless = view.resources() == [0, 0] && matches!(view, View::Constant(..) | View::Placed(..));
         let fresh = !self.index.contains_key(&view);
         let words = self.entry_made(view);
-        if ownerless && fresh {
-            self.ownerless.push_back((words[0], words[1]));
-            while cap != 0 && self.ownerless.len() > cap {
-                let (i, generation) = self.ownerless.pop_front().expect("longer than cap");
-                self.free_ownerless(i, generation);
+        if !ownerless {
+            return words;
+        }
+        let i = words[0] as usize;
+        if self.asked_again.len() <= i / 64 {
+            self.asked_again.resize(i / 64 + 1, 0);
+        }
+        let bit = 1u64 << (i % 64);
+        if !fresh {
+            self.asked_again[i / 64] |= bit;
+            return words;
+        }
+        self.asked_again[i / 64] &= !bit;
+        // Room is made before the new entry is queued, so it is never the
+        // one passed over to.
+        while cap != 0 && self.ownerless.len() >= cap {
+            let (oi, generation) = self.ownerless.pop_front().expect("as long as cap");
+            let (word, obit) = (oi as usize / 64, 1u64 << (oi % 64));
+            let current = self.list.get(oi as usize).is_some_and(|&(_, g)| g == generation);
+            if current && self.asked_again[word] & obit != 0 {
+                self.asked_again[word] &= !obit;
+                self.ownerless.push_back((oi, generation));
+            } else {
+                self.free_ownerless(oi, generation);
             }
         }
+        self.ownerless.push_back((words[0], words[1]));
         words
     }
 
