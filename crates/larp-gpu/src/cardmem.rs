@@ -304,18 +304,33 @@ pub(crate) fn may_grow(bytes: u64) -> bool {
     res
 }
 
+/// Extra VRAM headroom reserved under the 80% placement cap on tight-budget
+/// GPUs (`< SHARE_UNDER`) while frame generation is active (input copies &
+/// runtime working memory not tracked by a named pool; PR #150).
+const UPSCALER_ROOM: u64 = 512 << 20;
+
+fn placement_cap(budget: u64, upscaler: bool) -> u64 {
+    let cap = budget / 10 * 8;
+    if upscaler && budget < SHARE_UNDER { cap.saturating_sub(UPSCALER_ROOM) } else { cap }
+}
+
+fn fg_active() -> bool {
+    crate::dlssfg::generated_each() > 0 || crate::slfg::shown_per_frame() > 1 || crate::xefg::presents()
+}
+
 /// Whether a copy of title memory of `bytes` may be made in the card's
 /// memory instead of the PC's (`crate::shadow`): with it the use stays
-/// under four fifths of the budget. Copies are made as the world loads,
-/// before its textures and targets are on the card: the fifth is theirs.
-/// With no figures, it may. What was allowed since the frame's look is
-/// counted with the use: a load makes many copies between two looks.
+/// under four fifths of the budget ([`placement_cap`]). Copies are made as
+/// the world loads, before its textures and targets are on the card: the
+/// fifth is theirs. With no figures, it may. What was allowed since the
+/// frame's look is counted with the use: a load makes many copies between
+/// two looks.
 pub(crate) fn may_place(bytes: u64) -> bool {
     let (mut l, refreshed) = look();
     let res = match l.figures {
         None => true,
         Some(f) => {
-            let headroom = (f.budget / 10 * 8).saturating_sub(f.used);
+            let headroom = placement_cap(f.budget, fg_active()).saturating_sub(f.used);
             if bytes > headroom.saturating_sub(l.placed) {
                 false
             } else {

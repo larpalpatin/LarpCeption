@@ -2003,6 +2003,10 @@ fn wait_for_commit_headroom(worker: usize) {
     THROTTLED.store(false, Ordering::Relaxed);
 }
 
+pub(super) fn commit_headroom() -> Option<u64> {
+    SystemCommit::sample().map(|c| c.headroom())
+}
+
 fn workers() -> bool {
     static RUNNING: OnceLock<bool> = OnceLock::new();
     *RUNNING.get_or_init(|| {
@@ -2015,6 +2019,7 @@ fn workers() -> bool {
             }
             let spawned = builder.spawn(move || {
                     disable_worker_power_throttling();
+                    super::blobs::waits_for_room();
                     register_worker(i);
                     let spare = (Mutex::new(()), AtomicU8::new(BOOST_NONE));
                     let (lock, mark) = match (PRIORITY_LOCKS.get(i), BOOSTED.get(i)) {
@@ -2495,6 +2500,7 @@ mod tests {
             shadow: false,
             container: Default::default(),
             translated: OnceLock::new(),
+            unreplaced: OnceLock::new(),
             quad: OnceLock::new(),
         });
         Arc::new(Pending::new(vec![shader], None))
@@ -2512,6 +2518,7 @@ mod tests {
             shadow: false,
             container: Default::default(),
             translated: OnceLock::new(),
+            unreplaced: OnceLock::new(),
             quad: OnceLock::new(),
         })
     }

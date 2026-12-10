@@ -24,6 +24,7 @@ mod shader;
 mod subrender;
 mod translate;
 mod vehfree;
+mod weather;
 mod ziplogs;
 
 use std::path::PathBuf;

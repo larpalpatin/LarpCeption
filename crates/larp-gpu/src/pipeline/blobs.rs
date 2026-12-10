@@ -1098,8 +1098,87 @@ fn ensure_parent_dir(parent: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Bounds the bytes held in the async blob-writer queue (`PR #153` / `#129`):
+/// compiling workers wait on `room` when queued bytes exceed
+/// `min(256 MiB, commit_headroom / 8)` while title threads never block (they
+/// simply skip keeping a blob when over cap).
+struct ByteGate {
+    bytes: Mutex<u64>,
+    room: Condvar,
+}
+
+impl ByteGate {
+    const fn new() -> Self {
+        Self { bytes: Mutex::new(0), room: Condvar::new() }
+    }
+
+    fn acquire(&self, len: u64, cap: u64, patience: Duration) -> bool {
+        let deadline = Instant::now() + patience;
+        let mut bytes = self.bytes.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if *bytes == 0 || bytes.saturating_add(len) <= cap {
+                *bytes += len;
+                return true;
+            }
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                return false;
+            };
+            let (next, _) = self.room.wait_timeout(bytes, left).unwrap_or_else(|e| e.into_inner());
+            bytes = next;
+        }
+    }
+
+    fn try_acquire(&self, len: u64, cap: u64) -> bool {
+        let mut bytes = self.bytes.lock().unwrap_or_else(|e| e.into_inner());
+        if *bytes == 0 || bytes.saturating_add(len) <= cap {
+            *bytes += len;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn release(&self, len: u64) {
+        let mut bytes = self.bytes.lock().unwrap_or_else(|e| e.into_inner());
+        *bytes = bytes.saturating_sub(len);
+        self.room.notify_all();
+    }
+}
+
+const QUEUE_BYTES_CAP: u64 = 256 << 20;
+const QUEUE_BYTES_FLOOR: u64 = 16 << 20;
+const ROOM_PATIENCE: Duration = Duration::from_secs(30);
+static QUEUED_BYTES: ByteGate = ByteGate::new();
+
+thread_local! {
+    static WAITS_FOR_ROOM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Marks the calling pipeline worker thread as willing to wait for room in
+/// the blob-writer queue (`PR #153`). Title threads never call this.
+pub(crate) fn waits_for_room() {
+    WAITS_FOR_ROOM.set(true);
+}
+
+fn queue_bytes_cap() -> u64 {
+    super::make::commit_headroom()
+        .map_or(QUEUE_BYTES_CAP, |h| (h / 8).clamp(QUEUE_BYTES_FLOOR, QUEUE_BYTES_CAP))
+}
+
 /// Publishes the blob for this process and, when scoped, for later runs.
 fn keep(store: &Store, name: &str, blob: Arc<[u8]>, replace: bool) {
+    let len = blob.len() as u64;
+    if store.entries.is_some() {
+        let cap = queue_bytes_cap();
+        let acquired = if WAITS_FOR_ROOM.get() {
+            QUEUED_BYTES.acquire(len, cap, ROOM_PATIENCE)
+        } else {
+            QUEUED_BYTES.try_acquire(len, cap)
+        };
+        if !acquired {
+            return;
+        }
+    }
     let mut pending = store.pending.lock().unwrap_or_else(|e| e.into_inner());
     pending.insert(name.to_owned(), Arc::clone(&blob));
     let Some(dir) = &store.entries else { return };
@@ -1134,6 +1213,7 @@ fn forget(pending: &Pending, name: &str, blob: &Arc<[u8]>) {
             pending.remove(name);
         }
     }
+    QUEUED_BYTES.release(blob.len() as u64);
     if COUNTS.queue.fetch_sub(1, AcqRel) == 1 {
         let (lock, done) = &FLUSH;
         let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());

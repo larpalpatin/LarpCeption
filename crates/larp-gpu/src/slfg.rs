@@ -23,7 +23,7 @@
 //! `<exe>\streamline` and `<exe>\dlss` that
 //! holds `sl.interposer.dll`. `LARP_STREAMLINE_VERIFY=0` skips the
 //! signature check of the interposer. `LARP_STREAMLINE_LOG=<folder>`:
-//! Streamline's own verbose log there. `LARP_SL_BUFFERS` (2..8, default 4):
+//! Streamline's own verbose log there. `LARP_SL_BUFFERS` (2..8, default 2):
 //! back buffers of the swap chain while Streamline owns it.
 //!
 //! How many frames are generated follows the layer's frame generation
@@ -180,11 +180,19 @@ pub(crate) fn reflex_ready() -> bool {
     REFLEX_READY.load(Acquire)
 }
 
+/// Whether DLSS-G reports VSync support on this adapter (`DlssgState::is_vsync_support_available`).
+static VSYNC_SUPPORTED: AtomicBool = AtomicBool::new(false);
+
+/// Whether Streamline DLSS-G reports VSync support on this adapter.
+pub(crate) fn vsync_supported() -> bool {
+    VSYNC_SUPPORTED.load(Relaxed)
+}
+
 /// The back buffers of a swap chain Streamline owns.
 pub(crate) fn buffers() -> u32 {
     static N: OnceLock<u32> = OnceLock::new();
     *N.get_or_init(|| {
-        std::env::var("LARP_SL_BUFFERS").ok().and_then(|v| v.trim().parse::<u32>().ok()).filter(|n| (2..=8).contains(n)).unwrap_or(4)
+        std::env::var("LARP_SL_BUFFERS").ok().and_then(|v| v.trim().parse::<u32>().ok()).filter(|n| (2..=8).contains(n)).unwrap_or(2)
     })
 }
 
@@ -830,9 +838,12 @@ fn switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, size:
         let code = functions.dlssg_get_state.map_or(-1, |get| unsafe { get(&viewport, &mut s, &options) });
         crate::mfg::try_unlock_loaded_providers();
         let native_most = if code == 0 { s.num_frames_to_generate_max.clamp(1, 5) } else { 1 };
+        if code == 0 {
+            VSYNC_SUPPORTED.store(s.is_vsync_support_available != 0, Relaxed);
+        }
         state.native_most = native_most;
         state.most = crate::mfg::effective_max_generated(native_most).clamp(1, 5);
-        tracing::info!(most = state.most, native_most, code, "Streamline: DLSS Frame Generation: most frames generated to each on this card");
+        tracing::info!(most = state.most, native_most, vsync_supported = s.is_vsync_support_available != 0, code, "Streamline: DLSS Frame Generation: most frames generated to each on this card");
     } else if on && state.native_most != 0 && !state.stepped_down {
         let refreshed = crate::mfg::effective_max_generated(state.native_most).clamp(1, 5);
         if refreshed != state.most {

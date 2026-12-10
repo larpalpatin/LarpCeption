@@ -552,6 +552,7 @@ fn ensure_dsp_thread() -> &'static DspWorker {
         let _ = std::thread::Builder::new()
             .name("larp-dsp".into())
             .spawn(move || {
+                super::placement::console_float_mode();
                 loop {
                     let job = {
                         let mut q = worker.queue.lock().unwrap_or_else(|e| e.into_inner());
