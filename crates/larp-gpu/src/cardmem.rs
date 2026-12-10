@@ -185,11 +185,11 @@ pub(crate) fn set_room(room: Option<u64>) {
 /// The figures of this frame and the streamed textures' heaps' bytes at the
 /// look that gave them; the system is asked at the first call of a frame
 /// (and after [`HELD`] where none begins). `None`: the system reports none.
-fn look() -> std::sync::MutexGuard<'static, Look> {
+fn look() -> (std::sync::MutexGuard<'static, Look>, Option<Option<Figures>>) {
     let frame = crate::frame::current();
     let mut l = LOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if l.at.is_some_and(|at| l.frame == frame && at.elapsed() < HELD) {
-        return l;
+        return (l, None);
     }
     let asked = ASKED.load(Relaxed);
     l.figures = crate::host::host().and_then(|h| h.video_memory()).map(|[system, used, ..]| Figures {
@@ -205,13 +205,42 @@ fn look() -> std::sync::MutexGuard<'static, Look> {
     if l.figures.is_some_and(|f| f.used > f.target()) {
         add(LOOKS_OVER, 1);
     }
-    l
+    let refreshed = l.figures;
+    (l, Some(refreshed))
+}
+
+fn trim_empty_heaps(refreshed: Option<Option<Figures>>) {
+    if let Some(figures) = refreshed {
+        crate::texheap::keep_empty(spare_bytes(figures, crate::texheap::empty_bytes()));
+    }
+}
+
+/// The most bytes of empty heaps the streamed textures' pools keep
+/// together, however much room the card has.
+pub(crate) const SPARE_MOST: u64 = 1 << 30;
+/// The bytes of empty heaps the pools keep together however tight the card
+/// is: the two heaps emptied last.
+pub(crate) const SPARE_LEAST: u64 = 2 * crate::texheap::BLOCK;
+
+/// How many bytes of empty heaps the streamed textures' pools keep
+/// together, by the card's room: half of what the use other than the
+/// `kept` empty heaps leaves under the target, between [`SPARE_LEAST`] and
+/// [`SPARE_MOST`]; with no figures, [`SPARE_LEAST`].
+pub(crate) fn spare_bytes(figures: Option<Figures>, kept: u64) -> u64 {
+    let room = figures.map_or(0, |f| {
+        f.target().saturating_sub(f.used.saturating_sub(kept))
+    });
+    (room / 2).clamp(SPARE_LEAST, SPARE_MOST)
 }
 
 /// The card's memory as the layer goes by it this frame; `None`: the
 /// system reports no figures.
 pub(crate) fn figures() -> Option<Figures> {
-    look().figures
+    let (l, refreshed) = look();
+    let figures = l.figures;
+    drop(l);
+    trim_empty_heaps(refreshed);
+    figures
 }
 
 /// The texture detail the player asked for (`larp_game` `settings.rs`
@@ -262,10 +291,17 @@ pub fn texture_drop_status() -> String {
 /// what those heaps grew by since the frame's look, stays at or under the
 /// target. With no figures, they may.
 pub(crate) fn may_grow(bytes: u64) -> bool {
-    let l = look();
-    let Some(f) = l.figures else { return true };
-    let grown = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps.saturating_sub(l.heaps));
-    bytes <= f.target().saturating_sub(f.used).saturating_sub(l.placed).saturating_sub(grown)
+    let (l, refreshed) = look();
+    let res = match l.figures {
+        None => true,
+        Some(f) => {
+            let grown = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps.saturating_sub(l.heaps));
+            bytes <= f.target().saturating_sub(f.used).saturating_sub(l.placed).saturating_sub(grown)
+        }
+    };
+    drop(l);
+    trim_empty_heaps(refreshed);
+    res
 }
 
 /// Whether a copy of title memory of `bytes` may be made in the card's
@@ -275,14 +311,22 @@ pub(crate) fn may_grow(bytes: u64) -> bool {
 /// With no figures, it may. What was allowed since the frame's look is
 /// counted with the use: a load makes many copies between two looks.
 pub(crate) fn may_place(bytes: u64) -> bool {
-    let mut l = look();
-    let Some(f) = l.figures else { return true };
-    let headroom = (f.budget / 10 * 8).saturating_sub(f.used);
-    if bytes > headroom.saturating_sub(l.placed) {
-        return false;
-    }
-    l.placed += bytes;
-    true
+    let (mut l, refreshed) = look();
+    let res = match l.figures {
+        None => true,
+        Some(f) => {
+            let headroom = (f.budget / 10 * 8).saturating_sub(f.used);
+            if bytes > headroom.saturating_sub(l.placed) {
+                false
+            } else {
+                l.placed += bytes;
+                true
+            }
+        }
+    };
+    drop(l);
+    trim_empty_heaps(refreshed);
+    res
 }
 
 /// Whether the host copies of the title's alias pool share memory as the
@@ -360,13 +404,21 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
     let named: u64 = by.iter().sum();
     by[Class::Required as usize] += f.used.saturating_sub(named);
     let classes = CLASSES.iter().map(|&(class, name)| format!("{name} {}", mb(by[class as usize]))).collect::<Vec<_>>().join(", ");
-    let heaps = crate::texheap::blocks().map_or(String::new(), |[blocks, pooled, all]| {
-        format!(
-            "; the streamed textures' heaps: {blocks} of {} MB, {} MB in heaps of one texture",
-            mb(crate::texheap::BLOCK),
-            mb(all.saturating_sub(pooled))
-        )
-    });
+    let heaps = crate::texheap::blocks().zip(crate::texheap::empty_since_line()).map_or(
+        String::new(),
+        |([blocks, pooled, all, spare], [most, ceiling, oldest])| {
+            format!(
+                "; the streamed textures' heaps: {blocks} of {} MB, {spare} of them empty and kept (the oldest for {} s; \
+                 at most {} MB of empty heaps at a look since the last line, under a ceiling of {} MB now), {} MB in \
+                 heaps of one texture",
+                mb(crate::texheap::BLOCK),
+                oldest / 1000,
+                mb(most),
+                mb(ceiling),
+                mb(all.saturating_sub(pooled))
+            )
+        },
+    );
     format!(
         "; the card's budget: target {} of a budget of {}{}, the use {} it by {}; by class: {classes} (what no pool names \
          is with the required){heaps}; since the last line: {} of {} looks over the target, {} kept textures dropped for \

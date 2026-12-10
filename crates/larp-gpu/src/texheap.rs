@@ -39,6 +39,7 @@
 
 use std::ffi::c_void;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use windows::Win32::Graphics::Direct3D12::{D3D12_RESOURCE_DESC, D3D12_RESOURCE_STATES, ID3D12Resource};
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, IDXGIAdapter, IDXGIFactory4};
@@ -58,7 +59,10 @@ unsafe extern "C" {
         saved: *mut u64,
     ) -> HRESULT;
     fn larp_d3d12ma_bytes(heaps: *mut c_void, all: *mut u64, taken: *mut u64);
-    fn larp_d3d12ma_blocks(heaps: *mut c_void, count: *mut u64, bytes: *mut u64);
+    fn larp_d3d12ma_blocks(heaps: *mut c_void, count: *mut u64, bytes: *mut u64, spare: *mut u64);
+    fn larp_d3d12ma_empty_bytes(heaps: *mut c_void) -> u64;
+    fn larp_d3d12ma_oldest_empty_ms(heaps: *mut c_void) -> u64;
+    fn larp_d3d12ma_keep_empty(heaps: *mut c_void, max_bytes: u64);
 }
 
 /// The size of a heap of the pools': textures of up to this are cut from
@@ -138,6 +142,12 @@ unsafe impl Send for Allocator {}
 unsafe impl Sync for Allocator {}
 
 static ALLOCATOR: OnceLock<Option<Allocator>> = OnceLock::new();
+
+/// The most bytes of empty heaps a look found since the last line
+/// ([`empty_bytes`], [`empty_since_line`]).
+static EMPTY_MOST: AtomicU64 = AtomicU64::new(0);
+/// The ceiling last said to [`keep_empty`].
+static EMPTY_CEILING: AtomicU64 = AtomicU64::new(0);
 
 fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
     ALLOCATOR
@@ -245,16 +255,57 @@ pub(crate) fn bytes() -> Option<[u64; 2]> {
     Some([heaps, taken])
 }
 
-/// The pools' heaps, their count and bytes, and the bytes of all the
-/// allocator's heaps (the rest are heaps of one texture); `None` before
-/// the first texture. A pass over the heaps: for a line, not a frame.
-pub(crate) fn blocks() -> Option<[u64; 3]> {
+/// The pools' heaps, their count and bytes, the bytes of all the
+/// allocator's heaps (the rest are heaps of one texture), and how many of
+/// the pools' heaps are empty and kept; `None` before the first texture. A
+/// pass over the heaps: for a line, not a frame.
+pub(crate) fn blocks() -> Option<[u64; 4]> {
     let allocator = ALLOCATOR.get()?.as_ref()?;
-    let (mut count, mut pooled, mut all, mut taken) = (0u64, 0u64, 0u64, 0u64);
+    let (mut count, mut pooled, mut spare, mut all, mut taken) = (0u64, 0u64, 0u64, 0u64, 0u64);
     // SAFETY: the allocator is live for the run; the out pointers are ours.
     unsafe {
-        larp_d3d12ma_blocks(allocator.0, &mut count, &mut pooled);
+        larp_d3d12ma_blocks(allocator.0, &mut count, &mut pooled, &mut spare);
         larp_d3d12ma_bytes(allocator.0, &mut all, &mut taken);
     }
-    Some([count, pooled, all])
+    Some([count, pooled, all, spare])
+}
+
+/// The bytes of the pools' empty heaps together, 0 before the first
+/// texture. A count the pools keep as heaps empty and fill, not a pass over
+/// the heaps: said once a frame.
+pub(crate) fn empty_bytes() -> u64 {
+    let Some(allocator) = ALLOCATOR.get().and_then(Option::as_ref) else {
+        return 0;
+    };
+    // SAFETY: the allocator is live for the run.
+    let empty = unsafe { larp_d3d12ma_empty_bytes(allocator.0) };
+    EMPTY_MOST.fetch_max(empty, Ordering::Relaxed);
+    empty
+}
+
+/// Gives the pools' empty heaps back to the driver until they hold `most`
+/// bytes or fewer together, the heap empty the longest first, whichever
+/// pool holds it. The ceiling is `crate::cardmem::spare_bytes`'s, said once
+/// a frame.
+pub(crate) fn keep_empty(most: u64) {
+    EMPTY_CEILING.store(most, Ordering::Relaxed);
+    let Some(allocator) = ALLOCATOR.get().and_then(Option::as_ref) else {
+        return;
+    };
+    // SAFETY: the allocator is live for the run.
+    unsafe { larp_d3d12ma_keep_empty(allocator.0, most) };
+}
+
+/// For the budget's line: the most bytes of empty heaps a look found since
+/// the last line, the ceiling said last, and how long the heap empty the
+/// longest has been empty, in ms; `None` before the first texture.
+pub(crate) fn empty_since_line() -> Option<[u64; 3]> {
+    let allocator = ALLOCATOR.get()?.as_ref()?;
+    // SAFETY: the allocator is live for the run.
+    let oldest = unsafe { larp_d3d12ma_oldest_empty_ms(allocator.0) };
+    Some([
+        EMPTY_MOST.swap(0, Ordering::Relaxed),
+        EMPTY_CEILING.load(Ordering::Relaxed),
+        oldest,
+    ])
 }
