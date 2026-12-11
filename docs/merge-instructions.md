@@ -237,6 +237,30 @@ Every engineering feat below is **already implemented and verified** on `super4-
   - MVFG shader unrolling & squared-distance/cached-depth optimizations (`crates/larp-gpu/src/{mvfg.hlsl,mvfg.rs}` + `all_passes_compile` test)
   - 54 replacement compute shaders upgraded with 2,124 `ByteAddressBuffer` `Load2`/`Load3`/`Load4` vectorizations and 2,424 hoisted `ByteAddressBuffer _hb_*` handles while preserving 100% of `precise`, `RT_FETCH`, `RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES`, `WaveSize`, and `view_heap_layout.hlsli`
 
+### Round 7 Engineering Merge (`dc70259` → `b8164b8`, verified 2026-12-11)
+Verified with `cargo test --workspace` (**999 passed, 0 failed**), **18/18 REA invariants**, `missing_wide_variants=0` (`120/120` base + `heap-2097152`), `ID3D12Device15=true`, and **5-frame standing + walking (`W`) porch visual parity** (`drop=0/0`, `usable=116 refused=0`, `0` black patches/NaNs/flicker):
+- **`dc70259` (Stage 8.1 — Vodka `v0.5.2` Stability, Pacing, Memory & Feature Pack):**
+  - `slfg.rs` / `host.rs` / `dlssfg.rs`: Reverted `LARP_SL_BUFFERS` default `4 → 2`, added `LARP_VSYNC=1` (`vsync_supported()`), and `#5673` `graphics_queue_lock` (`with_queue`).
+  - `pipeline/blobs.rs` + `pipeline/make.rs`: `ByteGate` (`min(256 MiB, commit_headroom / 8)` Condvar backpressure, PR `#153`) + worker `waits_for_room()`.
+  - `cardmem.rs`: `UPSCALER_ROOM` (`512 MiB` headroom under 80% cap on `< SHARE_UNDER` GPUs when FG active, PR `#150`).
+  - `pipeline.rs` + `pipeline/host.rs`: Automatic fallback to unreplaced translated DXIL (`Shader::unreplaced_translated`, Vodka `490597c`).
+  - `xess.rs` + `xefg.rs` + `dlss.rs` + `larp-hle` + `larp-game` + `apps/larp`: Intel XeSS 3.0.2 SR (`dlss::XESS = 4`) + XeSS FG (`LARP_XESS_FG=2..4`).
+  - `apps/larp/src/weather.rs` + `hooks.rs`: Opt-in Dynamic Weather Fix (`LARP_WEATHER_FIX=1`, atomic 11-hook install/rollback).
+  - `larp-hle/src/modules/dsp.rs`: FTZ/DAZ (`console_float_mode()`) on `larp-dsp`.
+- **`279a939` (Stage 8.2 — Batch A Part 1: CPU & Serial Submit Tail):**
+  - `draw.rs`: `#5664` atomic `CLAIMED_FRAME` / `COMPLETED_FRAME` (`LARP_HEAP_PASS_CLAIM`).
+  - `host.rs` + `pieces.rs` + `texevents.rs` + `mips.rs` + `heapfeed.rs`: `Loom C63` WDDM `gfx_batch` (`LARP_WDDM_BATCH`), `Loom C60` universal `UploadPool` v2 (`LARP_UPLOAD_POOL`, preserving ReBAR VRAM `scratch_buffer` outside system-RAM pool), and `Wave 15G-57` `slots_showing_batch`.
+  - `allocators.rs`: `#5573` per-thread affine `Home` pools (`LARP_ALLOCATOR_AFFINE`) preserving Wave 5A-1 `SPIKE_LISTS_OPT = 512` / `FREE_CAP_OPT = 96`.
+  - `rt.rs` + `rt/opt.rs`: `Wave 15G-57` `RangeOwner` COW + cached `GPU_UPLOAD` `LiveBuffer` (`LARP_RT_LIVE_CACHE`).
+- **`60500be` (Stage 8.3 — Batch A Part 2: Parallel RT BLAS/TLAS, Deep & CopyBatch Barriers, Smart Indirect Split):**
+  - `barriers.rs` + `list.rs` + `host.rs` + `dlss.rs`: `Loom C51/C56/C67B` `PendingBarriers`, `defer_rt_post_barrier`, `flush_for_dispatch` (with mandatory `D3D12_COMMAND_LIST_TYPE_COMPUTE` validation guard), `refine_textures`, `Wait::BufferCopyBefore/After`, and `CopyBatchBarriers` (`LARP_DEEP_BARRIERS`, `LARP_COPY_BATCH_BARRIERS`).
+  - `rt.rs`: `Loom C50A/C66/C67A` parallel pure-BLAS/pure-TLAS & compaction overlap (`LARP_RT_PARALLEL_BLAS`) + lazy `give_sizes` barrier.
+  - `indirect.rs` + `draw.rs`: Upgraded `SPLIT` `2 → 4` + `Loom C52/C53` resolution-aware `split_parts` (`LARP_SMART_SPLIT`) + zero-count early-outs.
+- **`b8164b8` (Stage 8.4 — Batch B: Shaders, 2M Wide Heap Fix, `t252` Shift Packing, DXIL Opts & Shader D2):**
+  - Shaders: Fixed `missing_wide_variants=0` (`eae3498e6553afa8` & `f8425d3c03df62a0` `#include "view_heap_layout.hlsli"` + removed orphan `0aa7934094794dbf.compute.dxil`); applied `Wave 15G-55` (`6318f669e4f17d65.pixel.hlsl`) and `Wave 15G-56` (`f22a76fcb967ee59.compute.hlsl` dead LDS removal, `trace_shadow_rays.hlsli` dead `zero_term` `sqrt` + `* (1.0f / 32767.0f)`, and mesh maxima clamp in `lower.rs`).
+  - `descriptor/host.rs`, `draw.rs`, `shader_replace.rs`, `larp-shader`: `t252` bits `28..29` raw-view shift packing (preserving `R04 e5e38979` `VIEW_LIMIT` null-slot clamp on all table list words), branched 16-bit straddling raw load guard, `factor_select_i1` & `learn(Op::Select)` enhancements.
+  - `larp-shader/src/emit/bitcode/d2.rs`: `ciips/ATLAS` Shader D2 passes (`BARRIER`, `LDSRANGE`, `WAVESPLIT`, `DESCHOIST`, `MEMFENCE`; `LARP_SHADER_D2`, default ON, `=0` disables; `pass_guard_in_heap_shifts` kept OFF) with DXIL `dx.op.barrier(80, 1)` validation guard and constant-folded `(x + k) + 1` matching.
+
 ### Also Already Implemented (Do Not Re-Audit / Re-Port from `vodka` or Other Forks)
 - **Active in-tree RAGE 9 / Larp CPU Waves 1–5** (see `docs/rea-cpu-handoff.md` for full table & A/B proof): dynamic EMA LPT + `cap6` `dep_sem` hoisting, 4-way `phase=1` lighting split, 2-way `phase=11` split, `.pdata`+`iced-x86` TLS guard/thunk elision + keep-index native scaled TLS (`53,246 → 18,990` thunks), per-thread L1 PSO cache (`0xb5a5d0`), 44/44 `lock add ±0x4000000`, `0x4d9f200` `shr eax, 2`, Padé `[7/6]` `tanf`, `0x4da9ec0` AVX2 128B `vptest` scan, command-allocator pool headroom (`allocators.rs`), lock-free TLS `heapfeed` counters + 128B unrolled AVX2 `safecopy`, `descriptor.rs` `named_words` double-hash fix, and coarsened `descriptor/stage.rs` `touch`.
 - **Parity items already present in `larp-v1.2.0-rea` (also seen in `vodka v0.4.14–v0.5.2`):** 128B unrolled AVX2 `safecopy`, minimal-span `SetGraphicsRoot32BitConstants` (`constant_span`), direct `list7.OMSetDepthBounds` (zero-QI), VB/IB dedup, DLSS `pre_exposure`/jitter/scale sanitization, intact `precise` on `2561af9577c47289.compute.hlsl`, `O(1) mips_send`, `OnceLock Hosted::made`, `HDR10` (`hdr.rs`), `libdeflate`, `libopus`, `CLZERO` patching, parallel detile (`#3635`), per-worker `ReOpenFile` DirectStorage (`#3951`), `fold_simple_diamonds`, `simplify_cfg`, and `20s` stall stack dumps. *(Note: our `opt.rs` does not have `narrow_raw_loads`, so we are unaffected by `vodka` PR `#142` RTX 50 white cutscenes.)*
