@@ -1963,42 +1963,66 @@ fn disable_worker_power_throttling() {
     }
 }
 
+/// Available physical RAM (`MEMORYSTATUSEX::ullAvailPhys`) in bytes.
+fn avail_phys_bytes() -> Option<u64> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        let mut mem = MEMORYSTATUSEX {
+            dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: `dwLength` is initialized to the exact struct size.
+        if unsafe { GlobalMemoryStatusEx(&mut mem) } != 0 && mem.ullTotalPhys > 0 {
+            return Some(mem.ullAvailPhys);
+        }
+    }
+    None
+}
+
+fn bulk_building() -> bool {
+    holding_input() || AT_PHASES.load(Ordering::Relaxed)
+}
+
 /// Starts the workers ([`worker_count`]) on first use.
-/// Issue #129: during bulk first-time pipeline compilation, pause extra workers
-/// (`worker >= 2`) whenever Windows system commit headroom drops below 4 GiB
-/// until it recovers above 6 GiB, preventing commit-charge OOM on 16 GB PCs.
+/// Issue #129 / #239 / PR #209: during bulk first-time pipeline compilation,
+/// pause extra workers (`worker >= 2`) BEFORE popping queued work whenever
+/// Windows virtual commit headroom drops below 4 GiB OR available physical RAM
+/// drops below 2 GiB until commit recovers above 6 GiB and physical RAM
+/// recovers above 3 GiB (or bulk compilation ends), preventing OOM and
+/// pagefile thrashing without deadlocking popped jobs.
 fn wait_for_commit_headroom(worker: usize) {
-    const SAMPLE_STRIDE: u64 = 16;
+    const PHYS_LOW_BYTES: u64 = 2 << 30;
+    const PHYS_RESUME_BYTES: u64 = 3 << 30;
+    const SAMPLE_STRIDE: u64 = 8;
     static CHECKS: AtomicU64 = AtomicU64::new(0);
     static THROTTLED: AtomicBool = AtomicBool::new(false);
     static WARNED: AtomicBool = AtomicBool::new(false);
 
-    if worker < 2 {
+    if worker < 2 || !bulk_building() {
         return;
     }
     let already = THROTTLED.load(Ordering::Relaxed);
     if !already && !CHECKS.fetch_add(1, Ordering::Relaxed).is_multiple_of(SAMPLE_STRIDE) {
         return;
     }
-    let Some(mut avail) = SystemCommit::sample().map(|c| c.headroom()) else {
-        return;
-    };
-    if !already && avail >= DRAWN_LOW_COMMIT_HEADROOM_BYTES {
+    let mut commit = SystemCommit::sample().map(|c| c.headroom()).unwrap_or(u64::MAX);
+    let mut phys = avail_phys_bytes().unwrap_or(u64::MAX);
+    if !already && commit >= DRAWN_LOW_COMMIT_HEADROOM_BYTES && phys >= PHYS_LOW_BYTES {
         return;
     }
     THROTTLED.store(true, Ordering::Relaxed);
     if !WARNED.swap(true, Ordering::Relaxed) {
         tracing::warn!(
-            avail_mb = avail >> 20,
-            "host pipeline workers: low Windows commit headroom; throttling bulk compile to 2 workers until memory drains"
+            avail_commit_mb = commit >> 20,
+            avail_phys_mb = phys >> 20,
+            "host pipeline workers: low Windows memory headroom; throttling bulk compile to 2 workers until memory drains"
         );
     }
-    while avail < DRAWN_RESUME_COMMIT_HEADROOM_BYTES {
+    while (commit < DRAWN_RESUME_COMMIT_HEADROOM_BYTES || phys < PHYS_RESUME_BYTES) && bulk_building() {
         std::thread::sleep(Duration::from_millis(100));
-        match SystemCommit::sample().map(|c| c.headroom()) {
-            Some(next) => avail = next,
-            None => break,
-        }
+        commit = SystemCommit::sample().map(|c| c.headroom()).unwrap_or(u64::MAX);
+        phys = avail_phys_bytes().unwrap_or(u64::MAX);
     }
     THROTTLED.store(false, Ordering::Relaxed);
 }
@@ -2033,6 +2057,9 @@ fn workers() -> bool {
                             WORKERS.fetch_sub(1, Ordering::Relaxed);
                             return;
                         }
+                        if bulk_building() {
+                            wait_for_commit_headroom(i);
+                        }
                         let asked = Instant::now();
                         let p = next(i);
                         if boost_on_pop(lock, mark, &p, || set_own_thread_priority(true)) {
@@ -2045,9 +2072,6 @@ fn workers() -> bool {
                         raised = set_own_priority(lock, mark, raised, want, |normal| {
                             let _ = set_own_thread_priority(normal);
                         });
-                        if want {
-                            wait_for_commit_headroom(i);
-                        }
                         let began = Instant::now();
                         BUSY.fetch_add(1, Ordering::Relaxed);
                         {

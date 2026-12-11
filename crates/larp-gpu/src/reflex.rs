@@ -165,12 +165,36 @@ pub fn status() -> String {
     }
 }
 
-/// The calls while the mode is on. A change of what is asked for is given
-/// to the driver first.
-/// The mode asked for; at least on while Streamline generates frames,
-/// which needs Reflex.
+/// Opt-in override (`LARP_REFLEX_WITH_XEFG=1`) to keep raw NVAPI Reflex active
+/// alongside Intel XeSS Frame Generation's XeLL pacer.
+fn reflex_with_xefg() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        matches!(
+            std::env::var("LARP_REFLEX_WITH_XEFG").ok().as_deref().map(str::trim),
+            Some("1" | "on" | "ON" | "true" | "TRUE" | "yes" | "YES")
+        )
+    })
+}
+
+/// The mode asked for:
+/// - While Intel XeSS FG is active (running its own XeLL pacer on a proxy swap
+///   chain), pause raw NVAPI Reflex so the two sleepers do not fight over
+///   mismatched DXGI present counts (`LARP_REFLEX_WITH_XEFG=1` overrides).
+/// - At least on while Streamline generates frames, which needs Reflex.
 fn wanted_now() -> u8 {
     let wanted = WANTED.load(Relaxed);
+    if crate::xefg::on() && !reflex_with_xefg() {
+        if wanted != Mode::Off as u8 {
+            static SAID: AtomicBool = AtomicBool::new(false);
+            if !SAID.swap(true, Relaxed) {
+                tracing::info!(
+                    "Reflex: paused while XeSS frame generation uses Intel XeLL (set LARP_REFLEX_WITH_XEFG=1 to force both)"
+                );
+            }
+        }
+        return Mode::Off as u8;
+    }
     if wanted == Mode::Off as u8 && crate::slfg::live() && crate::dlssfg::asked_count() != 0 { Mode::On as u8 } else { wanted }
 }
 

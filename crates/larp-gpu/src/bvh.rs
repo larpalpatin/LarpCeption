@@ -65,7 +65,12 @@ pub(crate) fn packed_indices(ib: u64) -> u64 {
     };
     let blocks = u64::from(d0 & 0x1FFFF);
     let mut records = vec![0u8; (blocks * 16) as usize];
-    if records.is_empty() || crate::host::read_into((ib + 12) as *const u8, &mut records) {
+    let ok = records.is_empty()
+        || (crate::perf_flags::rt_fast_read()
+            && ib + 12 >= 0x1_0000
+            && crate::safecopy::copy_known((ib + 12) as *const u8, records.as_mut_ptr(), records.len()))
+        || crate::host::read_into((ib + 12) as *const u8, &mut records);
+    if ok {
         packed_indices_len(d0, d1, &records)
     } else {
         // The records could not be read: the furthest placement falls back

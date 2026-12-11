@@ -111,6 +111,14 @@ During Round 4–5 benchmarking and bisection (`8ab2847`, `ec42b8f`, `3b8f883`),
   - `list/thin.rs` deferred MT command lists, `sendprep`, `WaitOnAddress` fence replacement, `TableCache`, `EverySlotCache` / `byte_views` / `own_table_cache` (bloats hot `draw.rs::State`, violates §3), Zero-GS `TOPO(19)` rect shaders (`tiled_light_rect.hlsli` + 5 rect VS shaders — proven **−1.9 to −2.2 FPS** regression in §3), and Fat LTO (`x86-64-v3`, proven **`+3.0 ms`** regression on 5700X3D).
   - **Shader status:** `vodka v0.5.2` (`182` files) is behind our `super4-gpu-only` (`199` files) and lacks our Stage 6.5 SM 6.10 `RT_FETCH`, Stage 7.1 Wave 15G-52/54 DXIL & foliage passes, and Stage 7.3 `Load2/3/4` + `_hb_*` compute vectorization.
 
+### From Batch C Audit on `0dc09d4` (CPU Optimization Frontier Reached — Dead End)
+- **Keep `0dc09d4` clean (`~20.2–20.4 ms` / `~49 FPS` pure CPU on 5700X3D, `drop=0/0`).** Fresh PDB-matched profiling (`reaprof-0dc09d4.txt`) and isolated 4-leg 720p DLSS Ultra Performance A/B tests proved the remaining Wave 3 CPU roadmap is a dead end:
+  - **`win32u.dll+0x60e4` (`0.15%`, already down 21×) & remaining `18,990` TLS thunks (`0.12%` / `~0.02 ms`):** Already negligible; do not chase.
+  - **`LARP_JOB_FUTEX_V2` (`sysdep_wake_workers`/`sysdep_worker_wait` 3-state futex & bounded spinner):** `SPIN=16` yielded only `-0.21 ms` (within noise); spinning (`SPIN=256` or `MAX_SPINNERS=2, LONG_SPIN=512`) burned `2.35%` CPU to save `0.97%` `ntdll` syscalls (`-0.08 ms` net). Reverted.
+  - **`LARP_DRAW_STAND_FAST` (`draw.rs:stage_lists` in-place stand fast path + lazy `SCRATCH_VIEWED`):** Measured `-0.04 ms` span / `-0.07 ms` busy (matches `0.49%` = `0.07 ms` theoretical ceiling). Reverted.
+  - **`LARP_LPT_TAIL_SORT` (tail sorting after `cap6` in `subrender.rs`):** Bulk tail sort deadlocked all 8 workers in `GAME+0x4d9f49c` (descriptor ring starvation); 2:1 FIFO-interleaved tail LPT pushed unready `dep_sem != 0` phases later and regressed `frame_ms +0.28 ms` (`span +2.25 ms`, `imbal +1.90 ms`). Confirms `cap6` is optimal. Reverted.
+  - See `docs/rea-cpu-handoff.md` Section 3 item 10 & Section 5 for full numbers.
+
 ---
 
 ## 4. Hard REA Invariants (Must Survive Every Merge)

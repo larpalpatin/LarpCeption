@@ -63,7 +63,7 @@ diagnostics = ["larp-gpu/diagnostics", "larp-loader/diagnostics"]
 # NVIDIA's Aftermath (`larp-gpu` `aftermath.rs`).
 aftermath = ["larp-gpu/aftermath"]
 # Flush LLVM PGO profile counters before TerminateProcess during `-Cprofile-generate` runs.
-pgo-gen = []
+pgo-gen = ["larp-gpu/pgo-gen"]
 
 [lints]
 workspace = true

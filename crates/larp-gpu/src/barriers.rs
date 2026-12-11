@@ -1349,14 +1349,25 @@ fn compute_layout(layout: u32) -> bool {
     )
 }
 
-/// (Loom C51A/C67B) Narrows pure-shading (and `SHADING | COPY` read) `SyncAfter`
-/// on global and compute-compatible texture barriers before a compute `Dispatch`
+/// (Loom C51A/C67B) Narrows pure-compute-writer shading (and `SHADING | COPY` read)
+/// `SyncAfter` on global and UAV-to-read texture barriers before a compute `Dispatch`
 /// to `SYNC_COMPUTE_SHADING` (preserving `SYNC_COPY` where present), returning
 /// `(narrowed_count, deferred_gfx_access_mask)`.
+///
+/// Only barriers whose `SyncBefore`/`AccessBefore` are purely compute UAV writes are
+/// narrowed: `flush_slow()` replays deferred graphics visibility with
+/// `SYNC_COMPUTE_SHADING / ACCESS_UNORDERED_ACCESS -> SYNC_ALL_SHADING`, so narrowing
+/// `RENDER_TARGET`, `DEPTH_STENCIL`, or `COPY` barriers would drop their write-scope
+/// synchronization for later graphics shaders.
 fn narrow_sync_after_for_dispatch(globals: &mut [Global], textures: &mut [Texture]) -> (u32, u32) {
     let mut n = 0u32;
     let mut deferred = 0u32;
     for g in globals.iter_mut() {
+        let before_compute_uav = g.sync[0] == SYNC_COMPUTE_SHADING
+            && (g.access[0] == ACCESS_UNORDERED_ACCESS || g.access[0] == ACCESS_COMMON);
+        if !before_compute_uav {
+            continue;
+        }
         let after = g.sync[1];
         let wider = after & !SYNC_COMPUTE_SHADING != 0 && after & SYNC_HAS_COMPUTE != 0;
         let shading_only = after & !SYNC_SHADING == 0;
@@ -1377,6 +1388,12 @@ fn narrow_sync_after_for_dispatch(globals: &mut [Global], textures: &mut [Textur
         }
     }
     for t in textures.iter_mut() {
+        let before_compute_uav = t.sync[0] == SYNC_COMPUTE_SHADING
+            && t.access[0] == ACCESS_UNORDERED_ACCESS
+            && t.layout[0] == LAYOUT_UNORDERED_ACCESS;
+        if !before_compute_uav {
+            continue;
+        }
         let after = t.sync[1];
         let wider = after & !SYNC_COMPUTE_SHADING != 0 && after & SYNC_HAS_COMPUTE != 0;
         let shading_only = after & !SYNC_SHADING == 0;
@@ -1542,11 +1559,12 @@ pub(crate) fn take_copy_batch_collapsed() -> u64 {
 
 /// Scoped post-build/post-copy Enhanced Barrier for deferred RT batches (Loom C50A/C67A).
 #[inline]
-fn rt_post_global() -> Global {
+fn rt_post_global(is_compute_list: bool) -> Global {
+    let shading = if is_compute_list { SYNC_COMPUTE_SHADING } else { SYNC_ALL_SHADING };
     Global {
         sync: [
             SYNC_BUILD_RTAS | SYNC_COPY_RTAS | SYNC_COMPUTE_SHADING,
-            SYNC_COMPUTE_SHADING | SYNC_BUILD_RTAS | SYNC_COPY_RTAS | SYNC_COPY,
+            shading | SYNC_BUILD_RTAS | SYNC_COPY_RTAS | SYNC_COPY,
         ],
         access: [
             ACCESS_RTAS_WRITE | ACCESS_UNORDERED_ACCESS,
@@ -1558,6 +1576,52 @@ fn rt_post_global() -> Global {
 /// True if any half-open range `[s, e)` in `a` overlaps any range in `b`.
 fn ranges_overlap(a: &[(u64, u64)], b: &[(u64, u64)]) -> bool {
     a.iter().any(|&(s1, e1)| b.iter().any(|&(s2, e2)| s1 < e2 && s2 < e1))
+}
+
+/// True if any half-open range `[s, e)` in `incoming` overlaps any range in
+/// `sorted` (which must be sorted ascending by start and coalesced).
+fn ranges_overlap_sorted(sorted: &[(u64, u64)], incoming: &[(u64, u64)]) -> bool {
+    if sorted.is_empty() || incoming.is_empty() {
+        return false;
+    }
+    let min_s = sorted[0].0;
+    let max_e = sorted[sorted.len() - 1].1;
+    for &(s, e) in incoming {
+        if e <= s || e <= min_s || s >= max_e {
+            continue;
+        }
+        let idx = sorted.partition_point(|&(es, _)| es < e);
+        if idx > 0 && sorted[idx - 1].1 > s {
+            return true;
+        }
+    }
+    false
+}
+
+/// Inserts `incoming` into `dst` and keeps `dst` sorted ascending and coalesced
+/// (merging overlapping or touching half-open intervals `[s1, e1)` and `[s2, e2)`).
+fn merge_sorted_ranges(dst: &mut Vec<(u64, u64)>, incoming: &[(u64, u64)]) {
+    if incoming.is_empty() {
+        return;
+    }
+    dst.extend(incoming.iter().copied().filter(|&(s, e)| s < e));
+    if dst.len() <= 1 {
+        return;
+    }
+    dst.sort_unstable_by_key(|&(s, _)| s);
+    let mut write = 0usize;
+    for read in 1..dst.len() {
+        let (s, e) = dst[read];
+        if s <= dst[write].1 {
+            if e > dst[write].1 {
+                dst[write].1 = e;
+            }
+        } else {
+            write += 1;
+            dst[write] = (s, e);
+        }
+    }
+    dst.truncate(write + 1);
 }
 
 // SAFETY: `Texture.resource` points to a live `HostTexture` retained by `HostList::stated` until reset.
@@ -1632,6 +1696,13 @@ pub(crate) fn prepare_blas_batch(list: &HostList, ranges: &[(u64, u64)], is_top:
                 || p.deferred_copy_after.is_some()
             {
                 reason = BlasBatchPrep::PendingBarrier;
+            } else if crate::perf_flags::barriers_sorted_rt() {
+                if ranges_overlap_sorted(&p.rt_ranges, ranges) {
+                    reason = BlasBatchPrep::ScratchOverlap;
+                } else {
+                    merge_sorted_ranges(&mut p.rt_ranges, ranges);
+                    return BlasBatchPrep::Overlap;
+                }
             } else if ranges_overlap(&p.rt_ranges, ranges) {
                 reason = BlasBatchPrep::ScratchOverlap;
             } else {
@@ -1651,7 +1722,11 @@ pub(crate) fn defer_rt_post_barrier(list: &HostList, ranges: &[(u64, u64)], is_t
     let mut p = list.pending_barriers.lock().unwrap_or_else(|e| e.into_inner());
     if !p.deferred_rt {
         p.rt_ranges.clear();
-        p.rt_ranges.extend_from_slice(ranges);
+        if crate::perf_flags::barriers_sorted_rt() {
+            merge_sorted_ranges(&mut p.rt_ranges, ranges);
+        } else {
+            p.rt_ranges.extend_from_slice(ranges);
+        }
         p.deferred_rt = true;
         p.deferred_rt_is_top = is_top;
     }
@@ -1689,7 +1764,9 @@ fn flush_slow(list: &HostList) {
     list.has_pending_barriers.store(false, std::sync::atomic::Ordering::Relaxed);
     list.has_deferred_gfx.store(false, std::sync::atomic::Ordering::Relaxed);
     if p.deferred_rt {
-        p.globals.push(rt_post_global());
+        let is_compute_list = unsafe { list.list.GetType() }
+            == windows::Win32::Graphics::Direct3D12::D3D12_COMMAND_LIST_TYPE_COMPUTE;
+        p.globals.push(rt_post_global(is_compute_list));
         p.deferred_rt = false;
         p.deferred_rt_is_top = false;
         p.rt_ranges.clear();
@@ -1711,6 +1788,8 @@ fn flush_slow(list: &HostList) {
         let g = Global { sync: [SYNC_COMPUTE_SHADING, SYNC_ALL_SHADING], access };
         if !p.globals.iter().any(|e| {
             e.sync[0] & SYNC_HAS_COMPUTE != 0
+                && (e.access[0] == ACCESS_COMMON
+                    || (access[0] != ACCESS_COMMON && e.access[0] & access[0] == access[0]))
                 && e.sync[1] & (SYNC_ALL | SYNC_ALL_SHADING) != 0
                 && (e.access[1] == ACCESS_COMMON || e.access[1] & p.deferred_gfx_access == p.deferred_gfx_access)
         }) {
@@ -1769,7 +1848,9 @@ fn flush_dispatch_slow(list: &HostList) {
             }
         }
         if had_deferred_rt {
-            p.globals.push(rt_post_global());
+            let is_compute_list = unsafe { list.list.GetType() }
+                == windows::Win32::Graphics::Direct3D12::D3D12_COMMAND_LIST_TYPE_COMPUTE;
+            p.globals.push(rt_post_global(is_compute_list));
             subsume_globals(&mut p.globals);
         }
         list.mark_work();
@@ -1969,8 +2050,14 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
             if crate::perf_flags::deep_barriers() && read.twins.is_empty() {
                 let mut p = list.pending_barriers.lock().unwrap_or_else(|e| e.into_inner());
                 if p.conflicts_texture(&read.textures) {
-                    record(&list.list7, &p.globals, &p.textures);
-                    p.clear_pending();
+                    if p.deferred_rt || p.deferred_copy_after.is_some() {
+                        drop(p);
+                        flush(list);
+                        p = list.pending_barriers.lock().unwrap_or_else(|e| e.into_inner());
+                    } else {
+                        record(&list.list7, &p.globals, &p.textures);
+                        p.clear_pending();
+                    }
                 }
                 p.push(&read.kept, &read.textures);
                 list.has_pending_barriers.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -2762,23 +2849,35 @@ mod tests {
 
     #[test]
     fn loom_deep_barriers_narrow_refine_and_rt_ranges() {
-        // C51A/C67B: narrow SYNC_ALL_SHADING | SYNC_COPY before compute dispatch.
+        // C51A/C67B: narrow SYNC_ALL_SHADING | SYNC_COPY before compute dispatch only for
+        // compute-UAV writes (never drop SYNC_RENDER_TARGET/DEPTH_STENCIL graphics sync).
         let mut globals = vec![Global {
             sync: [SYNC_COMPUTE_SHADING, SYNC_ALL_SHADING | SYNC_COPY],
             access: [ACCESS_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE | ACCESS_COPY_SOURCE],
         }];
-        let mut textures = vec![Texture {
-            sync: [SYNC_RENDER_TARGET, SYNC_ALL_SHADING | SYNC_COPY],
-            access: [ACCESS_RENDER_TARGET, ACCESS_SHADER_RESOURCE | ACCESS_COPY_SOURCE],
-            layout: [LAYOUT_RENDER_TARGET, LAYOUT_GENERIC_READ],
-            resource: std::ptr::null_mut(),
-            sub: WHOLE,
-            flags: 0,
-        }];
+        let mut textures = vec![
+            Texture {
+                sync: [SYNC_RENDER_TARGET, SYNC_ALL_SHADING | SYNC_COPY],
+                access: [ACCESS_RENDER_TARGET, ACCESS_SHADER_RESOURCE | ACCESS_COPY_SOURCE],
+                layout: [LAYOUT_RENDER_TARGET, LAYOUT_GENERIC_READ],
+                resource: std::ptr::null_mut(),
+                sub: WHOLE,
+                flags: 0,
+            },
+            Texture {
+                sync: [SYNC_COMPUTE_SHADING, SYNC_ALL_SHADING | SYNC_COPY],
+                access: [ACCESS_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE | ACCESS_COPY_SOURCE],
+                layout: [LAYOUT_UNORDERED_ACCESS, LAYOUT_GENERIC_READ],
+                resource: std::ptr::null_mut(),
+                sub: WHOLE,
+                flags: 0,
+            },
+        ];
         let (n, deferred) = narrow_sync_after_for_dispatch(&mut globals, &mut textures);
         assert_eq!(n, 2);
         assert_eq!(globals[0].sync[1], SYNC_COMPUTE_SHADING | SYNC_COPY);
-        assert_eq!(textures[0].sync[1], SYNC_COMPUTE_SHADING | SYNC_COPY);
+        assert_eq!(textures[0].sync[1], SYNC_ALL_SHADING | SYNC_COPY);
+        assert_eq!(textures[1].sync[1], SYNC_COMPUTE_SHADING | SYNC_COPY);
         assert_eq!(deferred, ACCESS_SHADER_RESOURCE);
 
         // C51B: refine_textures drops pure read-to-read and narrows RT/DSV SyncBefore.
@@ -2817,13 +2916,27 @@ mod tests {
         assert!(!ranges_overlap(&[(0x1000, 0x2000)], &[(0x2000, 0x3000)]));
         assert!(ranges_overlap(&[(0x1000, 0x2000), (0x5000, 0x6000)], &[(0x5800, 0x5900)]));
         assert!(!ranges_overlap(&[], &[(0x1000, 0x2000)]));
-        let g = rt_post_global();
-        assert_eq!(g.sync[0], SYNC_BUILD_RTAS | SYNC_COPY_RTAS | SYNC_COMPUTE_SHADING);
-        assert_ne!(g.sync[1] & SYNC_COMPUTE_SHADING, 0);
-        assert_ne!(g.sync[1] & SYNC_BUILD_RTAS, 0);
-        assert_ne!(g.sync[1] & SYNC_COPY_RTAS, 0);
-        assert_ne!(g.sync[1] & SYNC_COPY, 0);
-        assert_ne!(g.access[0] & ACCESS_RTAS_WRITE, 0);
-        assert_ne!(g.access[1] & ACCESS_RTAS_READ, 0);
+        let g_direct = rt_post_global(false);
+        assert_eq!(g_direct.sync[0], SYNC_BUILD_RTAS | SYNC_COPY_RTAS | SYNC_COMPUTE_SHADING);
+        assert_ne!(g_direct.sync[1] & SYNC_ALL_SHADING, 0);
+        assert_ne!(g_direct.sync[1] & SYNC_BUILD_RTAS, 0);
+        assert_ne!(g_direct.sync[1] & SYNC_COPY_RTAS, 0);
+        assert_ne!(g_direct.sync[1] & SYNC_COPY, 0);
+        assert_ne!(g_direct.access[0] & ACCESS_RTAS_WRITE, 0);
+        assert_ne!(g_direct.access[1] & ACCESS_RTAS_READ, 0);
+        let g_compute = rt_post_global(true);
+        assert_eq!(g_compute.sync[1] & SYNC_ALL_SHADING, 0);
+        assert_ne!(g_compute.sync[1] & SYNC_COMPUTE_SHADING, 0);
+
+        // Sorted/coalesced RT range tracking matches brute-force overlap exactly.
+        let mut merged = Vec::new();
+        merge_sorted_ranges(&mut merged, &[(0x3000, 0x4000), (0x1000, 0x2000), (0x2000, 0x2800)]);
+        assert_eq!(merged, vec![(0x1000, 0x2800), (0x3000, 0x4000)]);
+        assert!(!ranges_overlap_sorted(&merged, &[(0x2800, 0x3000), (0x4000, 0x5000)]));
+        assert!(ranges_overlap_sorted(&merged, &[(0x27ff, 0x3000)]));
+        assert!(ranges_overlap_sorted(&merged, &[(0x0, 0x1001)]));
+        assert!(ranges_overlap_sorted(&merged, &[(0x3500, 0x3600)]));
+        merge_sorted_ranges(&mut merged, &[(0x2800, 0x3000)]);
+        assert_eq!(merged, vec![(0x1000, 0x4000)]);
     }
 }

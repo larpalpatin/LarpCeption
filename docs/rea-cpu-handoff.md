@@ -1,12 +1,13 @@
-# RAGE 9 / Larp CPU Optimization — Engineering Handoff (Post-`7932538`, Waves 1–5)
+# RAGE 9 / Larp CPU Optimization — Engineering Handoff (Commit `0dc09d4`, Waves 1–6 + Batch C Dead-End Audit)
 
-> **Purpose:** Self-contained handoff covering everything shipped on top of `4a415aa` / `7932538` across **Waves 1–5**, exact verified measurements (including Wave 5's 4-leg interleaved bracketed A/B and standing + walking porch visual parity), dead ends already tested and rejected, where static binaries / live telemetry / harnesses live on disk, and the remaining Ryzen 7 5700X3D next steps (including enabling `SeLockMemoryPrivilege` for 2 MiB `MEM_LARGE_PAGES`).
+> **STATUS: CPU OPTIMIZATION FRONTIER REACHED ON `0dc09d4` (BATCH C CLOSED AS DEAD END)**
+> **Keep commit `0dc09d4` (`super4-gpu-only`) clean.** Fresh PDB-matched profiling (`reaprof-0dc09d4.txt`) and isolated 4-leg 720p DLSS Ultra Performance A/B testing proved that every major `larp.exe` / OS / scheduler hotspot from Wave 3 is already resolved or hardware/engine-bound (`~20.2–20.4 ms` pure CPU / `~49 FPS` native / `~98 FPS` 2× FG on Ryzen 7 5700X3D). **Do NOT spend further cycles chasing Batch C CPU micro-optimizations on `0dc09d4`** — see Section 3 item 10 and Section 5 below.
 
 ---
 
 ## 1. Active Repository, Hardware & Build Rules
 
-- **Active Repo:** `C:\Users\omeru\OneDrive\Desktop\EPS\larp-v1.2.0-rea` (branch `super4-gpu-only`, built on stable commit **`7932538`**; Waves 1–4B currently live in the clean working tree across 7 files, ready to build/commit).
+- **Active Repo:** `C:\Users\omeru\OneDrive\Desktop\EPS\larp-v1.2.0-rea` (branch `super4-gpu-only`, **`HEAD = 0dc09d4`**, Waves 1–6 + Round 7 / Loom C60+C63 committed, clean working tree).
 - **Target Binary:** `C:\Users\omeru\OneDrive\Desktop\EPS\game\game_scarlett_master.exe`
   - BLAKE3: `b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93`
   - Launch args: `run "C:\Users\omeru\OneDrive\Desktop\EPS\game\game_scarlett_master.exe" --console series-s --execute -- -skipToIIS`
@@ -141,6 +142,26 @@ Comparing all 6 Wave 5 toggles **OFF** (exact Wave 4B baseline on same binary) v
    - **`MEM_LARGE_PAGES` under non-elevated UAC:** Windows UAC strips `SeLockMemoryPrivilege` from Medium-integrity tokens even after granting it in `secpol.msc`; additionally `larp-loader` maps the title via `LoadLibraryExW` (`SEC_IMAGE`), not `VirtualAlloc`.
 9. **All Rejected CPU Optimizations in `docs/merge-instructions.md` Section 3 & `REA_HANDOFF.md` Section 8:**
    - Do **not** re-enable `DynamicSlots`, `TwinSync`, `TableCache`, `mimalloc`, `WaitOnAddress` (naive), `-C target-cpu=x86-64-v3`, `[profile.dist]` (Fat LTO), `LARP_ASYNC_SUBMIT`, `LARP_ASYNC_SWEEP`, or `draw.rs` hot `State` struct bloat.
+10. **Batch C Tested & Rejected Dead Ends on Commit `0dc09d4` (Ryzen 7 5700X3D — DO NOT REPEAT):**
+   - **Fresh `0dc09d4` PDB-matched steady-porch CPU profile (`reaprof-0dc09d4.txt`, `1,336` ticks, `2,138` frames, `0.22%` `nvgpucomp64`):**
+     - Module split: `GAME 49.81%`, `LARP 25.83%`, `nvwgf2umx.dll 10.52%`, `ntdll.dll 7.18%`, `VCRUNTIME140.dll 2.57%`, `D3D12Core.dll 1.43%`, **`win32u.dll 0.40%`** (already down 10× from Wave 3's `4.33%`).
+     - **`win32u.dll+0x60e4`:** Already crushed **21×** (`3.17% → 0.15%`) by Wave 5 (`LARP_ALLOCATOR_POOL_OPT`) + Round 7 — no longer a hotspot.
+     - **Remaining `18,990` TLS thunks (`0x7ffc32bc0000`/`0009`):** Only **`0.12%` active CPU** (`~0.02 ms`/frame) — dead end for FPS (and `larp.exe` itself has a 36,420 B `.tls` with 41 non-scaled `gs:[0x58]` sites, so slot-0 swapping is unsafe).
+     - **Flat `larp.exe` profile:** Every remaining `LARP` recording/descriptor self RIP is `< 0.5%` of total process CPU (`<= 0.08 ms`/frame wall-clock ceiling across 8 workers).
+   - **`LARP_JOB_FUTEX_V2` (`apps/larp/src/hooks.rs` — 3-state futex + bounded spinner on `sysdep_wake_workers` / `sysdep_worker_wait`):**
+     - `ntdll.dll+0x167214` (`ZwAlertThreadByThreadIdEx`, `2.58%`) + `ntdll.dll+0x88f97` (`RtlWaitOnAddress`, `1.31%`) = `3.89%` total CPU across the 14 SysDependency job threads.
+     - Pure 3-state futex (`0=spinning, 1=awake, 2=parked`) with `SPIN=16` yielded only `-0.21 ms` in 4-leg 720p Ultra Perf A/B (`22.62 → 22.41 ms`, `span -0.13 ms`), within practical noise/background variance.
+     - Increasing spin (`SPIN=256`, or bounded-spinner pool `MAX_SPINNERS=2, LONG_SPIN=512`) cut `ntdll` syscalls by ~30–48% (`3.89% → 2.92%` in `reaprof-futexv2.txt`), **but** the spin loop itself burned **`2.35%` active CPU** (`LARP+0xa76fb/0xa76f9`) and increased SMT contention against the 8 subrender threads, collapsing net gain to `-0.08 ms` (`21.20 → 21.12 ms`). **Reverted to keep pristine `0dc09d4`.**
+   - **`LARP_DRAW_STAND_FAST` (`crates/larp-gpu/src/draw.rs` — zero-copy in-place standing-table fast path + lazy `SCRATCH_VIEWED` TLS bypass in `stage_lists`):**
+     - Targeted the `#1` `draw.rs` self RIP (`draw.rs:6521` = `0.49%` self).
+     - Isolated 4-leg 720p Ultra Perf A/B measured `sub_busy_avg -0.07 ms` and `sub_span -0.04 ms` (`rp +0.27 ms`, `OFF2 = 21.25 ms` faster than both `ON1/ON2`) — matching `0.49%`'s exact `0.07 ms` theoretical wall-clock ceiling across 8 workers. **Reverted.**
+   - **`LARP_LPT_TAIL_SORT` (`apps/larp/src/subrender.rs` — bulk tail sort & 2:1 FIFO-interleaved tail LPT after `cap6`):**
+     - Bulk tail sort behind `cap6 + fifo[0..2]` starved RAGE 9's FIFO head and **deadlocked all 8 subrender workers** inside `GAME+0x4d9f49c` (transient descriptor ring allocator waiting on earlier command-list submissions).
+     - Deadlock-free 2:1 FIFO-interleaved tail LPT pulled `p15` (`3.16 ms`, `j=61`) forward and cut `post` (`1.62 → 0.59 ms`) and `busy` (`15.25 → 14.86 ms`), **but** pushed unready `dep_sem != 0` phases (`p76`/`p78`/`p69`/`p67`/`p11`) later in the wave, regressing **`sub_imbal +1.90 ms` (`2.70 → 4.60 ms`)**, **`sub_span +2.25 ms` (`16.55 → 18.80 ms`)**, and **`frame_ms +0.28 ms` (`22.23 → 22.51 ms`)**. Confirms `cap6` is already the global optimum on `0dc09d4`. **Reverted.**
+   - **Hardware / Engine Floor Hotspots (Not Reducible in `larp`):**
+     - `larp_read_in_place_avx2_at` (`1.42%` total / `20%` of serial render thread `T8788` via `0x43c3d69 -> 0x51706a0`): already 128B AVX2-unrolled PCIe ReBAR WC VRAM writes — limited by PCIe WC upload bandwidth.
+     - `GAME+0xb5c854 -> VCRUNTIME140.dll+0x1bc5b` (`0.39%` on subrender workers): RAGE 9's own `count * 64` matrix/bone `memcpy`.
+     - `GAME+0x4d9f059` (`0.24–0.26%`): RAGE 9's own `vmovups ymmword ptr [rcx+rsi], ymm0` inside `table_filled_gfx` (our detour wrapper is already a 2-line tail call).
 
 ---
 
@@ -165,47 +186,75 @@ Directory: `C:\Users\omeru\.gemini\antigravity\brain\037281dc-14c8-418c-824b-3fe
 | `cap-baseline_7932538\` | Golden pristine `7932538` porch reference PNGs (`frame-2964.png`, etc.). |
 | `cap-final_porch_walk\` | Verified final standing + 4 walking porch PNGs (`frame-3138.png`, `4024`, `4080`, `4137`, `4186`). |
 
+### Saved Batch C (`0dc09d4`) Live Profiles & Harnesses on Disk
+Directory: `C:\Users\omeru\.gemini\antigravity\brain\762897e2-7021-4175-a12a-035a8d86986a\scratch\`
+
+| Artifact | Purpose |
+|---|---|
+| `reaprof-0dc09d4.txt` | **Fresh PDB-matched `0dc09d4` steady-porch CPU profile** (`1,336` ticks, `2,138` frames, `avg_draws=6,205`, `0.22%` `nvgpucomp64`). Proves `win32u+0x60e4 = 0.15%`, remaining TLS thunks `= 0.12%`, and flat `< 0.5%` `larp.exe` profile. |
+| `reaprof-futexv2.txt` | Post-bounded-spinner futex profile proving `ntdll+0x167214/+0x88f97` dropped (`3.89% → 2.92%`) while spin loop itself burned `2.35%`. |
+| `run_batchc_ab.ps1`, `sum_batchc_ab.py` | 720p DLSS Ultra Performance 4-leg bracketed A/B runner with 2-streak OneDrive idle gating + per-leg OneDrive CPU reporting and time-quartile drift checks. |
+| `pipe-cache-r7-warm\` | Isolated warm Round 7 pipeline cache copy for `0dc09d4` (`drop=0/0`, 0 background compiles). |
+
 ---
 
-## 5. What Is Still Unoptimized — Prioritized Ryzen 7 5700X3D Roadmap
+## 5. Post-`0dc09d4` Verdict — CPU Frontier Reached (Do NOT Chase Further Micro-Optimizations)
 
-From `reaprof-wave3.txt` (`ab_ON1`/`ab_ON2` baseline = **`21.44 ms` med / `46.65 FPS`**, `sub_span = 16.57 ms`, `sub_busy_avg = 15.35 ms` = `122.8 ms` total work across 8 cores, `sub_imbal = 2.59 ms`):
+On **commit `0dc09d4`** (Ryzen 7 5700X3D, 8C/16T @ 4.05 GHz, 96 MB L3, NVIDIA ReBAR, 720p DLSS Ultra Performance pure CPU-bound):
 
-- **Active CPU split by module (`reaprof-wave3.txt`):**
-  - `GAME` (`game_scarlett_master.exe`): **`39.22%`**
-  - `LARP` (`larp.exe`): **`31.78%`**
-  - `nvwgf2umx.dll` + `D3D12Core.dll` + `d3d12.dll`: **`15.16%`** (`12.99% + 1.71% + 0.46%`)
-  - `ntdll.dll` + `win32u.dll`: **`9.89%`** (`5.56% + 4.33%`)
-  - `VCRUNTIME140.dll` + other: **`3.95%`**
+- **Exact `20.20 ms` frame timeline (`phase-c1_futexv2_OFF1.csv`, `0dc09d4`, `drop=0/0`):**
+  - `0.00 → 0.45 ms` (`0.45 ms`): Frame start → `run_phases`
+  - `0.45 → 1.91 ms` (`1.46 ms`): Pre-parallel serial phases
+  - `1.91 → 17.98 ms` (`16.07 ms`): 8-worker parallel wave (`sub_busy_avg = 14.62 ms`, `sub_imbal = 2.54 ms`, `cap6` optimal)
+  - `17.98 → 18.93 ms` (`0.95 ms`): Post-parallel serial phases + final command-list submits
+  - `18.93 → 20.20 ms` (`1.27 ms`): Post-`run_phases` submit tail (`0.66 ms`) + `Present` (`0.58 ms`)
+- **Why CPU optimization on `0dc09d4` is now a dead end:**
+  1. **Wave 3's large `larp.exe` / OS wins are already captured** (`win32u+0x60e4` down 21× to `0.15%`; allocator churn gone; Loom C60+C63 + Wave 5 + Wave 6 crushed `LARP` down to a flat `< 0.5%`/RIP profile and cut pure CPU from `24.86 ms → 20.2–20.4 ms`, `+22%` FPS).
+  2. **The 8-core wave is within `~1.3 ms` of its theoretical work floor** (`14.62 ms` avg busy vs `15.9–16.1 ms` span), bounded by RAGE 9's `dep_sem` graph and transient descriptor ring FIFO ordering (`0x4d9f49c`).
+  3. **Remaining `18,990` TLS thunks (`0.12%` = `0.02 ms`) and `draw.rs:6521` (`0.49%` = `0.07 ms`) have negligible ceilings**, and spinning on SysDependency futexes costs more SMT CPU (`2.35%`) than the syscalls it saves (`0.97%`).
+  4. **Conclusion:** Keep **`0dc09d4`** as the clean, verified CPU-optimal baseline (`~20.2–20.4 ms` / `~49 FPS` pure CPU, `~98 FPS` with 2× FG, `drop=0/0`, 100% standing + walking visual parity). Only revisit CPU work if a fundamentally new architectural lever appears (e.g., an elevated/kernel-level 2 MiB huge-page PE loader for `game_scarlett_master.exe`'s 100 MB `.text` or a major upstream RAGE 9 / D3D12 architecture shift).
 
-### Priority 1: Optimize `larp.exe` + D3D12 / OS Overhead (`56.8%` of active CPU) — Biggest Remaining Win (`~2–4 ms`)
-- To break below the current **`15.35 ms`** 8-core floor (`122.8 ms / 8`), you must shrink **total work per frame**, not add threads.
-- Right now `larp.exe` (`31.8%`) + `nvwgf2umx/D3D12` (`15.2%`) + `win32u/ntdll` sync (`9.9%`) consume **56.8% of total CPU** — more than RAGE 9 itself (`39.2%`).
-- **Concrete starting hotspots from `reaprof-wave3.txt` (resolve `LARP+0x...` symbols via `larp.pdb`!):**
-  - **`win32u.dll+0x60e4` (`3.17%` active CPU, #1 self RIP in the entire process!!)** + `win32u.dll+0x4bc4` (`0.51%`) + `win32u.dll+0x5484` (`0.37%`) — hits across BOTH render thread `T38508` AND subrender workers (`T25564`, `T34308`, `T8536`). Profile call stacks live to see what D3D12/DXGI/window syscall is firing on worker threads!
-  - **`ntdll.dll+0x167214` (`1.44%`) + `ntdll.dll+0x88f97` (`0.93%`)** — kernel wait/SRW/critical-section contention on job workers (`T8644`, `T27392`, `T20436`).
-  - **`LARP+0x306185` / `0x3061a4` / `0x306189` (`1.49%` combined)**, **`LARP+0x349cd9` (`0.48%`)**, **`LARP+0x5425b4` (`0.35%`)**, **`LARP+0x55d215` (`0.32%`)**, **`LARP+0x46e90a` (`0.27%`)**, **`LARP+0x5413da` (`0.26%`)**, **`LARP+0x5591f5` (`0.26%`)** — inspect via `larp.pdb` in `larp-gpu` / `larp-hle` hot draw/descriptor recording paths.
-  - **`#1 game self` `GAME+0x4d9efd0` (`0.61%` self, `hooks::descriptor_tables` -> `table_filled_gfx` detour):** Runs on every draw's transient descriptor-table fill across all 8 subrender workers (`T25564`, `T41476`, `T12196`, `T34308`). Optimizing `table_filled_gfx` / `larp_hle::tablefill` directly shrinks `sub_busy_avg` across all 8 cores.
-  - Remember `REA_HANDOFF.md` Section 8 #3 & #4: never bloat hot per-list `State` structs in `draw.rs`, and always gate against both OFF and pristine baseline.
+---
 
-### Priority 2: Attack the `~4.9 ms` Serial / Non-Parallel Frame Tail — High ROI on 4.05 GHz Zen 3 (`~1–2 ms`)
-- Breakdown on `ab_ON1`/`ab_ON2` (`21.44 ms` total):
-  - `rp_start`: `~0.42 ms`
-  - `sub_span_ms`: `16.57 ms` (parallel 8-worker wave)
-  - **`rp_dur_ms - sub_span_ms` ≈ `2.55 ms`:** Serial render phases outside the 8-worker wave (e.g., `SERIAL pid=62` `0x2246990` / `SERIAL pid=64` `0x2246a40` and wave-completion sync on `T38508`).
-  - **Post-`run_phases` / `hsub_last` tail ≈ `2.32 ms`** (`21.44 - 19.12 ms`): Serial `Host::submit` tail (`small_and_heap_send`, `mips_send`, `send_groups`, Present/DLSS/FG submission).
-- Every `1 ms` shaved from this `~4.9 ms` serial tail translates **`~1:1`** directly into `frame_ms` (whereas work inside the 8-worker wave divides by 8). Run live phase/submit timing (`LARP_CARD_TIMES` / `LARP_PHASE_LOG`) to break down both halves precisely.
+## 6. Main-Road / High-Traffic CPU Bottleneck Fix (Wave 7 — Dec 2026)
 
-### Priority 3: `MEM_LARGE_PAGES` (2 MiB Huge Pages) + Remaining `40,778` TLS Thunks — Especially Strong on Zen 3 X3D (`~0.5–1.5 ms`)
-- Zen 3's 96 MB 3D V-Cache does **not** enlarge the iTLB/STLB. Mapping `game_scarlett_master.exe`'s ~100 MB `.text` with 2 MiB huge pages eliminates 4 KiB page-table walks across the entire RAGE 9 engine.
-  - **Prerequisite (one-time user action):** Enable *Lock pages in memory* (`SeLockMemoryPrivilege`) for the Windows account in `secpol.msc` → Local Policies → User Rights Assignment, then reboot. Confirm via `whoami /priv | findstr /i LockMemory` before implementing a custom `VirtualAlloc(MEM_LARGE_PAGES)` PE mapper in `larp-loader`.
-  - Optionally run a 20s `wpr.exe` hardware PMC capture (`ICMiss`, `ITLB`, `DTLB`, `BranchMispredictions`) first to quantify exact TLB/L1i miss cycles.
-- **Eliminating the remaining `40,778` `gs:[0x58]` TLS thunk calls:** Giving the title TLS slot `0` (or slide-inlining non-guard `gs:[0x58]` sites) removes indirect call/ret overhead and relieves Zen 3's **32 KiB L1i**, which is shared between SMT threads on every core.
+### Root Cause on Main Roads / Dense Traffic (`8,000–9,400` draws)
+While the static porch scene (`~4,800` draws) had all 29 `dep_sem != 0` phases already ready (`*dep_sem < 0`) at wave start (`t = 1.15 ms`), moving onto the main road with dense vehicles/traffic exposed **two severe road-specific CPU bottlenecks**:
 
-### Priority 4: Squeezing the Last `~1 ms` of `sub_imbal` (`2.59 ms`)
-- After Waves 1–4B, the remaining `sub_max` leaders (`ab_ON1`/`ab_ON2`) are `phase=25` (`0x111c540`, `9.3 ms` — already proven NOT worth splitting due to heavy setup overhead) and **`phase=76` (`0xf08d20` → `0xf08d30..0xf08fe7`, only `695 B` / `32` calls / `~8.9 ms`)** plus `phase=78` (`0x93cd10`).
-- `phase=76` has a much smaller/lighter prologue than `phase=25` (`695 B` vs `3,598 B`, 4 `ExecuteDrawList` calls at `0xf08ea4`, `0xf08efc`, `0xf08f35`, `0xf08f68`) — worth checking for a clean lightweight split or tuning `LARP_LPT_HOIST_DEP` (`cap5` / `cap7` / dynamic cap) to trim another `~0.5–1.0 ms` cleanly.
+1. **Late-Ready `dep_sem` Stranding + `pid=67` EMA Collision (Primary Cause of `5.5–7.5 ms` Road Imbalance):**
+   - On the main road (`wave 2000`), **`24 / 31`** `dep_sem != 0` phases — including the #1–#5 heaviest road phases **`phase=78` (RT BVH `0x93cd10`, `13–16 ms`), `phase=67` (`0xfd2d80`, `9–12 ms`), `phase=69` (`0xdc0120`, `8–11 ms`), `phase=76` (`0xf08d20`, `8–10 ms`), and `phase=11`** — still had `*dep_sem == 0` at `t = 1.15 ms` because RAGE 9's `SysDependency` visibility/RT-prep jobs take `0.2–4 ms` longer with traffic.
+   - `lpt_lock_and_wake` only sorted the ring queue **once** at `t = 1.15 ms`, dumping all 24 unready heavy phases to the tail of FIFO (`positions #35..#60`). Even though `phase=78`'s `dep_sem` flipped ready at `t = 1.37 ms`, no worker popped it until **`t = 9.45 ms`**, leaving 7 of 8 workers idle for `4–5.5 ms` at frame end (`sub_imbal = 5.2–7.5 ms`, GPU util dropping from `98% → 80–85%`).
+   - Additionally, `lpt_ema_slot` hashed only `pid & 0x7F`, causing three `0.03 ms` `pid=67` phases (`0xfc5720`, `0xc4b6c0`, `0x7e8bf0`) to overwrite `0xfd2d80`'s `10–12 ms` EMA every frame.
+2. **RT BVH / BLAS / TLAS Host CPU Overhead inside `phase=78` (`GAME+0x93cd10 -> 0x16ef290 -> 0x3260db0 -> 0x2490110`):**
+   - `rt::opt::live_lean` (`#1` self RIP in `larp.exe`) rebuilt the full-world BLAS table via SipHash `HashSet` + ~30k `Arc::clone/drop`s per `BOTTOMS` bump.
+   - `rt::buffer` (`D3D12Core::CreatePlacedResource`) created/destroyed placed UAV buffers on every TLAS/decode/scratch build.
+   - `Records::read` and `bvh::packed_indices` invoked `ntdll!ZwReadVirtualMemory` kernel syscalls instead of VEH-protected `safecopy::copy_known`.
+   - `barriers::prepare_blas_batch` performed quadratic `O(N*M)` unmerged VA-range overlap scans.
+   - `phase=78` lacked the `TIME_CRITICAL` priority boost and `set_defer_heap_pass(true)` guard already given to `phase=1` Lighting.
 
-### Summary Potential on Ryzen 7 5700X3D
-- **Pure RAGE 9-only wins remaining:** `~1.5–3.0 ms` (serial tail + 2 MiB huge pages + remaining 40,778 TLS thunks + `phase=76` / LPT tuning).
-- **Opening up `larp.exe` (`larp-gpu` / `larp-hle`) + D3D12/OS sync alongside RAGE 9:** **`+2.0–4.0 ms` additional**, unlocking sub-`18 ms` (`55+ FPS` pure CPU / `110+ FPS` with 2× FG).
+### Implemented Optimizations (All Env-Var Toggleable, Default ON)
+
+| Flag (Default ON) | Mechanism | Files |
+|---|---|---|
+| `LARP_LPT_DYNAMIC_POP` | Hooks worker pop-lock `0x43C_42AC` (`call 0x4e9b640`) to dynamically rotate newly-ready (`*dep_sem < 0`) heavy phases (`>= 3.0 ms`) to ring head (preserving FIFO order of remaining tasks & reserving `>= 2` workers on strict FIFO for deadlock freedom) + 512-slot collision-free `(pid, fn_rva)` EMA hashing. Moves `phase=78` start from `9.45 ms → 1.37 ms` (`-8.08 ms` earlier!). | `apps/larp/src/subrender.rs` |
+| `LARP_RT_PHASE_BOOST` | Applies `THREAD_PRIORITY_TIME_CRITICAL` + `set_defer_heap_pass(true)` to `phase=78` (`0x93cd10`) inside `lpt_exec_task`. | `apps/larp/src/subrender.rs` |
+| `LARP_RT_FAST_READ` | VEH-protected `safecopy::copy_known` fast reads in `Records::read` and `bvh::packed_indices` (eliminating `ZwReadVirtualMemory`). | `crates/larp-gpu/src/rt.rs`, `crates/larp-gpu/src/bvh.rs`, `crates/larp-gpu/src/perf_flags.rs` |
+| `LARP_RT_TRANSIENT_POOL` | RAII `PooledUav` transient buffer pool (`TRANSIENT_SRV_SPARES` / `TRANSIENT_UAV_SPARES`, power-of-2 `>= 64 KiB`, capped at 32 buffers / 64 MiB each) for RT instances, decoded inputs, and scratch. | `crates/larp-gpu/src/rt.rs`, `crates/larp-gpu/src/perf_flags.rs` |
+| `LARP_RT_LIVE_CHUNKED` | Incremental 4 MiB bucketed `LiveChunk` BLAS snapshot table (`LIVE_CHUNK_SHIFT = 22`) with direct memcpy upload (`upload_live_chunks`), eliminating `live_lean` full-world rebuilds. | `crates/larp-gpu/src/rt.rs`, `crates/larp-gpu/src/rt/opt.rs`, `crates/larp-gpu/src/rt/scratch.rs`, `crates/larp-gpu/src/perf_flags.rs` |
+| `LARP_BARRIERS_SORTED_RT` | Sorted/coalesced `O(M log K)` `ranges_overlap_sorted` + `merge_sorted_ranges` with reused `kept.rt_ranges` buffer (unit-tested). | `crates/larp-gpu/src/barriers.rs`, `crates/larp-gpu/src/rt/scratch.rs`, `crates/larp-gpu/src/perf_flags.rs` |
+| `LARP_GANTT_FRAME=<N>` | Opt-in (default 0 / zero overhead) single-frame `# GANTT` trigger inside `larp_core::phase::present_end`. | `crates/larp-core/src/phase.rs` |
+
+### Verified 4-Leg Bracketed A/B Results (`OFF1 → ON1 → ON2 → OFF2`, Same Binary, `OneDrive = 0.00s`, `drop = 0`)
+
+- **720p DLSS Ultra Performance (Main Road, pure CPU-bound, ~8,350 draws):**
+  - **`frame_ms` (med):** `25.46 ms` (`39.28 FPS`) → **`23.33 ms` (`42.86 FPS`)** (**`-2.13 ms` / `+3.58 FPS` / `+9.1%`**)
+  - **`frame_ms` (p95):** `28.58 ms` → **`26.27 ms`** (**`-2.31 ms`**)
+  - **`sub_imbal_ms` (med):** `5.22 ms` → **`1.95 ms`** (**`-3.27 ms` / `-62.6%`**)
+  - **`sub_span_ms` (med):** `20.60 ms` → **`18.77 ms`** (**`-1.83 ms`**)
+  - **GPU Utilization (avg):** `63.1%` → **`68.9%`** (**`+5.8%`**)
+- **2560×1440 DLSS Quality Preset L (Main Road, user play settings, FG off):**
+  - **`sub_imbal_ms` (med):** `5.76 ms` → **`2.16 ms`** (**`-3.60 ms` / `-62.5%`**)
+  - **GPU Utilization (med / avg):** `87.5% / 87.7%` → **`96.5% / 95.0%`** (peaking at `98%` — GPU bottleneck restored!)
+  - **`frame_ms` (med / p95):** `25.22 / 28.56 ms` (at `8,043` draws) → **`24.43 / 27.21 ms`** (even with `+791` / `+9.8%` heavier `8,834`-draw traffic view!)
+- **Spawn / Porch (720p pure CPU, ~4,500 draws):** `20.40 ms` (`49.02 FPS`, `imbal 4.89 ms`) → **`19.50 ms` (`51.28 FPS`, `imbal 3.37 ms`)** (`-0.90 ms` / `+2.26 FPS`, zero regression).
+- **Tests & Visual Parity:** `cargo test --workspace` 100% pass (0 failures); 1440p road `OFF` vs `ON` captures confirmed 100% visual parity (intact RT vehicle reflections, lighting, foliage, shadows, zero artifacts). Deployed SHA-256 `707489256D31344C0F3E9D31E070D7F6362219EB52A646494078483CD64A155B` to `larp-bench-run\bin\larp.exe` (pre-session backup at `larp.exe.pre-road-opt.bak`).

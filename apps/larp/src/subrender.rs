@@ -570,20 +570,42 @@ static LPT_PENDING_LEN: AtomicUsize = AtomicUsize::new(0);
 static mut LPT_PENDING_EVENTS: [usize; 16] = [0; 16];
 
 /// Lock-free EMA duration table (microseconds) for dynamic full-wave LPT.
-/// Slots `0..128` = `phase_id & 0x7F`; `128..134` = split sub-phases.
-const EMA_LIGHT_A: usize = 128;
-const EMA_LIGHT_A2: usize = 129;
-const EMA_LIGHT_B: usize = 130;
-const EMA_LIGHT_C: usize = 131;
-const EMA_P11_A: usize = 132;
-const EMA_P11_B: usize = 133;
-static LPT_EMA_US: [std::sync::atomic::AtomicU32; 256] =
-    [const { std::sync::atomic::AtomicU32::new(0) }; 256];
+/// Slots `0..499` = mixed `(pid, fn_rva)` (or `pid & 0x7F` when `LARP_LPT_DYNAMIC_POP=0`);
+/// `500..506` = split sub-phases.
+const EMA_LIGHT_A: usize = 500;
+const EMA_LIGHT_A2: usize = 501;
+const EMA_LIGHT_B: usize = 502;
+const EMA_LIGHT_C: usize = 503;
+const EMA_P11_A: usize = 504;
+const EMA_P11_B: usize = 505;
+static LPT_EMA_US: [std::sync::atomic::AtomicU32; 512] =
+    [const { std::sync::atomic::AtomicU32::new(0) }; 512];
+
+static LPT_WAVE_POPS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static ACTIVE_DYN_HOISTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static DYN_HOIST_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static DYN_UNREADY_SKIP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+thread_local! {
+    static TLS_DYN_HOISTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn lpt_dynamic_pop_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = !matches!(
+            std::env::var("LARP_LPT_DYNAMIC_POP").ok().as_deref().map(str::trim),
+            Some("0" | "false" | "off" | "no")
+        );
+        tracing::info!("perf: dynamic ready-aware subrender pop + collision-free EMA (LARP_LPT_DYNAMIC_POP) on={on}");
+        on
+    })
+}
 
 #[inline]
 fn lpt_ema_update(slot: usize, dt_us: u32) {
     let clamped = dt_us.min(50_000);
-    let cell = &LPT_EMA_US[slot & 0xFF];
+    let cell = &LPT_EMA_US[slot & 0x1FF];
     let old = cell.load(Ordering::Relaxed);
     let next = if old == 0 {
         clamped
@@ -609,6 +631,9 @@ fn lpt_ema_slot(phase: usize, base: usize, fn_ptr: usize, pid: u32) -> usize {
             EMA_LIGHT_A
         } else if fn_rva == 0x0125_8ad0 && P11_SPLIT_ACTIVE_THIS_FRAME.load(Ordering::Relaxed) {
             EMA_P11_A
+        } else if lpt_dynamic_pop_enabled() {
+            let h = ((pid as usize).wrapping_mul(0x9E37_79B9) ^ (fn_rva >> 4).wrapping_mul(0x85EB_CA6B)) >> 4;
+            h % 499
         } else {
             (pid as usize) & 0x7F
         }
@@ -709,6 +734,8 @@ extern "system" fn lpt_lock_and_wake(mutex: usize) -> usize {
         return res;
     }
     crate::rage_opt::bump_frame_epoch();
+    LPT_WAVE_POPS.store(0, Ordering::Release);
+    ACTIVE_DYN_HOISTED.store(0, Ordering::Release);
 
     let mode = lpt_mode();
     if mode != LptMode::Off {
@@ -821,10 +848,12 @@ extern "system" fn lpt_lock_and_wake(mutex: usize) -> usize {
                 static DEP_LOG_N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                 if dep_total > 0 {
                     let n = DEP_LOG_N.fetch_add(1, Ordering::Relaxed) + 1;
-                    if n == 1 || n == 5 || n == 200 {
+                    if n == 1 || n == 5 || n == 200 || n == 2000 {
                         tracing::info!(
-                            "subrender LPT dep_sem stats (wave {n}): count={count} dep_total={dep_total} neg={dep_neg} zero={dep_zero} pos={dep_pos} ready={dep_ready} p11_split={} mode={dep_mode_name}",
-                            P11_SPLIT_ACTIVE_THIS_FRAME.load(Ordering::Relaxed)
+                            "subrender LPT dep_sem stats (wave {n}): count={count} dep_total={dep_total} neg={dep_neg} zero={dep_zero} pos={dep_pos} ready={dep_ready} p11_split={} mode={dep_mode_name} dyn_hoists={} unready_skips={}",
+                            P11_SPLIT_ACTIVE_THIS_FRAME.load(Ordering::Relaxed),
+                            DYN_HOIST_COUNT.load(Ordering::Relaxed),
+                            DYN_UNREADY_SKIP.load(Ordering::Relaxed),
                         );
                     }
                 }
@@ -904,6 +933,143 @@ extern "system" fn lpt_lock_and_wake(mutex: usize) -> usize {
     res
 }
 
+/// Computes the ready status and EMA/seed weight (microseconds) for a queued phase object.
+#[inline]
+unsafe fn lpt_eval_phase(phase: usize, base: usize, use_ema: bool) -> (bool, u32) {
+    unsafe {
+        if phase == 0 {
+            return (true, 0);
+        }
+        let dep_sem = (phase as *const usize).read();
+        let ready = if dep_sem == 0 {
+            true
+        } else {
+            (*(dep_sem as *const std::sync::atomic::AtomicI32)).load(Ordering::Acquire) < 0
+        };
+        if !ready {
+            return (false, 0);
+        }
+        if phase == (&raw const P11_B_PHASE) as usize && !P11_READY_FAST.load(Ordering::Acquire) {
+            return (false, 0);
+        }
+        let fn_ptr = ((phase + 0x08) as *const usize).read();
+        let pid = ((phase + 0x1C) as *const u32).read();
+        let ema = if use_ema {
+            let slot = lpt_ema_slot(phase, base, fn_ptr, pid);
+            LPT_EMA_US[slot].load(Ordering::Relaxed)
+        } else {
+            0
+        };
+        let w = if ema > 0 {
+            ema
+        } else if phase == (&raw const PART_A2_PHASE) as usize {
+            6_000
+        } else if phase == (&raw const PART_B_PHASE) as usize {
+            if SPLIT_3WAY_ACTIVE_THIS_FRAME.load(Ordering::Acquire) { 7_500 } else { 22_500 }
+        } else if phase == (&raw const PART_C_PHASE) as usize {
+            5_500
+        } else if phase == (&raw const P11_B_PHASE) as usize {
+            5_200
+        } else {
+            let fn_rva = fn_ptr.wrapping_sub(base);
+            if fn_rva == 0x015b_4aa0 && SPLIT_4WAY_ACTIVE_THIS_FRAME.load(Ordering::Acquire) {
+                5_000
+            } else if fn_rva == 0x015b_4aa0 && SPLIT_3WAY_ACTIVE_THIS_FRAME.load(Ordering::Acquire) {
+                11_000
+            } else if fn_rva == 0x0125_8ad0 && P11_SPLIT_ACTIVE_THIS_FRAME.load(Ordering::Acquire) {
+                4_800
+            } else {
+                u32::from(lpt_phase_weight(pid, fn_rva)) * 100
+            }
+        };
+        (true, w)
+    }
+}
+
+/// Replaces `0x43c42ac: call 0x4e9b640` (`lock(queue_mutex)` in the subrender worker pop loop).
+/// While holding `queue_mutex`, if a heavy phase whose `dep_sem` was still unready at wave start
+/// (e.g. RT BVH `phase=78`, `phase=67/69/76`, `phase=11`) has now become ready (`*dep_sem < 0`),
+/// rotates it to the ring head so this worker pops it immediately instead of leaving it stranded
+/// at the tail of FIFO. Keeps at least 2 of 8 workers draining strict FIFO (`ACTIVE_DYN_HOISTED < 6`)
+/// and never swaps across a NULL wave sentinel.
+extern "system" fn lpt_worker_lock_and_pick(mutex: usize) -> usize {
+    let base = LPT_BASE.load(Ordering::Relaxed);
+    // SAFETY: `base + 0x4e9b640` is the queue mutex lock function.
+    let lock_fn: extern "system" fn(usize) -> usize = unsafe { std::mem::transmute(base + 0x4E9_B640) };
+    let res = lock_fn(mutex);
+
+    if base == 0 || lpt_mode() == LptMode::Off || !lpt_dynamic_pop_enabled() {
+        return res;
+    }
+
+    // SAFETY: we exclusively hold `queue_mutex` right before `0x43c42b1` pops `ring[(read_idx + 1) % 128]`.
+    unsafe {
+        let count = ((base + 0x9C3_BE50) as *const u32).read_volatile() as usize;
+        if count <= 1 || count > 120 {
+            return res;
+        }
+        let read_idx = ((base + 0x9C3_BE4C) as *const u32).read_volatile() as usize;
+        let ring = (base + 0x9C3_BA30) as *mut usize;
+        let slot0 = (read_idx + 1) & 127;
+        let head_ptr = ring.add(slot0).read();
+        if head_ptr == 0 {
+            return res;
+        }
+
+        let pop_idx = LPT_WAVE_POPS.fetch_add(1, Ordering::Relaxed);
+        // Preserve the initial 8-worker wave dispatch ([top-6 ready] + [2 FIFO head]).
+        if pop_idx < 8 {
+            return res;
+        }
+        // Always reserve >= 2 workers to drain FIFO head in strict FIFO order (deadlock-proof).
+        if ACTIVE_DYN_HOISTED.load(Ordering::Acquire) >= 6 {
+            return res;
+        }
+
+        let use_ema = matches!(lpt_mode(), LptMode::Dynamic | LptMode::All);
+        let head_phase = (head_ptr as *const usize).read();
+        let (head_ready, head_w) = lpt_eval_phase(head_phase, base, use_ema);
+
+        let mut best_j = 0usize;
+        let mut best_w = 0u32;
+        for j in 1..count {
+            let ptr = ring.add((read_idx + 1 + j) & 127).read();
+            if ptr == 0 {
+                // NULL sentinel terminates the current parallel wave; never cross it.
+                break;
+            }
+            let phase = (ptr as *const usize).read();
+            let (ready, w) = lpt_eval_phase(phase, base, use_ema);
+            if ready && w > best_w {
+                best_w = w;
+                best_j = j;
+            }
+        }
+
+        const DYN_HEAVY_US: u32 = 3_000;
+        let should_hoist = best_j > 0
+            && ((!head_ready) || (best_w >= DYN_HEAVY_US && best_w > head_w));
+        if should_hoist {
+            let best_ptr = ring.add((read_idx + 1 + best_j) & 127).read();
+            // Rotate ring[0..=best_j] right by 1 so all remaining tasks preserve exact FIFO order.
+            for k in (1..=best_j).rev() {
+                let src = (read_idx + 1 + k - 1) & 127;
+                let dst = (read_idx + 1 + k) & 127;
+                ring.add(dst).write(ring.add(src).read());
+            }
+            ring.add(slot0).write(best_ptr);
+            ACTIVE_DYN_HOISTED.fetch_add(1, Ordering::AcqRel);
+            TLS_DYN_HOISTED.with(|c| c.set(true));
+            if !head_ready {
+                DYN_UNREADY_SKIP.fetch_add(1, Ordering::Relaxed);
+            } else {
+                DYN_HOIST_COUNT.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+    res
+}
+
 fn lighting_boost_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -943,6 +1109,18 @@ fn lighting_split_4way_enabled() -> bool {
                 std::env::var("LARP_LIGHTING_SPLIT_4WAY").ok().as_deref().map(str::trim),
                 Some("0" | "false" | "off" | "no")
             )
+    })
+}
+
+fn rt_phase_boost_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = !matches!(
+            std::env::var("LARP_RT_PHASE_BOOST").ok().as_deref().map(str::trim),
+            Some("0" | "false" | "off" | "no")
+        );
+        tracing::info!("perf: critical-path priority boost + heap-pass deferral for RT phase=78 (LARP_RT_PHASE_BOOST) on={on}");
+        on
     })
 }
 
@@ -1908,6 +2086,7 @@ extern "system" fn lpt_exec_task(task: usize, gctx: usize, async_ctx: usize) -> 
     // p11_kind:   0 = normal, 1 = P11 Part A, 2 = P11 Part B, 3 = P11 unsplit
     let mut light_kind: u8 = 0;
     let mut p11_kind: u8 = 0;
+    let mut is_rt_bvh = false;
     let mut ema_slot: Option<usize> = None;
     if task != 0 && base != 0 {
         // SAFETY: `task` is a live record in `[0x9c3be60..]`; `[task]` is the phase object.
@@ -1931,16 +2110,19 @@ extern "system" fn lpt_exec_task(task: usize, gctx: usize, async_ctx: usize) -> 
                         light_kind = if SPLIT_ACTIVE_THIS_FRAME.load(Ordering::Acquire) { 1 } else { 4 };
                     } else if fn_rva == 0x0125_8AD0 {
                         p11_kind = if P11_SPLIT_ACTIVE_THIS_FRAME.load(Ordering::Acquire) { 1 } else { 3 };
+                    } else if pid == 0x4E && fn_rva == 0x0093_CD10 {
+                        is_rt_bvh = true;
                     }
                 }
             }
         }
     }
     let is_lighting = light_kind != 0;
+    let rt_boost = is_rt_bvh && rt_phase_boost_enabled();
     let is_4way = SPLIT_4WAY_ACTIVE_THIS_FRAME.load(Ordering::Acquire);
-    let prev_prio = if is_lighting {
+    let prev_prio = if is_lighting || rt_boost {
         larp_hle::set_defer_heap_pass(true);
-        if lighting_boost_enabled() && light_kind != 3 {
+        if rt_boost || (lighting_boost_enabled() && light_kind != 3) {
             // SAFETY: Win32 pseudo-handle for current thread.
             unsafe {
                 let h = GetCurrentThread();
@@ -2062,6 +2244,14 @@ extern "system" fn lpt_exec_task(task: usize, gctx: usize, async_ctx: usize) -> 
             }
         }
         larp_hle::set_defer_heap_pass(false);
+    } else if rt_boost {
+        if let Some(old) = prev_prio {
+            // SAFETY: restore original subrender worker priority.
+            unsafe {
+                SetThreadPriority(GetCurrentThread(), old);
+            }
+        }
+        larp_hle::set_defer_heap_pass(false);
     } else if p11_kind != 0 {
         if p11_kind == 1 {
             p11_signal_ready();
@@ -2084,6 +2274,11 @@ extern "system" fn lpt_exec_task(task: usize, gctx: usize, async_ctx: usize) -> 
             }
         }
     }
+    if TLS_DYN_HOISTED.with(|c| c.replace(false)) {
+        let _ = ACTIVE_DYN_HOISTED.fetch_update(Ordering::AcqRel, Ordering::Acquire, |v| {
+            Some(v.saturating_sub(1))
+        });
+    }
     res
 }
 
@@ -2102,6 +2297,7 @@ fn install_lpt_scheduler(s: &Subrender, base: usize) {
 
     const WAKE_OLD: [u8; 5] = [0xE8, 0xB1, 0x18, 0xC4, 0xFB];
     const LOCK_OLD: [u8; 5] = [0xE8, 0xFA, 0x7A, 0xAD, 0x00];
+    const POP_LOCK_OLD: [u8; 5] = [0xE8, 0x8F, 0x73, 0xAD, 0x00];
     const EXEC_OLD: [u8; 5] = [0xE8, 0x5C, 0x00, 0x00, 0x00];
     // SAFETY: exact 5-byte `call rel32` sites verified in `run_phases` (`0x43c38a0`)
     // and worker loop (`0x43c4140`) before any title thread runs.
@@ -2113,6 +2309,9 @@ fn install_lpt_scheduler(s: &Subrender, base: usize) {
         if let Err(e) = larp_loader::call_site(base + 0x43C_3B41, &LOCK_OLD, lpt_lock_and_wake as *const () as usize) {
             tracing::warn!("subrender LPT: lock hook not placed: {e}");
             return;
+        }
+        if let Err(e) = larp_loader::call_site(base + 0x43C_42AC, &POP_LOCK_OLD, lpt_worker_lock_and_pick as *const () as usize) {
+            tracing::warn!("subrender LPT: worker pop-lock hook not placed: {e}");
         }
         if let Err(e) = larp_loader::call_site(base + 0x43C_430F, &EXEC_OLD, lpt_exec_task as *const () as usize) {
             tracing::warn!("subrender LPT: exec hook not placed: {e}");

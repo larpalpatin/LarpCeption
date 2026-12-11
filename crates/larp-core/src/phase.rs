@@ -328,6 +328,16 @@ pub fn present_end(draws: u64) {
         let f = std::mem::replace(&mut s.cur, FrameRec { frame_start_us: end_us, ..FrameRec::default() });
         s.frame_idx += 1;
         let idx = s.frame_idx;
+        static GANTT_TARGET: OnceLock<u64> = OnceLock::new();
+        let gantt_target = *GANTT_TARGET.get_or_init(|| {
+            std::env::var("LARP_GANTT_FRAME")
+                .ok()
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .unwrap_or(0)
+        });
+        if gantt_target != 0 && idx == gantt_target {
+            capture_gantt_next();
+        }
         let base = f.frame_start_us;
         let frame_us = end_us.saturating_sub(base);
         if draws < 800 {

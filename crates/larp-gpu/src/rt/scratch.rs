@@ -24,7 +24,7 @@ pub(super) fn on() -> bool {
 }
 
 /// An instance table of `record_jobs` (job index, (instances GPU VA, holds, ranges)).
-pub(super) type Table = (usize, (u64, Arc<Holds>, Arc<Vec<Arc<Range>>>));
+pub(super) type Table = (usize, (u64, Arc<Holds>, Arc<super::LiveRanges>));
 /// A build of `record_jobs` (description, job index, compacted size qword slot).
 pub(super) type Desc = (D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC, usize, Option<u32>);
 /// Per-build scratch location, scratch byte size, and result byte size (`BuildBatch`).
@@ -42,6 +42,7 @@ pub(super) struct Lists {
     pub(super) scratch_at: Vec<BuildMem>,
     pub(super) writes: Vec<(usize, Arc<Range>)>,
     pub(super) tops: Vec<Top>,
+    pub(super) rt_ranges: Vec<(u64, u64)>,
 }
 
 thread_local! {
@@ -70,9 +71,11 @@ impl Lists {
         scratch_at: Vec<BuildMem>,
         writes: Vec<(usize, Arc<Range>)>,
         tops: Vec<Top>,
+        rt_ranges: Vec<(u64, u64)>,
     ) {
         (self.written, self.tables, self.barriers, self.descs) = (written, tables, barriers, descs);
-        (self.scratch_at, self.writes, self.tops) = (scratch_at, writes, tops);
+        (self.scratch_at, self.writes, self.tops, self.rt_ranges) = (scratch_at, writes, tops, rt_ranges);
+        self.rt_ranges.clear();
         self.tops.clear();
         self.writes.clear();
         self.scratch_at.clear();

@@ -823,6 +823,14 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
     }
 }
 
+/// Both `slDLSSGSetOptions` and `slDLSSGGetState` still succeed and populate
+/// state when returning `eWarnOutOfVRAM` (39) on tight-VRAM cards (e.g. 8 GB
+/// GPUs past ~7 GB used).
+#[inline]
+const fn dlssg_result_ok(code: i32) -> bool {
+    code == abi::RESULT_OK || code == abi::RESULT_WARN_OUT_OF_VRAM
+}
+
 fn switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, size: [u32; 2]) {
     let Some(set_options) = functions.dlssg_set_options else { return };
     let viewport = abi::ViewportHandle::new(VIEWPORT_FG);
@@ -837,8 +845,9 @@ fn switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, size:
         // SAFETY: a structure to fill, options informing the estimate.
         let code = functions.dlssg_get_state.map_or(-1, |get| unsafe { get(&viewport, &mut s, &options) });
         crate::mfg::try_unlock_loaded_providers();
-        let native_most = if code == 0 { s.num_frames_to_generate_max.clamp(1, 5) } else { 1 };
-        if code == 0 {
+        let ok = dlssg_result_ok(code);
+        let native_most = if ok { s.num_frames_to_generate_max.clamp(1, 5) } else { 1 };
+        if ok {
             VSYNC_SUPPORTED.store(s.is_vsync_support_available != 0, Relaxed);
         }
         state.native_most = native_most;
@@ -940,8 +949,16 @@ pub(crate) fn after_present() {
     let viewport = abi::ViewportHandle::new(VIEWPORT_FG);
     // SAFETY: a structure to fill, no options.
     let code = unsafe { get_state(&viewport, &mut state, std::ptr::null()) };
-    if code != 0 {
+    if !dlssg_result_ok(code) {
         return;
+    }
+    if code == abi::RESULT_WARN_OUT_OF_VRAM {
+        once!(
+            info,
+            status = format_args!("{:#x}", state.status),
+            presented = state.num_frames_actually_presented,
+            "Streamline: slDLSSGGetState returned eWarnOutOfVRAM (39); keeping DLSS-G active with reported state"
+        );
     }
     FG_PER.store(state.num_frames_actually_presented.max(1), Relaxed);
     SHOWN.fetch_add(u64::from(state.num_frames_actually_presented), Relaxed);

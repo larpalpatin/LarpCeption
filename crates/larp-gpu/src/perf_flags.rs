@@ -147,6 +147,46 @@ pub(crate) fn smart_split() -> bool {
     )
 }
 
+#[inline]
+pub(crate) fn rt_fast_read() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "LARP_RT_FAST_READ",
+        "VEH-protected in-place reads for RT build descriptors & packed indices",
+    )
+}
+
+#[inline]
+pub(crate) fn rt_transient_pool() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "LARP_RT_TRANSIENT_POOL",
+        "pooled transient UAV buffers for RT instances, decodes & scratch",
+    )
+}
+
+#[inline]
+pub(crate) fn rt_live_chunked() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "LARP_RT_LIVE_CHUNKED",
+        "incremental 4 MiB bucketed RT Live BLAS snapshot table",
+    )
+}
+
+#[inline]
+pub(crate) fn barriers_sorted_rt() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "LARP_BARRIERS_SORTED_RT",
+        "sorted/coalesced O(M log K) RT range overlap tracking",
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::flag_on;

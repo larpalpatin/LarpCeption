@@ -15211,6 +15211,8 @@ impl Meter {
             if let Some(report) = ON_EVERY_REPORT.get() {
                 report();
             }
+            #[cfg(feature = "pgo-gen")]
+            pgo_maybe_reset_after_compile(draws, dropped, crate::pipeline::making());
             #[cfg(feature = "diagnostics")]
             {
                 crate::copystat::log(line_frames);
@@ -15261,6 +15263,39 @@ impl Meter {
                     }
                 });
         });
+    }
+}
+
+#[cfg(feature = "pgo-gen")]
+fn pgo_maybe_reset_after_compile(draws: f64, dropped: f64, making: u64) {
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+    static PGO_RESET_DONE: AtomicBool = AtomicBool::new(false);
+    static PGO_STEADY_TICKS: AtomicU32 = AtomicU32::new(0);
+
+    if PGO_RESET_DONE.load(Ordering::Relaxed) {
+        return;
+    }
+
+    if draws >= 500.0 && dropped < 1.0 && making <= 4 {
+        let ticks = PGO_STEADY_TICKS.fetch_add(1, Ordering::Relaxed) + 1;
+        if ticks >= 2 && !PGO_RESET_DONE.swap(true, Ordering::SeqCst) {
+            unsafe extern "C" {
+                fn __llvm_profile_reset_counters();
+            }
+            // SAFETY: Linked by `-Cprofile-generate` (`compiler-rt` profile runtime).
+            // Resets all block/edge and value-profiling counters to zero once startup
+            // shader & pipeline compilation has finished and 3D gameplay is steady.
+            unsafe { __llvm_profile_reset_counters() };
+            tracing::info!(
+                draws = draws as u64,
+                making,
+                dropped = dropped as u64,
+                "PGO: startup/shader compile finished & gameplay steady -> RESET LLVM PGO COUNTERS TO 0! Gameplay profiling is now active."
+            );
+        }
+    } else {
+        PGO_STEADY_TICKS.store(0, Ordering::Relaxed);
     }
 }
 

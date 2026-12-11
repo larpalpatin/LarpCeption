@@ -308,8 +308,8 @@ pub(super) fn live_lean() -> Option<Arc<super::Live>> {
         offsets,
         entries,
         upload,
-        holds: Arc::new(super::Holds { buffers, leases, spans }),
-        ranges: Arc::new(ranges),
+        holds: Arc::new(super::Holds { buffers, leases, spans, chunk_holds: Vec::new() }),
+        ranges: Arc::new(super::LiveRanges::Flat(ranges)),
     });
     super::TABLES.fetch_add(1, Ordering::Relaxed);
     let old = kept.replace((at, live.clone()));

@@ -45,6 +45,8 @@ larp-shader = { workspace = true, features = ["host"] }
 diagnostics = []
 # NVIDIA's Aftermath (`aftermath.rs`): off in every build unless asked for.
 aftermath = []
+# Reset LLVM PGO counters once startup shader/pipeline compilation settles into gameplay.
+pgo-gen = []
 
 [lints]
 workspace = true

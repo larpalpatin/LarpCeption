@@ -19,7 +19,7 @@
 //! prologue matches that build's bytes.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
 
@@ -213,9 +213,51 @@ static AFTER: AtomicUsize = AtomicUsize::new(0);
 /// walking the HUD table on the camera thread.
 static RADIAL_WHEEL_CACHED: AtomicBool = AtomicBool::new(false);
 static RADIAL_WHEEL_CACHED_US: AtomicU64 = AtomicU64::new(0);
-/// Mouse counts not yet given to the camera.
-static CAM_DX: AtomicI32 = AtomicI32::new(0);
-static CAM_DY: AtomicI32 = AtomicI32::new(0);
+/// Two `i32` mouse counters packed into one `AtomicU64` so `(dx, dy)` are
+/// always accumulated and drained as an indivisible pair without diagonal tearing.
+struct AtomicPair(AtomicU64);
+
+impl AtomicPair {
+    const fn new() -> Self {
+        Self(AtomicU64::new(0))
+    }
+
+    #[inline]
+    fn pack(dx: i32, dy: i32) -> u64 {
+        u64::from(dx as u32) | (u64::from(dy as u32) << 32)
+    }
+
+    #[inline]
+    fn unpack(bits: u64) -> (i32, i32) {
+        (bits as u32 as i32, (bits >> 32) as u32 as i32)
+    }
+
+    fn add(&self, dx: i32, dy: i32) {
+        if dx == 0 && dy == 0 {
+            return;
+        }
+        let mut cur = self.0.load(Ordering::Relaxed);
+        loop {
+            let (cx, cy) = Self::unpack(cur);
+            let next = Self::pack(cx.wrapping_add(dx), cy.wrapping_add(dy));
+            match self.0.compare_exchange_weak(cur, next, Ordering::Release, Ordering::Relaxed) {
+                Ok(_) => return,
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+
+    fn take(&self) -> (i32, i32) {
+        Self::unpack(self.0.swap(0, Ordering::AcqRel))
+    }
+
+    fn clear(&self) {
+        self.0.store(0, Ordering::Relaxed);
+    }
+}
+
+/// Mouse counts not yet given to the camera (indivisible `(dx, dy)` pair).
+static CAM_DELTA: AtomicPair = AtomicPair::new();
 /// Total raw packets received since last diagnostic log.
 static RAW_PKTS: AtomicU64 = AtomicU64::new(0);
 /// When the title last asked for the camera (µs since [`START`]; 0: never).
@@ -327,8 +369,7 @@ fn cached_radial_wheel_active() -> bool {
 /// Raw mouse motion (counts), from `WM_INPUT` while the mouse is captured.
 pub fn add_motion(dx: i32, dy: i32) {
     if BASE.load(Ordering::Relaxed) != 0 {
-        CAM_DX.fetch_add(dx, Ordering::Relaxed);
-        CAM_DY.fetch_add(dy, Ordering::Relaxed);
+        CAM_DELTA.add(dx, dy);
         if *DIAG_ENABLED {
             RAW_PKTS.fetch_add(1, Ordering::Relaxed);
         }
@@ -337,8 +378,7 @@ pub fn add_motion(dx: i32, dy: i32) {
 
 /// Drops motion not yet given to the camera (the mouse was let go).
 pub fn clear_motion() {
-    CAM_DX.store(0, Ordering::Relaxed);
-    CAM_DY.store(0, Ordering::Relaxed);
+    CAM_DELTA.clear();
     if let Ok(mut latch) = BLEND_LATCH.lock() {
         latch.smoother.clear();
         latch.last_ex = 0.0;
@@ -435,8 +475,7 @@ fn take_motion(block: usize, engine_ms: u32) -> (f32, f32, f32) {
         record_diag(now, elapsed_us, 0, true);
         return (latch.last_ex, latch.last_ey, latch.last_hold);
     }
-    let dx = CAM_DX.swap(0, Ordering::AcqRel);
-    let dy = CAM_DY.swap(0, Ordering::AcqRel);
+    let (dx, dy) = CAM_DELTA.take();
     let stale = last == 0 || now.saturating_sub(last) >= LIVE_US;
     let (raw_dx, raw_dy) = if stale {
         latch.smoother.clear();
@@ -651,7 +690,22 @@ pub unsafe fn install(base: usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::{MotionSmoother, SmoothMode, parse_direct_camera, same_tick_blend};
+    use super::{AtomicPair, MotionSmoother, SmoothMode, parse_direct_camera, same_tick_blend};
+
+    #[test]
+    fn atomic_pair_accumulates_and_drains_signed_deltas_without_carry_leak() {
+        let pair = AtomicPair::new();
+        assert_eq!(pair.take(), (0, 0));
+        // Negative dx must not borrow from dy, and negative dy must preserve sign.
+        pair.add(-12, 7);
+        pair.add(-3, -20);
+        pair.add(5, 1);
+        assert_eq!(pair.take(), (-10, -12));
+        assert_eq!(pair.take(), (0, 0));
+        pair.add(42, -99);
+        pair.clear();
+        assert_eq!(pair.take(), (0, 0));
+    }
 
     #[test]
     fn direct_camera_defaults_on_with_stick_opt_out() {
